@@ -4,10 +4,7 @@ import { portalHeader } from "./edge";
 import { verifiedHostedOAuthContinuation } from "./hosted-oauth-continuation";
 import type { HostedSdkSearchParams } from "./hosted-sdk-policy";
 import { hostedSdkReturnPath } from "./hosted-sdk-policy";
-import {
-	hasHostedSdkSelection,
-	hostedSdkSelected,
-} from "./hosted-sdk-selection";
+import { hostedSdkSelected } from "./hosted-sdk-selection";
 import { withPortalHeadersEngine } from "./hosting";
 import type { DomainKind } from "./types";
 
@@ -16,7 +13,10 @@ const providerProof =
 	/^(?:token|code|otp|error|errordescription|(?:access|refresh|id|session)token|sig|oauthquery|state)$/i;
 
 function localRetry(callback: string, kind: DomainKind) {
-	if (callback.length > 2048 || hostedSdkReturnPath(callback, kind) !== callback)
+	if (
+		callback.length > 2048 ||
+		hostedSdkReturnPath(callback, kind) !== callback
+	)
 		return false;
 	const target = new URL(callback, "https://allauth.invalid");
 	return (
@@ -66,7 +66,6 @@ export async function hostedAuthErrorRetry(
 	if (!headers.has(portalHeader) || params.interface !== undefined)
 		return undefined;
 	const env = await getAuthEnvironment();
-	if (!hasHostedSdkSelection(env)) return undefined;
 	return withPortalHeadersEngine(headers, async (engine, _bound, binding) => {
 		if (
 			!binding ||

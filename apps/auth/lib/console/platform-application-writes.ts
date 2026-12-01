@@ -19,6 +19,7 @@ import {
 } from "../configuration";
 import { createPlatformIssuerStore } from "../platform-issuer-store";
 import { createProjectIssuerClient } from "../projects/owned-project-issuer-client-writes";
+import { recordIssuerMutation } from "../projects/owned-project-issuer-events";
 import { ProjectOAuthError } from "../projects/owned-project-issuer-http";
 import { projectRegistryPool } from "../projects/registry";
 import { requireWorkspacePrincipal } from "../workspaces/authorization";
@@ -80,14 +81,20 @@ async function linkResource(
 	client: PoolClient,
 	clientId: string,
 	resource: string | undefined,
+	userId: string,
 ) {
 	if (!resource) return;
-	await client.query(
+	const added = await client.query(
 		`INSERT INTO public."oauthResource" (id,identifier,name,"accessTokenTtl","allowedScopes","policyVersion",disabled,"dpopBoundAccessTokensRequired","createdAt","updatedAt")
 		VALUES ($1,$2,$2,300,'["openid","profile","email","offline_access","organization:read"]',1,false,false,now(),now())
 		ON CONFLICT (identifier) DO NOTHING`,
 		[randomUUID(), resource],
 	);
+	if (added.rowCount)
+		await recordIssuerMutation(client, "/admin/oauth2/create-resource", {
+			userId,
+			targetId: resource,
+		});
 	await client.query(
 		`INSERT INTO public."oauthClientResource" (id,"clientId","resourceId","createdAt")
 		VALUES ($1,$2,$3,now()) ON CONFLICT ("clientId","resourceId") DO NOTHING`,
@@ -179,7 +186,7 @@ export function writePlatformConsoleApplication(
 						`UPDATE public."oauthClient" SET "skipConsent"=false,"enableEndSession"=true,metadata=$2 WHERE "clientId"=$1`,
 						[id, JSON.stringify(applicationMetadata(settings))],
 					);
-					await linkResource(client, id, settings.resourceURI);
+					await linkResource(client, id, settings.resourceURI, user.id);
 				} else {
 					if (!id) throw new ConsoleRequestError(404);
 					const row = await readApplication(client, id);
@@ -198,7 +205,7 @@ export function writePlatformConsoleApplication(
 					} else {
 						const settings = applicationSettingsSchema.parse(input);
 						await validate(client, settings);
-						await linkResource(client, id, settings.resourceURI);
+						await linkResource(client, id, settings.resourceURI, user.id);
 						await client.query(
 							`UPDATE public."oauthClient" SET name=$2,"redirectUris"=$3,"applicationType"=$4,
 							 "grantTypes"=$5,scopes=$6,metadata=$7,"clientCredentialsScopes"='[]',"updatedAt"=now() WHERE "clientId"=$1`,
@@ -246,6 +253,12 @@ export function writePlatformConsoleApplication(
 						: operation === "delete"
 							? "application.deleted"
 							: "application.updated";
+				await recordIssuerMutation(client, "/oauth2/" + operation + "-client", {
+					userId: user.id,
+					clientId: id,
+					targetId: id,
+					userAgent: request.headers.get("user-agent") ?? undefined,
+				});
 				await client.query(
 					'INSERT INTO public."allauthAudit" (id,"actorId",action,"targetId","createdAt") VALUES ($1,$2,$3,$4,now())',
 					[randomUUID(), user.id, action, id],

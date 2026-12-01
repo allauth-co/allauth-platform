@@ -195,6 +195,7 @@ describe.skipIf(!existsSync(fixture))(
 					for (const migration of [
 						"001-initial-auth",
 						"002-control-plane",
+						"004-webhooks",
 						"005-free-plugins",
 					])
 						await client.query(
@@ -404,11 +405,24 @@ describe.skipIf(!existsSync(fixture))(
 				code: "SSO_PROVIDER_MUTATION_REJECTED",
 			});
 			expect((await byProvider("scim-bound")).rowCount).toBe(1);
+			const subscription = randomUUID();
+			await database.query(
+				`INSERT INTO "${schema}"."allauthWebhookEndpoint"(id,url,"eventTypes","encryptedSecret") VALUES ($1,'https://fixture.example/sso','["*","sso.*"]','fixture-secret')`,
+				[subscription],
+			);
 			const deleted = await owned.dispatch(
 				request("delete-provider", orgAdmin, { providerId: "owned-delete" }),
 			);
 			expect(deleted.status, await deleted.clone().text()).toBe(200);
 			expect(await deleted.json()).toEqual({ success: true });
+			const delivered = await database.query(
+				`SELECT "eventType", payload#>>'{data,event,targetId}' AS target FROM "${schema}"."allauthWebhookDelivery" WHERE "endpointId"=$1 AND "eventType"='sso.delete-provider'`,
+				[subscription],
+			);
+			expect(delivered.rows).toEqual([
+				{ eventType: "sso.delete-provider", target: "owned-delete" },
+			]);
+
 			expect(
 				(
 					await native(

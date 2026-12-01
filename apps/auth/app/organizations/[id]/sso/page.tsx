@@ -4,7 +4,6 @@ import { notFound, redirect } from "next/navigation";
 import { SSOManagement } from "@/components/management/sso";
 import { hasOrganizationAdminRole } from "@/components/management/sso-utils";
 import { authOrigin } from "@/lib/configuration";
-import { hostedSdkSelected } from "@/lib/domains/hosted-sdk-selection";
 import { portalSession, withPortalHeadersEngine } from "@/lib/domains/hosting";
 
 export default async function OrganizationSSOPage({
@@ -47,9 +46,7 @@ export default async function OrganizationSSOPage({
 				return null;
 			return {
 				origin,
-				hosted: binding
-					? await hostedSdkSelected(env, binding.project, binding.kind)
-					: false,
+				hosted: Boolean(binding),
 			};
 		},
 	).catch(() => null);

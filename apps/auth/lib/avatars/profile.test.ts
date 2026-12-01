@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { guardOwnedAvatarProfileImage } from "./profile";
 import { getTestInstance } from "better-auth/test";
-import { createAuthOptions } from "../auth";
+import { describe, expect, it } from "vitest";
+import { createAuthOptions } from "../legacy-auth-fixture";
+import { guardOwnedAvatarProfileImage } from "./profile";
+
 const origin = "http://localhost:3000",
 	url =
 		"https://assets.allauth.co/avatars/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-000000000003/00000000-0000-4000-8000-000000000004.png";

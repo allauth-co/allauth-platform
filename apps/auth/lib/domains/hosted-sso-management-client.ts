@@ -20,38 +20,48 @@ const registration = z.object({
 });
 const challenge = z.object({ domainVerificationToken: z.string() });
 
-async function operation<T>(
-	path: Parameters<typeof hostedAccountRequest>[0],
-	schema: z.ZodType<T>,
-	body?: object,
-) {
-	try {
-		return {
-			data: schema.parse(await hostedAccountRequest(path, body)),
-			error: null,
-		};
-	} catch (error) {
-		return {
-			data: null,
-			error: {
-				message:
-					error instanceof Error
-						? error.message
-						: "Unable to update the identity provider.",
-			},
-		};
+export function createSsoManagementClient(basePath: string) {
+	async function operation<T>(
+		path: Parameters<typeof hostedAccountRequest>[0],
+		schema: z.ZodType<T>,
+		body?: object,
+	) {
+		try {
+			return {
+				data: schema.parse(
+					await hostedAccountRequest(
+						path,
+						body,
+						undefined,
+						undefined,
+						basePath,
+					),
+				),
+				error: null,
+			};
+		} catch (error) {
+			return {
+				data: null,
+				error: {
+					message:
+						error instanceof Error
+							? error.message
+							: "Unable to update the identity provider.",
+				},
+			};
+		}
 	}
-}
 
-export const hostedSsoManagementClient = {
-	providers: () => operation("sso/providers", providers),
-	register: (body: object) => operation("sso/register", registration, body),
-	updateProvider: (body: object) =>
-		operation("sso/update-provider", z.unknown(), body),
-	requestDomainVerification: (body: object) =>
-		operation("sso/request-domain-verification", challenge, body),
-	verifyDomain: (body: object) =>
-		operation("sso/verify-domain", z.unknown(), body),
-	deleteProvider: (body: object) =>
-		operation("sso/delete-provider", z.unknown(), body),
-};
+	return {
+		providers: () => operation("sso/providers", providers),
+		register: (body: object) => operation("sso/register", registration, body),
+		updateProvider: (body: object) =>
+			operation("sso/update-provider", z.unknown(), body),
+		requestDomainVerification: (body: object) =>
+			operation("sso/request-domain-verification", challenge, body),
+		verifyDomain: (body: object) =>
+			operation("sso/verify-domain", z.unknown(), body),
+		deleteProvider: (body: object) =>
+			operation("sso/delete-provider", z.unknown(), body),
+	};
+}

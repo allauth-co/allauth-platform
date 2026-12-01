@@ -3,7 +3,6 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { createAuthEndpoint } from "better-auth/api";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import * as z from "zod";
-import type { AuthInstance } from "./api";
 import type {
 	BrokerTwoFactorClient,
 	BrokerTwoFactorIdentity,
@@ -16,6 +15,7 @@ import {
 	namedCookie,
 	verifyStoredBrokerTwoFactor,
 } from "./broker-two-factor-protocol";
+import type { AuthInstance } from "./legacy-auth-fixture";
 
 export { brokerTwoFactorInput };
 

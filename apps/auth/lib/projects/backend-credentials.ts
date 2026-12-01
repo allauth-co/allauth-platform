@@ -1,7 +1,7 @@
 // cspell:words aabk
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { APIError } from "better-auth";
 import * as z from "zod";
+import { httpError } from "../http-error";
 import type { WorkspaceDatabase } from "../workspaces/authorization";
 
 export const backendCredentialInput = z
@@ -44,7 +44,7 @@ export function backendCredentialRepository(database: WorkspaceDatabase) {
 				`UPDATE public."allauthProjectBackendCredential" SET "revokedAt"=COALESCE("revokedAt",NOW()) WHERE id=$1 AND "projectId"=$2 RETURNING ${projection}`,
 				[id, projectId],
 			);
-			if (!result.rows[0]) throw new APIError("NOT_FOUND");
+			if (!result.rows[0]) throw httpError("NOT_FOUND");
 			return { credential: result.rows[0] };
 		},
 		async authorize(projectId: string, headers: Headers) {
@@ -53,7 +53,7 @@ export function backendCredentialRepository(database: WorkspaceDatabase) {
 				!/^aabk_[a-f0-9-]{36}_[A-Za-z0-9_-]{43}$/.test(key) ||
 				headers.has("authorization")
 			)
-				throw new APIError("UNAUTHORIZED", {
+				throw httpError("UNAUTHORIZED", {
 					message: "A scoped backend credential is required.",
 				});
 			const result = await database.query(
@@ -61,7 +61,7 @@ export function backendCredentialRepository(database: WorkspaceDatabase) {
 				[projectId, hash(key)],
 			);
 			if (!result.rows[0])
-				throw new APIError("UNAUTHORIZED", {
+				throw httpError("UNAUTHORIZED", {
 					message: "The backend credential is invalid or expired.",
 				});
 		},

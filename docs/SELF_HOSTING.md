@@ -15,7 +15,7 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-Put the three independently generated values in `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET` and `SCIM_CREDENTIAL_HASH_SECRET`, respectively. The database password must be URL-safe; hex is suitable. Set `ALLAUTH_DOMAIN` to your real hostname, and set your application name and email sender. `.env.self-host` is excluded from Git. Restrict access to this file and retain a secure copy with your recovery material.
+For a new installation, put the three generated values in `POSTGRES_PASSWORD`, `ALLAUTH_AUTH_SECRET` and `SCIM_CREDENTIAL_HASH_SECRET`, respectively. Use a URL-safe database password such as hexadecimal. Set `ALLAUTH_DOMAIN` to your real hostname. The template derives `ALLAUTH_AUTH_URL` from it. Set your application name and email sender. `.env.self-host` is excluded from Git. Restrict access to this file and retain a secure copy with your recovery material.
 
 ```sh
 docker compose --env-file .env.self-host -f compose.self-host.yml config --quiet
@@ -25,7 +25,9 @@ docker compose --env-file .env.self-host -f compose.self-host.yml ps
 
 The app waits for PostgreSQL, runs versioned migrations and starts the service. Caddy obtains a certificate and forwards the verified client address using `X-Real-IP`. The app’s direct listener binds to loopback on port 3002 by default; the database has no public host port. Check `https://auth.example.com/api/health` using your hostname. For startup failures, inspect `docker compose --env-file .env.self-host -f compose.self-host.yml logs --tail 100 auth proxy`.
 
-An existing reverse proxy can replace the optional Caddy profile. It must terminate HTTPS for the exact hostname and supply a verified client IP rather than trusting client-supplied forwarding headers. Keep `BETTER_AUTH_URL`, trusted origins and the passkey RP ID consistent. Do not expose the loopback app port directly as an HTTP production login endpoint.
+An existing reverse proxy can replace the optional Caddy profile. It must terminate HTTPS for the exact hostname and supply a verified client IP rather than trusting client-supplied forwarding headers. Keep `ALLAUTH_AUTH_URL`, trusted origins and the passkey RP ID consistent. Do not expose the loopback app port directly as an HTTP production login endpoint.
+
+Existing installations can retain their current `.env.self-host`. Compose reads `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` when the corresponding AllAuth settings are absent. If you rename either setting, copy its existing value exactly. The signing secret protects existing cookies and stored credentials, and the public origin is part of OAuth redirects and passkey registrations.
 
 ## Create the first administrator
 
@@ -109,6 +111,17 @@ Use a fresh name for later checks. Successful restore validates the dump, not ev
 4. Check health, administrator sign-in, a connected app, MFA, invitations and configured email delivery. Keep the previous image and recovery material until verified.
 
 Do not edit applied SQL or invent destructive down-migrations. Reverting an image does not reverse database changes. Rollback requiring an older schema needs a coordinated restore of the matching database, configuration and app revision, accounting for writes since backup. Do not use `docker compose down -v` for routine upgrades; it removes persistent volumes.
+
+### Upgrading an installation that still uses the previous authentication writer
+
+Fresh installations activate the AllAuth issuer in the database migration. Creating an application activates its own AllAuth writer in the same transaction as its schema and broker. Existing installations retain each recorded writer and revision when migrations run. Projects with an empty Agent directory and no live replay records can create hosts after migration. AllAuth records that eligibility for the active writer revision. Projects with existing Agent records use the replay bridge and approval during cutover and rollback.
+
+1. Run the upgrade against an isolated restore first. Keep the last running image and its configuration available. During the live switch, drain incoming traffic and stop all older app replicas. Run PostgreSQL and the new auth service with the existing database, secrets, hostnames and origin.
+2. Run `node scripts/auth-engine-inventory.mjs` in the auth container to see the writer and required preparation revision for every realm. For an unenrolled production or ordinary development project, use `node scripts/project-engine-writer.mjs register-production PROJECT_ID WORKSPACE_ID` or `register-development`. The registry lists each workspace ID in the console. Protected platform-workspace development uses the internal selection. Follow the application-specific instructions for stored Agent or encrypted SAML configurations. [Project writer registration and compatibility](../apps/auth/docs/allauth-engine-migration.md)
+3. Put the exact existing project IDs and required preparation revisions in the appropriate `ALLAUTH_PROJECT_ENGINE_PRODUCTION_REVISIONS` and `ALLAUTH_PROJECT_ENGINE_DEVELOPMENT_REVISIONS` JSON maps in `.env.self-host`. For protected development realms, use the separate `ALLAUTH_PROJECT_ENGINE_PROTECTED_REVISIONS` JSON map. Each mapped protected realm uses its own entry in `ALLAUTH_PROJECT_ENGINE_PROTECTED_SAML_APPROVALS`, `ALLAUTH_PROJECT_ENGINE_PROTECTED_AGENT_BRIDGE_IDS` and `ALLAUTH_PROJECT_ENGINE_PROTECTED_AGENT_REPLAY_APPROVALS` when these capabilities require approval. The original single protected realm can also use `ALLAUTH_PROJECT_ENGINE_INTERNAL_ID` and `ALLAUTH_PROJECT_ENGINE_INTERNAL_PREPARE_REVISION`. Recreate the auth container so it reads these settings. On its private listener, `GET /api/health?prepare=allauth` must return `{"status":"prepared"}`. This check opens each candidate against its actual project configuration without serving credentials through an unselected writer.
+4. Use `node scripts/project-engine-writer.mjs --project PROJECT_ID switch legacy REVISION allauth` for production, `--development PROJECT_ID` for ordinary development, or `--protected PROJECT_ID` for a mapped protected project. Omit the scope arguments for the original single protected selection. For a legacy platform issuer use `node scripts/platform-issuer-writer.mjs switch legacy REVISION allauth`. Use the revision just reported for each realm. Re-running inventory shows the completed switches if an operation stops partway.
+5. Run `node scripts/auth-engine-inventory.mjs --require-allauth-writers` and check the default `GET /api/health` returns `{"status":"ok"}`. Exercise the account, application, MFA and configured provider journeys from the upgrade checklist before restoring traffic.
+6. For a writer rollback, drain traffic, switch the affected writers back with the current revision and start the retained compatible image. Keep the registered bindings and keys. The AllAuth-only image stops accepting traffic for a realm whose database selects the previous writer. A later reactivation uses the new preparation revision.
 
 ## Develop from source
 

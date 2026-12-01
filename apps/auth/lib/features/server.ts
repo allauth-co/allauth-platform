@@ -3,7 +3,6 @@ import type { BetterAuthPlugin } from "@better-auth/core";
 import { tryGetCurrentAuthEndpointContext } from "@better-auth/core/context";
 import { i18n, locales } from "@better-auth/i18n";
 import { oauthDeviceAuthorization } from "@better-auth/oauth-provider";
-import { APIError } from "better-auth";
 import {
 	createAuthMiddleware,
 	getAuthoritativeSessionFromCtx,
@@ -24,8 +23,12 @@ import { verifyMessage } from "viem";
 import { parseSiweMessage } from "viem/siwe";
 import type { AuthEnvironment } from "../configuration";
 import { isPlatformAdmin, setting } from "../configuration";
+import { httpError, isHttpError } from "../http-error";
 import type { NativeProjectAgentReplayBridge } from "../projects/owned-project-agent-native-replay";
-import { nativeProjectAgentKeyRotation, nativeProjectAgentReplayStorage } from "../projects/owned-project-agent-native-replay";
+import {
+	nativeProjectAgentKeyRotation,
+	nativeProjectAgentReplayStorage,
+} from "../projects/owned-project-agent-native-replay";
 import { retainLegacyProjectBackgroundWork } from "../projects/project-engine-writer-lease";
 import {
 	agentProtocolPath,
@@ -48,7 +51,9 @@ function serverBearer() {
 				matcher: (ctx: Parameters<typeof hook.matcher>[0]) =>
 					!cookieOnlyFeaturePath(ctx.path || "") &&
 					!agentProtocolPath(ctx.path || "") &&
-					!(ctx.request?.headers || ctx.headers)?.has("allauth-proxy-signature") &&
+					!(ctx.request?.headers || ctx.headers)?.has(
+						"allauth-proxy-signature",
+					) &&
 					isServerTokenRequest(ctx.request?.headers || ctx.headers) &&
 					hook.matcher(ctx),
 			})),
@@ -148,7 +153,7 @@ export function featureBoundaries() {
 					handler: createAuthMiddleware(async (ctx) => {
 						const current = await getAuthoritativeSessionFromCtx(ctx);
 						if (current?.session.impersonatedBy)
-							throw new APIError("FORBIDDEN", {
+							throw httpError("FORBIDDEN", {
 								message:
 									"Authentication changes and account deletion are unavailable during impersonation.",
 							});
@@ -160,7 +165,7 @@ export function featureBoundaries() {
 						const path = ctx.path || "";
 						const headers = ctx.request?.headers || ctx.headers;
 						if (cookieOnlyFeaturePath(path) && headers?.has("authorization"))
-							throw new APIError("FORBIDDEN", {
+							throw httpError("FORBIDDEN", {
 								message: "Use your signed-in browser session for this action.",
 							});
 						if (
@@ -168,14 +173,14 @@ export function featureBoundaries() {
 							ctx.request &&
 							!isServerTokenRequest(headers)
 						)
-							throw new APIError("FORBIDDEN", {
+							throw httpError("FORBIDDEN", {
 								message:
 									"One-time session tokens are reserved for server integrations.",
 							});
 						if (path === "/open-api/generate-schema") {
 							const current = await getAuthoritativeSessionFromCtx(ctx);
 							if (!isPlatformAdmin(current?.user, current?.session))
-								throw new APIError("FORBIDDEN", {
+								throw httpError("FORBIDDEN", {
 									message:
 										"An administrator is required to view the API schema.",
 								});
@@ -198,7 +203,7 @@ export function featureBoundaries() {
 								)
 									throw new Error("Invalid host authorization");
 							} catch {
-								throw new APIError("FORBIDDEN", {
+								throw httpError("FORBIDDEN", {
 									message:
 										"Use your browser session or a valid signed host request.",
 								});
@@ -219,13 +224,13 @@ export function featureBoundaries() {
 							agentUserMutation
 						) {
 							if (headers?.has("authorization"))
-								throw new APIError("FORBIDDEN", {
+								throw httpError("FORBIDDEN", {
 									message:
 										"Use your signed-in browser session for this action.",
 								});
 							const current = await getAuthoritativeSessionFromCtx(ctx);
 							if (!freshFeatureSession(current))
-								throw new APIError("FORBIDDEN", {
+								throw httpError("FORBIDDEN", {
 									message:
 										"Sign in again with a verified account before approving access.",
 								});
@@ -249,14 +254,14 @@ export function featureBoundaries() {
 										})
 									: null;
 								if (!current || !host || host.userId !== current.user.id)
-									throw new APIError("FORBIDDEN", {
+									throw httpError("FORBIDDEN", {
 										message: "Only the owner of this agent host can change it.",
 									});
 							}
 						}
 						if (agentProtocolPath(path)) {
 							if (hasRemoteAgentKeys(ctx.body))
-								throw new APIError("BAD_REQUEST", {
+								throw httpError("BAD_REQUEST", {
 									message:
 										"Use an inline public key. Remote key discovery is not active.",
 								});
@@ -266,11 +271,11 @@ export function featureBoundaries() {
 							if (token && ["/agent/register", "/agent/claim"].includes(path)) {
 								try {
 									if (hasRemoteAgentKeys(decodeJwt(token)))
-										throw new APIError("BAD_REQUEST", {
+										throw httpError("BAD_REQUEST", {
 											message: "Remote key discovery is not active.",
 										});
 								} catch (error) {
-									if (error instanceof APIError) throw error;
+									if (isHttpError(error)) throw error;
 								}
 							}
 						}
@@ -323,7 +328,12 @@ export function extraServerPlugins(
 		oauthDeviceAuthorization({
 			expiresIn: "10m",
 			interval: "5s",
-			...(!options.project ? { validateClient: (clientId: string) => clientId === MCP_DEVICE_CLIENT_ID } : {}),
+			...(!options.project
+				? {
+						validateClient: (clientId: string) =>
+							clientId === MCP_DEVICE_CLIENT_ID,
+					}
+				: {}),
 			verificationUri: `${new URL("/device", setting(env, "BETTER_AUTH_URL") || "https://allauth.co").href}${options.projectSlug ? `?project=${encodeURIComponent(options.projectSlug)}` : ""}`,
 		}),
 		siwe({
@@ -366,7 +376,7 @@ export function extraServerPlugins(
 			absoluteLifetime: 86400,
 			maxAgentsPerUser: 5,
 			onExecute: async () => {
-				throw new APIError("FORBIDDEN", {
+				throw httpError("FORBIDDEN", {
 					message: "No agent actions have been configured.",
 				});
 			},

@@ -5,8 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAuth } from "./auth";
 import { defaultAuthPolicy } from "./auth-policy/policy";
+import { createAuth } from "./legacy-auth-fixture";
 import {
 	platformIssuerWriterConnectionOptions,
 	readPlatformIssuerWriter,

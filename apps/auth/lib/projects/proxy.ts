@@ -1,8 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
-import { APIError } from "better-auth";
 import type { AuthEnvironment } from "../configuration";
 import { setting } from "../configuration";
+import { httpError } from "../http-error";
 import type { Project } from "./registry";
 
 const maximumProxyBodyBytes = 262144;
@@ -31,7 +31,7 @@ async function readProxyBody(reader: ReadableStreamDefaultReader<Uint8Array>) {
 		length += result.value.byteLength;
 		if (length > maximumProxyBodyBytes) {
 			void reader.cancel().catch(() => {});
-			throw new APIError("PAYLOAD_TOO_LARGE");
+			throw httpError("PAYLOAD_TOO_LARGE");
 		}
 		chunks.push(result.value);
 	}
@@ -51,14 +51,14 @@ async function boundedProxyBody(request: Request, consumeBody: boolean) {
 		(!/^\d+$/.test(declaredLength) ||
 			Number(declaredLength) > maximumProxyBodyBytes)
 	)
-		throw new APIError("PAYLOAD_TOO_LARGE");
+		throw httpError("PAYLOAD_TOO_LARGE");
 	const reader = (consumeBody ? request : request.clone()).body?.getReader();
 	if (!reader) return new Uint8Array();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => {
 			reject(
-				new APIError(408, { message: "The app proxy request body timed out." }),
+				httpError(408, { message: "The app proxy request body timed out." }),
 			);
 			void reader.cancel().catch(() => {});
 		}, proxyBodyDeadlineMs);
@@ -100,7 +100,7 @@ export async function verifiedProjectRequest(
 		(ip && !isIP(ip)) ||
 		!/^[a-f0-9]{64}$/.test(signature)
 	)
-		throw new APIError("FORBIDDEN", { message: "Invalid app proxy request." });
+		throw httpError("FORBIDDEN", { message: "Invalid app proxy request." });
 	const body = await boundedProxyBody(request, consumeBody);
 	const url = new URL(request.url);
 	const input = [
@@ -118,7 +118,7 @@ export async function verifiedProjectRequest(
 		signature.match(/../g)!.map((value) => parseInt(value, 16)),
 	);
 	if (!timingSafeEqual(expected, actual))
-		throw new APIError("FORBIDDEN", { message: "Invalid app proxy request." });
+		throw httpError("FORBIDDEN", { message: "Invalid app proxy request." });
 	const headers = new Headers(request.headers);
 	if (ip) headers.set("x-real-ip", ip);
 	if (!headers.has("origin")) headers.set("origin", origin);

@@ -17,7 +17,6 @@ import { createLocalJWKSet, jwtVerify } from "jose";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAuthOptions } from "../auth";
 import { authPolicyPlugin } from "../auth-policy/plugin";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { authPolicyRepository } from "../auth-policy/storage";
@@ -47,6 +46,7 @@ import {
 	revokeUserGrants,
 } from "../enterprise";
 import { featureBoundaries } from "../features/server";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { projectManagement } from "./management-plugin";
 import { createOwnedProjectEngine } from "./owned-project-engine";
@@ -245,7 +245,10 @@ describe.skipIf(!existsSync(fixture))(
 					CLOUDFLARE_ACCOUNT_ID: "",
 					CLOUDFLARE_EMAIL_API_TOKEN: "",
 					...(email
-						? { EMAIL_FROM: "security@webhook-management.fixture.example", EMAIL: email }
+						? {
+								EMAIL_FROM: "security@webhook-management.fixture.example",
+								EMAIL: email,
+							}
 						: {}),
 				},
 				{
@@ -966,7 +969,7 @@ describe.skipIf(!existsSync(fixture))(
 				maxAttempts: number;
 			};
 		}
-		it("rechecks the stored policy before creating a mixed project subscription", async () => {
+		it("retains matching subscriptions across policy changes and enqueues each wildcard match once", async () => {
 			const selectors = [
 				"user.*",
 				"admin.*",
@@ -993,16 +996,45 @@ describe.skipIf(!existsSync(fixture))(
 					},
 					rootId,
 				);
-				const stale = await send("owned", `${base}/create`, {
-					url: "https://stale-policy.webhook.fixture.example/events",
-					eventTypes: selectors,
-				});
-				expect(stale.status).toBe(400);
-				expect(await stale.json()).toMatchObject({
-					message:
-						"These webhook subscriptions are unavailable for this project configuration.",
-				});
-				expect(await listed("legacy")).toEqual(configured);
+				const expanded = await endpoint("owned", "expanded-policy", [
+					"*",
+					"session.created",
+					"session.*",
+				]);
+				try {
+					const owner = await browserSession(userEmail);
+					expect(
+						(await send("owned", "/sign-out", {}, owner.cookie)).status,
+					).toBe(200);
+					const outbox = await database.query<{
+						eventId: string;
+						eventType: string;
+						metadata: unknown;
+					}>(
+						`SELECT "eventId", "eventType", payload#>'{data,event,metadata}' AS metadata FROM "${alpha.schemaName}"."allauthWebhookDelivery" WHERE "endpointId"=$1`,
+						[expanded.endpoint.id],
+					);
+					expect(outbox.rows.map((row) => row.eventType)).toEqual(
+						expect.arrayContaining([
+							"webhook.created",
+							"auth.sign-in",
+							"session.created",
+							"session.deleted",
+							"session.signed-out",
+						]),
+					);
+					expect(new Set(outbox.rows.map((row) => row.eventId)).size).toBe(
+						outbox.rowCount,
+					);
+				} finally {
+					expect(
+						(
+							await send("owned", base + "/delete", {
+								id: expanded.endpoint.id,
+							})
+						).status,
+					).toBe(200);
+				}
 			} finally {
 				await database.query(
 					'DELETE FROM public."allauthAuthConfiguration" WHERE id=$1',

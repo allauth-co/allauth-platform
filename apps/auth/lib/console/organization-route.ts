@@ -1,20 +1,16 @@
-import type { AuthInstance } from "../api";
 import { apiResponse, json, requireSameOrigin } from "../api";
 import { getAuthEnvironment } from "../auth";
 import { readApplicationBranding } from "../branding/repository";
 import type { AuthEnvironment } from "../configuration";
 import { authOrigin, setting } from "../configuration";
 import type { ControlDatabase } from "../control/types";
+import { httpError } from "../http-error";
 import { postgresDatabase } from "../postgres-database";
 import type { Project } from "../projects/registry";
 import { projectRegistryPool } from "../projects/registry";
 import { withProjectOrganizationConsole } from "../projects/runtime";
 import { requirePlatformDirectoryAdmin } from "../workspaces/authorization";
-import {
-	consoleBody,
-	consoleDatabase,
-	requireConsoleAdministrator,
-} from "./database";
+import { consoleBody } from "./database";
 import type { ConsoleOrganizationInvitationDelivery } from "./organization-invitation-delivery";
 import {
 	deliverConsoleOrganizationInvitation,
@@ -79,20 +75,6 @@ export function consoleOrganizationRoute(
 			: result;
 		return json(response.body, response.status);
 	}
-	async function legacy(
-		instance: AuthInstance,
-		env: AuthEnvironment,
-		project: Project,
-	) {
-		if (request.method !== "GET") requireSameOrigin(request, env);
-		const actor = await requireConsoleAdministrator(instance, request.headers);
-		return execute(
-			env,
-			await consoleDatabase(instance),
-			actor.user.id,
-			project,
-		);
-	}
 	if (!slug) {
 		return apiResponse(async () => {
 			const env = await getAuthEnvironment();
@@ -106,19 +88,11 @@ export function consoleOrganizationRoute(
 		});
 	}
 	return apiResponse((selectWorkspace) =>
-		withProjectOrganizationConsole(
-			slug,
-			async (manage, native, env, project) => {
-				selectWorkspace(project.workspaceId);
-				if (!manage) return legacy(native(), env, project);
-				const result = await manage(
-					request,
-					readBody,
-					organizationId,
-					resource,
-				);
-				return json(result.body, result.status);
-			},
-		),
+		withProjectOrganizationConsole(slug, async (manage, _env, project) => {
+			selectWorkspace(project.workspaceId);
+			if (!manage) throw httpError("SERVICE_UNAVAILABLE");
+			const result = await manage(request, readBody, organizationId, resource);
+			return json(result.body, result.status);
+		}),
 	);
 }

@@ -1,5 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import type { CredentialNamespace } from "./credential-realm";
+import { credentialSchema } from "./credential-realm";
 import {
 	ownedSCIMCredentialDigest,
 	ownedSCIMCredentialHashVersion,
@@ -7,7 +9,6 @@ import {
 	ownedSCIMLastUsedIntervalMs,
 	parseOwnedSCIMScopes,
 } from "./owned-project-scim-managed-credentials";
-import { checkedProjectSchema } from "./validation";
 
 const missingBinding =
 	"SCIM connection requires an established provisioning binding";
@@ -47,14 +48,14 @@ function deny(
 
 interface AuthorityOptions {
 	database: Pool;
-	schemaName: string;
+	schemaName: CredentialNamespace;
 	credentialHashSecret: string;
 	/** Opts the fixture authority into managed first-use binding and last-used accounting. */
 	manageCredentialUsage?: boolean;
 }
 
 function createAuthority(options: AuthorityOptions, write: boolean) {
-	const schema = checkedProjectSchema(options.schemaName);
+	const schema = credentialSchema(options.schemaName);
 	const { database, credentialHashSecret } = options;
 	if (credentialHashSecret.length < 32)
 		throw new Error("A project SCIM credential hash secret is required.");

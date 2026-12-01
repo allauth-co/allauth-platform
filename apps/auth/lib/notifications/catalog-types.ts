@@ -25,7 +25,8 @@ export interface AnnouncedSdkRelease extends SdkReleaseBase {
 	dateConfidence: "known";
 	compatibility: "backward-compatible" | "migration-required";
 }
-export interface RetainedSdkRelease extends Omit<AnnouncedSdkRelease, "announce"> {
+export interface RetainedSdkRelease
+	extends Omit<AnnouncedSdkRelease, "announce"> {
 	announce: false;
 }
 export interface HistoricalSdkRelease extends SdkReleaseBase {
@@ -34,7 +35,10 @@ export interface HistoricalSdkRelease extends SdkReleaseBase {
 	dateConfidence: "known" | "unknown";
 	compatibility: "historical";
 }
-export type SdkRelease = AnnouncedSdkRelease | RetainedSdkRelease | HistoricalSdkRelease;
+export type SdkRelease =
+	| AnnouncedSdkRelease
+	| RetainedSdkRelease
+	| HistoricalSdkRelease;
 
 /** Public notes retain historical private-source releases and newly published platform source. */
 interface PlatformReleaseBase {
@@ -49,10 +53,17 @@ interface PlatformReleaseBase {
 	compatibility: "platform-update";
 	changelogUrl: string;
 	sourceUrl: string | null;
+	upgradeUrl?: string;
 	provenance: ReleaseProvenance[];
 }
 
-export interface AnnouncedPlatformRelease extends PlatformReleaseBase { announce: true }
-export interface HistoricalPlatformRelease extends PlatformReleaseBase { announce: false }
-export type PlatformRelease = AnnouncedPlatformRelease | HistoricalPlatformRelease;
+export interface AnnouncedPlatformRelease extends PlatformReleaseBase {
+	announce: true;
+}
+export interface HistoricalPlatformRelease extends PlatformReleaseBase {
+	announce: false;
+}
+export type PlatformRelease =
+	| AnnouncedPlatformRelease
+	| HistoricalPlatformRelease;
 export type AnnouncedRelease = AnnouncedSdkRelease | AnnouncedPlatformRelease;

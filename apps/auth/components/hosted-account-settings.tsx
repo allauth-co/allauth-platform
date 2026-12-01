@@ -66,7 +66,7 @@ export function HostedAccountNavigation({
 export function HostedAccountOrganizations({
 	children,
 }: {
-	children: ReactNode;
+	children?: ReactNode;
 }) {
 	const client = useHostedOrganizationClient();
 	return client ? (

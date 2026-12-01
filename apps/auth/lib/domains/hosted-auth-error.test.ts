@@ -11,6 +11,10 @@ const state = vi.hoisted(() => ({
 	environment: vi.fn(),
 	engine: vi.fn(),
 	context: vi.fn(),
+	lease: vi.fn(),
+}));
+vi.mock("../projects/project-engine-internal-writer", () => ({
+	projectWriterLease: state.lease,
 }));
 vi.mock("next/headers", () => ({ headers: state.headers }));
 vi.mock("../auth", () => ({ getAuthEnvironment: state.environment }));
@@ -32,6 +36,7 @@ beforeEach(() => {
 	state.context
 		.mockReset()
 		.mockResolvedValue(new Response(null, { status: 400 }));
+	state.lease.mockReset();
 	state.engine.mockReset();
 	bind();
 });
@@ -72,9 +77,32 @@ it("preserves the fixed platform page, default-off mode and explicit fallback wi
 	}
 	state.environment.mockResolvedValueOnce({});
 	expect((await errorPage(params)).markup).toBe(platform.markup);
-	expect(state.engine).not.toHaveBeenCalled();
+	expect(state.engine).toHaveBeenCalledTimes(1);
 	expect(state.context).not.toHaveBeenCalled();
 	expect(metadata.referrer).toBe("no-referrer");
+});
+
+it("preserves a retry on a verified native project created without a rollout map", async () => {
+	state.environment.mockResolvedValueOnce({});
+	state.lease.mockReturnValue({
+		read: async () => ({ writer: "allauth", revision: 1 }),
+	});
+	state.engine.mockImplementationOnce(async (_headers, use) =>
+		use({}, new Headers(), {
+			kind: "accounts",
+			hostname,
+			project: {
+				...project,
+				workspaceId: "018dad31-1be5-4f84-9196-68949a8db229",
+				schemaName: `allauth_project_${project.id.replaceAll("-", "")}`,
+				projectEngineFenced: true,
+				projectEngineNativeFromCreation: true,
+			},
+		}),
+	);
+	expect((await errorPage({ callbackUrl: "/account" })).props.retry).toBe(
+		"/sign-in?callbackUrl=%2Faccount",
+	);
 });
 
 it("keeps a local retry only on a verified development accounts host", async () => {

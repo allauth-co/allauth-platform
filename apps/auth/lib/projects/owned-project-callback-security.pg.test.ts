@@ -10,7 +10,6 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAuthOptions } from "../auth";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import {
 	defaultSecurityPolicy,
@@ -22,6 +21,7 @@ import {
 } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks } from "../control/webhooks";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import type { ProjectEmailAliasMap } from "../project-email-alias-config";
 import { projectEmailAliasVariable } from "../project-email-alias-config";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";

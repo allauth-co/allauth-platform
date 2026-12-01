@@ -1,7 +1,9 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { scim } from "@better-auth/scim";
 import { symmetricEncrypt } from "better-auth/crypto";
+import { getTestInstance } from "better-auth/test";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as hostedGET } from "../../app/api/auth/[...all]/route";
@@ -21,12 +23,10 @@ import {
 	PATCH as projectPATCH,
 	POST as projectPOST,
 } from "../../app/api/projects/[slug]/auth/[...all]/route";
-import type { AuthInstance } from "../api";
-import { auth, withAuthEngine } from "../auth";
+import { withAuthEngine } from "../auth";
 import type { AuthEnvironment } from "../configuration";
 import { setting } from "../configuration";
-import { consoleDatabase } from "../console/database";
-import type { ControlDatabase, ControlPrincipal } from "../control/types";
+import type { ControlPrincipal } from "../control/types";
 import {
 	newWebhookSigningSecret,
 	webhookSignature,
@@ -35,19 +35,19 @@ import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks } from "../control/webhooks";
 import { signEdgeRequest } from "../domains/edge";
 import { resolveHostedBinding } from "../domains/hosting";
+import { closePlatformIssuerRuntime } from "../platform-issuer-runtime";
+import { postgresDatabase } from "../postgres-database";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { createWorkspace } from "../workspaces/repository";
 import { ownedSCIMScopedKey } from "./owned-project-scim-authority";
 import type { OwnedProjectSCIMConsole } from "./owned-project-scim-console";
 import { createOwnedProjectSCIMConsole } from "./owned-project-scim-console";
 import { createOwnedProjectSCIMUserWrites } from "./owned-project-scim-user-writes";
+import { projectEngineWriterConnectionOptions } from "./project-engine-writer-lease";
+import { projectSecret } from "./project-secret";
 import type { Project } from "./registry";
 import { projectRegistryPool, provisionProject } from "./registry";
-import {
-	closeProjectInstances,
-	projectInstance,
-	withProjectAuth,
-} from "./runtime";
+import { closeProjectInstances, withProjectAuthEngine } from "./runtime";
 
 const { fixtureConsoles } = vi.hoisted(() => ({
 	fixtureConsoles: new Map<string, OwnedProjectSCIMConsole>(),
@@ -61,21 +61,8 @@ vi.mock("./runtime", async (load) => {
 			slug: string,
 			callback: Parameters<typeof runtime.withProjectSCIMConsole>[1],
 		) =>
-			runtime.withProjectSCIMConsole(
-				slug,
-				(manage, readLegacy, env, project) => {
-					const fixture = fixtureConsoles.get(project.id);
-					return fixture
-						? callback(
-								fixture,
-								() => {
-									throw new Error("SCIM console selected an inactive writer.");
-								},
-								env,
-								project,
-							)
-						: callback(manage, readLegacy, env, project);
-				},
+			runtime.withProjectSCIMConsole(slug, (manage, env, project) =>
+				callback(fixtureConsoles.get(project.id) ?? manage, env, project),
 			),
 	};
 });
@@ -141,7 +128,25 @@ describe.skipIf(!existsSync(fixturePath))(
 		const databaseName = `allauth_hosted_${randomUUID().replaceAll("-", "")}`;
 		let operator: Pool | undefined;
 		let registry: Pool | undefined;
-		let platformDatabase: ControlDatabase | undefined;
+		const projectPools = new Map<string, Pool>();
+		function projectPool(project: Project) {
+			let pool = projectPools.get(project.schemaName);
+			if (!pool) {
+				pool = new Pool({
+					connectionString: setting(env, "DATABASE_URL"),
+					max: 3,
+					options: `-c search_path=${project.schemaName} ${projectEngineWriterConnectionOptions(project.id, { writer: "allauth", revision: 1 })}`,
+				});
+				projectPools.set(project.schemaName, pool);
+			}
+			return pool;
+		}
+		const scoped = (schema: string) =>
+			projectPools.get(schema.replaceAll('"', "")) ?? registry!;
+		const projectPepper = (project: Project) =>
+			createHmac("sha256", setting(env, "SCIM_CREDENTIAL_HASH_SECRET"))
+				.update(project.id)
+				.digest("hex");
 		let env: AuthEnvironment;
 		let alpha: Project;
 		let beta: Project;
@@ -156,24 +161,30 @@ describe.skipIf(!existsSync(fixturePath))(
 
 		async function seedSession(
 			schema: string,
-			instance: AuthInstance,
+			project: Project | null,
 			userId: string,
 		) {
-			const { authCookies, secret } = await instance.$context;
+			const secret = project
+				? projectSecret(env, project.id)
+				: setting(env, "ALLAUTH_AUTH_SECRET");
+			const cookieName =
+				"__Secure-" +
+				(project ? "allauth_project_" + project.slug : "better-auth") +
+				".session_token";
 			const token = randomUUID();
 			const sessionId = randomUUID();
-			await registry!.query(
+			await scoped(schema).query(
 				`INSERT INTO "${schema}"."user" (id,name,email,"emailVerified") VALUES ($1,$1,$2,true)`,
 				[userId, `${userId}@scim-fixture.net`],
 			);
-			await registry!.query(
+			await scoped(schema).query(
 				`INSERT INTO "${schema}"."session" (id,token,"userId","expiresAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now())`,
 				[sessionId, token, userId],
 			);
 			const signature = createHmac("sha256", secret)
 				.update(token)
 				.digest("base64");
-			const cookie = `${authCookies.sessionToken.name}=${encodeURIComponent(`${token}.${signature}`)}`;
+			const cookie = `${cookieName}=${encodeURIComponent(`${token}.${signature}`)}`;
 			const principal: ControlPrincipal = {
 				user: {
 					id: userId,
@@ -252,15 +263,11 @@ describe.skipIf(!existsSync(fixturePath))(
 						"utf8",
 					),
 				);
-			const nativeOptions = (await auth.$context).options.database;
-			if (
-				nativeOptions &&
-				typeof nativeOptions === "object" &&
-				"db" in nativeOptions
-			)
-				platformDatabase = nativeOptions.db as ControlDatabase;
-			const owner = await seedSession("public", auth, workspaceOwner);
-			const unrelated = await seedSession("public", auth, outsider);
+			await registry.query(
+				"SELECT public.allauth_switch_platform_issuer_writer('legacy',0,'allauth')",
+			);
+			const owner = await seedSession("public", null, workspaceOwner);
+			const unrelated = await seedSession("public", null, outsider);
 			rootCookie = owner.cookie;
 			outsiderCookie = unrelated.cookie;
 			const broker = {
@@ -301,31 +308,32 @@ describe.skipIf(!existsSync(fixturePath))(
 				[alpha.id, accountsHost, frontendHost],
 			);
 			for (const project of [alpha, beta]) {
-				await withProjectAuth(
+				projectPool(project);
+				await withProjectAuthEngine(
 					project.slug,
-					async (instance, selectedEnv) => {
+					async ({ engine }, selectedEnv) => {
 						const admin = await seedSession(
 							project.schemaName,
-							instance,
+							project,
 							localAdmin,
 						);
 						const member = await seedSession(
 							project.schemaName,
-							instance,
+							project,
 							localMember,
 						);
-						await registry!.query(
+						await scoped(project.schemaName).query(
 							`INSERT INTO "${project.schemaName}"."organization" (id,name,slug,"createdAt") VALUES ($1,$1,$1,now()),('other-org','Other','other',now())`,
 							[organizationId],
 						);
-						await registry!.query(
+						await scoped(project.schemaName).query(
 							`INSERT INTO "${project.schemaName}"."member" (id,"organizationId","userId",role,"createdAt")
 				 VALUES ('fixture-admin',$1,$2,'owner',now()),('fixture-member',$1,$3,'member',now()),('fixture-other','other-org',$3,'owner',now())`,
 							[organizationId, localAdmin, localMember],
 						);
-						await registry!.query(
+						await scoped(project.schemaName).query(
 							`INSERT INTO "${project.schemaName}"."ssoProvider" (id,issuer,"oidcConfig","userId","providerId","organizationId",domain,"domainVerified")
-				 VALUES ($1,'https://issuer.scim-fixture.net','{}',$2,$1,$3,'scim-fixture.net',true)`,
+				 VALUES ($1,'https://issuer.scim-fixture.net','{"clientId":"scim-fixture","clientSecret":"scim-fixture-provider-secret"}',$2,$1,$3,'scim-fixture.net',true)`,
 							[providerId, localAdmin, organizationId],
 						);
 						if (project.id !== alpha.id) {
@@ -335,9 +343,8 @@ describe.skipIf(!existsSync(fixturePath))(
 						localAdminCookie = admin.cookie;
 						localAdminSession = admin.principal.session.id;
 						localMemberCookie = member.cookie;
-						const selected = projectInstance(instance)!;
 						alphaConsole = createOwnedProjectSCIMConsole({
-							database: selected.pool,
+							database: projectPool(project),
 							env: selectedEnv,
 							project,
 							connector: {
@@ -350,8 +357,7 @@ describe.skipIf(!existsSync(fixturePath))(
 							),
 							readWorkspacePrincipal: (headers) =>
 								withAuthEngine((engine) => engine.readPrincipal(headers)),
-							readProjectPrincipal: (headers) =>
-								selected.engine.readPrincipal(headers),
+							readProjectPrincipal: (headers) => engine.readPrincipal(headers),
 						});
 						fixtureConsoles.set(project.id, alphaConsole);
 					},
@@ -365,7 +371,8 @@ describe.skipIf(!existsSync(fixturePath))(
 				fixtureConsoles.clear();
 				await Promise.all([
 					closeProjectInstances(),
-					platformDatabase?.destroy(),
+					...Array.from(projectPools.values(), (pool) => pool.end()),
+					closePlatformIssuerRuntime(),
 					registry?.end(),
 				]);
 				if (operator) await dropClosedFixtureDatabase(operator, databaseName);
@@ -458,6 +465,22 @@ describe.skipIf(!existsSync(fixturePath))(
 				"x-real-ip": "203.0.113.18",
 			};
 			const userName = "direct-route-user@scim-fixture.example";
+			const untrusted = new Request(scimURL, {
+				method: "POST",
+				headers: {
+					authorization: scimHeaders.authorization,
+					"content-type": "application/scim+json",
+					"x-forwarded-for": "203.0.113.18",
+					"allauth-proxy-ip": "203.0.113.18",
+				},
+				body: JSON.stringify({
+					schemas: ["urn:ietf:params:scim:schemas:core:2.0:User"],
+					userName,
+					emails: [{ value: userName, primary: true }],
+					active: true,
+				}),
+			});
+			expect((await projectPOST(untrusted, projectContext)).status).toBe(429);
 			const inserted = await projectPOST(
 				new Request(scimURL, {
 					method: "POST",
@@ -627,7 +650,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			connectorHost = frontendHost;
 			expect(
 				(
-					await registry!.query(
+					await scoped(alpha.schemaName).query(
 						`SELECT action FROM "${alpha.schemaName}"."allauthAudit" WHERE action LIKE 'directory.%' ORDER BY "createdAt"`,
 					)
 				).rows.map((row) => row.action),
@@ -707,7 +730,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					)
 				).status,
 			).toBe(403);
-			await registry!.query(
+			await scoped(alpha.schemaName).query(
 				`UPDATE "${alpha.schemaName}"."session" SET "impersonatedBy" = $2 WHERE id = $1`,
 				[localAdminSession, "fixture-impersonator"],
 			);
@@ -718,8 +741,8 @@ describe.skipIf(!existsSync(fixturePath))(
 						collection,
 					)
 				).status,
-			).toBe(403);
-			await registry!.query(
+			).toBe(401);
+			await scoped(alpha.schemaName).query(
 				`UPDATE "${alpha.schemaName}"."session" SET "impersonatedBy" = NULL WHERE id = $1`,
 				[localAdminSession],
 			);
@@ -735,7 +758,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			connectorHost = frontendHost;
 		});
 
-		it("preserves signed directory lifecycle envelopes through native and selected console writes", async () => {
+		it("preserves signed directory lifecycle envelopes through routed and explicitly bound console writes", async () => {
 			const endpointId = randomUUID();
 			const signingSecret = newWebhookSigningSecret();
 			const callback = "https://directory-webhook.scim-fixture.net/events";
@@ -746,15 +769,11 @@ describe.skipIf(!existsSync(fixturePath))(
 				"fixture-webhook-owned",
 				"fixture-webhook-in-progress",
 			] as const;
-			const native = await withProjectAuth(
-				alpha.slug,
-				async (instance) => ({
-					database: await consoleDatabase(instance),
-					secret: (await instance.$context).secret,
-				}),
-				env,
-			);
-			await registry!.query(
+			const native = {
+				database: postgresDatabase(projectPool(alpha)).db,
+				secret: projectSecret(env, alpha.id),
+			};
+			await scoped(scope).query(
 				`INSERT INTO ${scope}."allauthWebhookEndpoint" (id,url,"eventTypes","encryptedSecret")
 				 VALUES ($1,$2,'["directory.*"]',$3)`,
 				[
@@ -763,12 +782,8 @@ describe.skipIf(!existsSync(fixturePath))(
 					await symmetricEncrypt({ key: native.secret, data: signingSecret }),
 				],
 			);
-			const otherSecret = await withProjectAuth(
-				beta.slug,
-				async (instance) => (await instance.$context).secret,
-				env,
-			);
-			await registry!.query(
+			const otherSecret = projectSecret(env, beta.id);
+			await scoped(otherScope).query(
 				`INSERT INTO ${otherScope}."allauthWebhookEndpoint" (id,url,"eventTypes","encryptedSecret")
 				 VALUES ($1,$2,'["directory.*"]',$3)`,
 				[
@@ -778,9 +793,9 @@ describe.skipIf(!existsSync(fixturePath))(
 				],
 			);
 			for (const id of providers)
-				await registry!.query(
+				await scoped(scope).query(
 					`INSERT INTO ${scope}."ssoProvider" (id,issuer,"oidcConfig","userId","providerId","organizationId",domain,"domainVerified")
-					 VALUES ($1,'https://issuer.scim-fixture.net','{}',$2,$1,$3,'scim-fixture.net',true)`,
+					 VALUES ($1,'https://issuer.scim-fixture.net','{"clientId":"scim-fixture","clientSecret":"scim-fixture-provider-secret"}',$2,$1,$3,'scim-fixture.net',true)`,
 					[id, localAdmin, organizationId],
 				);
 
@@ -918,12 +933,12 @@ describe.skipIf(!existsSync(fixturePath))(
 			try {
 				fixtureConsoles.delete(alpha.id);
 				const old = await operate(providers[0]);
-				const legacyEvents = await deliveredEvents(4);
+				const routedEvents = await deliveredEvents(4);
 				fixtureConsoles.set(alpha.id, alphaConsole);
 				const selected = await operate(providers[1]);
 				const selectedEvents = await deliveredEvents(4);
 				for (const [result, events] of [
-					[old, legacyEvents],
+					[old, routedEvents],
 					[selected, selectedEvents],
 				] as const) {
 					expect(
@@ -948,7 +963,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				).toBe(false);
 				expect(await deliveredEvents(0)).toEqual([]);
 				const selectedState = () =>
-					registry!.query(
+					scoped(scope).query(
 						`SELECT status,revision,"decommissionedBy","decommissionedAt" FROM ${scope}."scimManagedConnection" WHERE "connectionId"=$1`,
 						[selected.id],
 					);
@@ -966,7 +981,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				expect((await selectedState()).rows).toEqual(completed);
 				expect(
 					(
-						await registry!.query(
+						await scoped(scope).query(
 							`SELECT id FROM ${scope}."allauthAudit" WHERE action='directory.decommissioned' AND "targetId"=$1`,
 							[selected.id],
 						)
@@ -1002,7 +1017,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				const lease = randomUUID();
 				const leaseExpiry = new Date(Date.now() + 5 * 60_000);
 				const provisioningDomainId = `organization:${organizationId}`;
-				await registry!.query(
+				await scoped(scope).query(
 					`INSERT INTO ${scope}."scimConnectionBinding" (id,"connectionId","connectionKey","provisioningDomainId","createdAt","decommissionStatus","decommissionedAt","decommissionCursorUserId","decommissionReconciledUserCount","decommissionBatchCount","decommissionRevision","decommissionLeaseId","decommissionLeaseExpiresAt")
 					 VALUES ($1,$2,$3,$4,now(),'reconciling',now(),'fixture-cursor',50,1,2,$5,$6)`,
 					[
@@ -1015,18 +1030,28 @@ describe.skipIf(!existsSync(fixturePath))(
 					],
 				);
 				// The underlying API installs the managed transition, without the HTTP console's event.
-				const started = await withProjectAuth(
-					alpha.slug,
-					(instance) =>
-						instance.api.decommissionSCIMManagedConnection({
-							body: {
-								connectionId: pendingId,
-								provisioningDomainId,
-								actorId: workspaceOwner,
-							},
-						}),
-					env,
+				const { auth: previous } = await getTestInstance(
+					{
+						database: postgresDatabase(projectPool(alpha)),
+						secret: projectSecret(env, alpha.id),
+						plugins: [
+							scim({
+								connections: [],
+								managedConnections: {
+									credentialHashSecret: projectPepper(alpha),
+								},
+							}),
+						],
+					},
+					{ disableTestUser: true },
 				);
+				const started = await previous.api.decommissionSCIMManagedConnection({
+					body: {
+						connectionId: pendingId,
+						provisioningDomainId,
+						actorId: workspaceOwner,
+					},
+				});
 				expect(started.decommission).toMatchObject({
 					status: "reconciling",
 					reconciledUsers: 50,
@@ -1034,7 +1059,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				});
 				const pendingState = async () =>
 					(
-						await registry!.query(
+						await scoped(scope).query(
 							`SELECT m.status,m.revision,b."decommissionLeaseId",b."decommissionLeaseExpiresAt",b."decommissionRevision",b."decommissionCursorUserId",
 					 (SELECT count(*)::int FROM ${scope}."scimManagedConnectionEvent" e WHERE e."connectionRecordId"=m.id) AS events
 					 FROM ${scope}."scimManagedConnection" m JOIN ${scope}."scimConnectionBinding" b ON b."connectionId"=m."connectionId"
@@ -1044,7 +1069,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					).rows[0];
 				const pendingAudits = async () =>
 					(
-						await registry!.query(
+						await scoped(scope).query(
 							`SELECT id FROM ${scope}."allauthAudit" WHERE action='directory.decommissioned' AND "targetId"=$1`,
 							[pendingId],
 						)
@@ -1109,7 +1134,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				expect(await pendingAudits()).toBe(1);
 				expect(
 					(
-						await registry!.query(
+						await scoped(otherScope).query(
 							`SELECT id FROM ${otherScope}."allauthWebhookDelivery" WHERE "endpointId"=$1`,
 							[endpointId],
 						)
@@ -1117,11 +1142,11 @@ describe.skipIf(!existsSync(fixturePath))(
 				).toEqual([]);
 			} finally {
 				fixtureConsoles.set(alpha.id, alphaConsole);
-				await registry!.query(
+				await scoped(scope).query(
 					`DELETE FROM ${scope}."allauthWebhookEndpoint" WHERE id=$1`,
 					[endpointId],
 				);
-				await registry!.query(
+				await scoped(otherScope).query(
 					`DELETE FROM ${otherScope}."allauthWebhookEndpoint" WHERE id=$1`,
 					[endpointId],
 				);
@@ -1139,38 +1164,24 @@ describe.skipIf(!existsSync(fixturePath))(
 			const signing = newWebhookSigningSecret();
 			const endpoint = randomUUID();
 			const resourceBase = new URL(`/api/projects/${alpha.slug}/auth`, origin);
-			const siblingSecret = await withProjectAuth(
-				beta.slug,
-				async (instance) => (await instance.$context).secret,
-				env,
-			);
-			const native = await withProjectAuth(
-				alpha.slug,
-				async (instance, settings) => {
-					const entry = projectInstance(instance)!;
-					return {
-						database: await consoleDatabase(instance),
-						secret: (await instance.$context).secret,
-						selected: createOwnedProjectSCIMUserWrites({
-							database: entry.pool,
-							schemaName: alpha.schemaName,
-							credentialHashSecret: setting(
-								settings,
-								"SCIM_CREDENTIAL_HASH_SECRET",
-							),
-							baseURL: resourceBase.href,
-							manageCredentialUsage: true,
-							admitProfile: async () => null,
-						}),
-					};
-				},
-				env,
-			);
+			const siblingSecret = projectSecret(env, beta.id);
+			const native = {
+				database: postgresDatabase(projectPool(alpha)).db,
+				secret: projectSecret(env, alpha.id),
+				selected: createOwnedProjectSCIMUserWrites({
+					database: projectPool(alpha),
+					schemaName: alpha.schemaName,
+					credentialHashSecret: projectPepper(alpha),
+					baseURL: resourceBase.href,
+					manageCredentialUsage: true,
+					admitProfile: async () => null,
+				}),
+			};
 			for (const [realm, secret] of [
 				[scope, native.secret],
 				[sibling, siblingSecret],
 			] as const)
-				await registry!.query(
+				await scoped(realm).query(
 					`INSERT INTO ${realm}."allauthWebhookEndpoint" (id,url,"eventTypes","encryptedSecret") VALUES ($1,$2,'["session.deleted"]',$3)`,
 					[
 						endpoint,
@@ -1180,14 +1191,14 @@ describe.skipIf(!existsSync(fixturePath))(
 				);
 
 			try {
-				for (const writer of ["native", "selected"] as const) {
+				for (const writer of ["routed", "selected"] as const) {
 					if (writer === "selected")
 						fixtureConsoles.set(alpha.id, alphaConsole);
 					else fixtureConsoles.delete(alpha.id);
 					const provider = randomUUID();
-					await registry!.query(
+					await scoped(scope).query(
 						`INSERT INTO ${scope}."ssoProvider" (id,issuer,"oidcConfig","userId","providerId","organizationId",domain,"domainVerified")
-							 VALUES ($1,'https://issuer.scim-fixture.net','{}',$2,$1,$3,'scim-fixture.net',true)`,
+							 VALUES ($1,'https://issuer.scim-fixture.net','{"clientId":"scim-fixture","clientSecret":"scim-fixture-provider-secret"}',$2,$1,$3,'scim-fixture.net',true)`,
 						[provider, localAdmin, organizationId],
 					);
 					const created = await create(
@@ -1238,25 +1249,25 @@ describe.skipIf(!existsSync(fixturePath))(
 					const access = randomUUID();
 					const online = randomUUID();
 					const offline = randomUUID();
-					await registry!.query(
+					await scoped(sibling).query(
 						`INSERT INTO ${sibling}."user" (id,name,email,"emailVerified") VALUES ($1,$1,$2,true)`,
 						[userId, identity],
 					);
 					for (const realm of [scope, sibling]) {
-						await registry!.query(
+						await scoped(realm).query(
 							`INSERT INTO ${realm}.session (id,token,"userId","expiresAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 day',now())`,
 							[session, sessionToken, userId],
 						);
-						await registry!.query(
+						await scoped(realm).query(
 							`INSERT INTO ${realm}."oauthClient" (id,"clientId","redirectUris") VALUES ($1,$1,'[]')`,
 							[client],
 						);
-						await registry!.query(
+						await scoped(realm).query(
 							`INSERT INTO ${realm}."oauthAccessToken" (id,token,"clientId","sessionId","userId","expiresAt","createdAt",scopes)
 								 VALUES ($1,$1,$2,$3,$4,now()+interval '1 day',now(),'["openid"]')`,
 							[access, client, session, userId],
 						);
-						await registry!.query(
+						await scoped(realm).query(
 							`INSERT INTO ${realm}."oauthRefreshToken" (id,token,"clientId","sessionId","userId","expiresAt","createdAt",scopes)
 								 VALUES ($1,$1,$3,$4,$5,now()+interval '1 day',now(),'["openid"]'), ($2,$2,$3,$4,$5,now()+interval '1 day',now(),'["openid","offline_access"]')`,
 							[online, offline, client, session, userId],
@@ -1305,7 +1316,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					expect(replay?.status).toBe(operation === "DELETE" ? 404 : 200);
 					const state = async (realm: string) =>
 						(
-							await registry!.query(
+							await scoped(realm).query(
 								`SELECT id,id AS "sessionId",false AS revoked FROM ${realm}.session WHERE id=$1
 								 UNION ALL SELECT id,"sessionId",revoked IS NOT NULL FROM ${realm}."oauthAccessToken" WHERE "clientId"=$2
 								 UNION ALL SELECT id,"sessionId",revoked IS NOT NULL FROM ${realm}."oauthRefreshToken" WHERE "clientId"=$2 ORDER BY id`,
@@ -1377,7 +1388,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					]);
 					expect(
 						(
-							await registry!.query(
+							await scoped(sibling).query(
 								`SELECT 1 FROM ${sibling}."allauthWebhookDelivery" WHERE "endpointId"=$1`,
 								[endpoint],
 							)
@@ -1387,7 +1398,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			} finally {
 				fixtureConsoles.set(alpha.id, alphaConsole);
 				for (const realm of [scope, sibling])
-					await registry!.query(
+					await scoped(realm).query(
 						`DELETE FROM ${realm}."allauthWebhookEndpoint" WHERE id=$1`,
 						[endpoint],
 					);
@@ -1411,7 +1422,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			).toBe(403);
 		});
 
-		it("leaves project and platform routes on legacy when their engine has no SCIM console method", async () => {
+		it("returns separate project and platform provisioning endpoints from their admitted writers", async () => {
 			const unselected = await list(
 				consoleRequest(beta.slug, { cookie: outsiderCookie }),
 				collection,
@@ -1419,7 +1430,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			expect(unselected.status).toBe(200);
 			expect(await unselected.json()).toEqual({
 				connections: [],
-				baseURL: `${origin}/api/auth/scim/v2`,
+				baseURL: `${origin}/api/projects/${beta.slug}/auth/scim/v2`,
 			});
 			await registry!.query(
 				`INSERT INTO public."organization" (id,name,slug,"createdAt") VALUES ($1,$1,$1,now())`,

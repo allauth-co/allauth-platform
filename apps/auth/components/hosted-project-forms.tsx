@@ -22,7 +22,6 @@ import { useHostedPasskeySignIn } from "./hosted-project-passkey";
 
 type FormContext = {
 	destination: string;
-	legacyPath?: string;
 	signInHref?: string;
 };
 type HostedOperation =
@@ -159,13 +158,12 @@ export function HostedProjectCard({
 	);
 }
 
-function FormFooter({ destination, legacyPath, signInHref }: FormContext) {
+function FormFooter({ destination, signInHref }: FormContext) {
 	return (
 		<div className="flex flex-wrap justify-center gap-x-4 gap-y-2">
 			<a href={signInHref ?? withAuthReturnTo("/sign-in", destination)}>
 				Back to sign in
 			</a>
-			{legacyPath && <a href={legacyPath}>Open standard form</a>}
 		</div>
 	);
 }
@@ -301,8 +299,11 @@ function PasswordForm({
 					setVerification(true);
 					try {
 						if (field === "email")
-							sessionStorage.setItem("better-auth-ui.verify-email", value);
-						else sessionStorage.removeItem("better-auth-ui.verify-email");
+							sessionStorage.setItem("allauth.verify-email", value);
+						else {
+							sessionStorage.removeItem("allauth.verify-email");
+							sessionStorage.removeItem("better-auth-ui.verify-email");
+						}
 					} catch {
 						// The verification page supports manual email entry.
 					}
@@ -426,7 +427,7 @@ function PasswordForm({
 
 export function HostedProjectSignIn({
 	destination,
-	legacyPath,
+
 	showRecovery,
 	renderProviders,
 }: FormContext & {
@@ -446,12 +447,7 @@ export function HostedProjectSignIn({
 	const [methods, setMethods] = useState<string[]>();
 	if (challenge)
 		return (
-			<HostedProjectMfa
-				destination={destination}
-				legacyPath={legacyPath}
-				methods={methods}
-				inline
-			/>
+			<HostedProjectMfa destination={destination} methods={methods} inline />
 		);
 	return (
 		<HostedProjectCard

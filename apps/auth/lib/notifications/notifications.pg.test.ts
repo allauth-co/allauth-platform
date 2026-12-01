@@ -453,7 +453,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					kind: "sdk-release",
 					release: {
 						version: sdkReleases[0].version,
-						compatibility: "backward-compatible",
+						compatibility: sdkReleases[0].compatibility,
 						downloadUrl: sdkReleases[0].downloadUrl,
 						sha256: sdkReleases[0].sha256,
 					},

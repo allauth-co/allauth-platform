@@ -415,8 +415,8 @@ export function createProjectSsoStore(
 				if (emailAliases?.reserved(identity.email))
 					return reservedProjectEmailError.code;
 				const created = await client.query<{ id: string }>(
-					`INSERT INTO "${schema}"."user" (id,email,name,image,"emailVerified","isAnonymous","twoFactorEnabled")
-					VALUES ($1,$2,$3,$4,FALSE,FALSE,FALSE) ON CONFLICT (email) DO NOTHING RETURNING id`,
+					`INSERT INTO "${schema}"."user" (id,email,name,image,"emailVerified","isAnonymous","twoFactorEnabled",role)
+					VALUES ($1,$2,$3,$4,FALSE,FALSE,FALSE,'user') ON CONFLICT (email) DO NOTHING RETURNING id`,
 					[randomUUID(), identity.email, identity.name, identity.image ?? null],
 				);
 				if (!created.rows[0]) return "account_not_linked" as const;

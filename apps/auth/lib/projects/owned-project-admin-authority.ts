@@ -1,6 +1,7 @@
 import { rolesInclude } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
-import type { Project } from "./registry";
+import type { ManagedRealm } from "./credential-realm";
+import { platformCredentialRealm } from "./credential-realm";
 
 /** Bind the current platform session and workspace authority to the selected immutable project. */
 export async function lockOwnedProjectWorkspaceAdministrator(
@@ -10,7 +11,7 @@ export async function lockOwnedProjectWorkspaceAdministrator(
 			values: unknown[],
 		): Promise<{ rows: Row[] }>;
 	},
-	project: Pick<Project, "id" | "schemaName" | "slug" | "workspaceId">,
+	project: ManagedRealm,
 	principal: ControlPrincipal,
 ) {
 	const actor = (
@@ -24,6 +25,8 @@ export async function lockOwnedProjectWorkspaceAdministrator(
 		)
 	).rows[0];
 	if (!actor) return false;
+	if (project === platformCredentialRealm)
+		return rolesInclude(actor.role, "admin");
 	const workspace = (
 		await client.query<{ protected: boolean }>(
 			`SELECT w.protected FROM public."allauthProject" p JOIN public."allauthWorkspace" w ON w.id=p."workspaceId"

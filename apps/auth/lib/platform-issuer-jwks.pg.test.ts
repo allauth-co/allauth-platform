@@ -4,7 +4,7 @@ import type { JSONWebKeySet } from "jose";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createAuth } from "./auth";
+import { createAuth } from "./legacy-auth-fixture";
 import { readPlatformIssuerJwks } from "./platform-issuer-jwks";
 import { postgresDatabase } from "./postgres-database";
 import { dropClosedFixtureDatabase } from "./testing/postgres-fixture";

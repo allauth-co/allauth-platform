@@ -7,7 +7,6 @@ import { useId, useState } from "react";
 import * as z from "zod";
 import type { Configuration } from "@/lib/configuration-client";
 import { useConfiguration } from "@/lib/configuration-client";
-import { hostedAccountRequest } from "@/lib/domains/hosted-account-transport";
 import type { AllAuthClient, AllAuthUser } from "@/sdk/client";
 import { authError } from "@/sdk/helpers";
 import {
@@ -26,7 +25,10 @@ import {
 	hostedSecuritySessionsKey,
 } from "./hosted-account-security-sessions";
 import { HostedAccountNavigation } from "./hosted-account-settings";
-import { useHostedOrganizationClient } from "./hosted-organization-client";
+import {
+	useAccountRequest,
+	useHostedOrganizationClient,
+} from "./hosted-organization-client";
 import { useHostedOrganizationAction } from "./hosted-organization-management";
 import {
 	AlertDialog,
@@ -43,7 +45,7 @@ import { Label } from "./ui/label";
 import { PasswordInput } from "./ui/password-input";
 
 /** First-party security controls for the verified project preview. */
-export function HostedAccountSecurity({ children }: { children: ReactNode }) {
+export function HostedAccountSecurity({ children }: { children?: ReactNode }) {
 	const client = useHostedOrganizationClient();
 	return client ? <Security client={client} /> : children;
 }
@@ -246,6 +248,7 @@ function DeleteConfirmation({
 	onSent(): void;
 }) {
 	const id = useId();
+	const accountRequest = useAccountRequest();
 	const [password, setPassword] = useState("");
 	const action = useHostedOrganizationAction();
 	const [reauth, setReauth] = useState(false);
@@ -255,10 +258,7 @@ function DeleteConfirmation({
 		void action.run(async () => {
 			try {
 				const result = deletionResult.parse(
-					await hostedAccountRequest(
-						"delete-user",
-						hasPassword ? { password } : {},
-					),
+					await accountRequest("delete-user", hasPassword ? { password } : {}),
 				);
 				if (result.message === "Verification email sent") onSent();
 				else window.location.replace("/sign-in");

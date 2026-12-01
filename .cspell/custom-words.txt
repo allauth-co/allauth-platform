@@ -30,3 +30,12 @@ unpair
 unconfigured
 localisprimary
 untriaged
+initialisation
+initialise
+initialised
+organisation
+organisations
+reauthenticated
+recognise
+synchronise
+unmigrated

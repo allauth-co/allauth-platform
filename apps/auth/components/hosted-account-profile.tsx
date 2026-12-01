@@ -1,15 +1,18 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { useEffect, useId, useState } from "react";
 import { useConfiguration } from "@/lib/configuration-client";
-import { hostedAccountRequest } from "@/lib/domains/hosted-account-transport";
 import type { AllAuthClient, AllAuthUser } from "@/sdk/client";
 import { authError } from "@/sdk/helpers";
 import { HostedAccountNavigation } from "./hosted-account-settings";
-import { useHostedOrganizationClient } from "./hosted-organization-client";
+import {
+	useAccountBasePath,
+	useAccountRequest,
+	useHostedOrganizationClient,
+} from "./hosted-organization-client";
 import { useHostedOrganizationAction } from "./hosted-organization-management";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -17,7 +20,7 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
 /** First-party profile settings with the existing native fallback outside the verified preview. */
-export function HostedAccountProfile({ children }: { children: ReactNode }) {
+export function HostedAccountProfile({ children }: { children?: ReactNode }) {
 	const client = useHostedOrganizationClient();
 	return client ? <Profile client={client} /> : children;
 }
@@ -84,6 +87,9 @@ function ProfileFields({
 	refresh(): Promise<void>;
 }) {
 	const id = useId();
+	const accountRequest = useAccountRequest();
+	const basePath = useAccountBasePath();
+	const cache = useQueryClient();
 	const currentUsername = readUsername(user);
 	const [name, setName] = useState(user.name);
 	const [username, setUsername] = useState(currentUsername);
@@ -124,7 +130,7 @@ function ProfileFields({
 		event.preventDefault();
 		if (!name.trim() || (usernameEnabled && !valid) || unavailable) return;
 		void run(async () => {
-			const data = await hostedAccountRequest("update-user", {
+			const data = await accountRequest("update-user", {
 				name: name.trim(),
 				...(changed && { username: desiredUsername || null }),
 			});
@@ -136,6 +142,13 @@ function ProfileFields({
 			)
 				throw new Error("The profile update could not be confirmed.");
 			await refresh();
+			if (basePath === "/api/auth") {
+				await Promise.all([
+					cache.invalidateQueries({ queryKey: ["console-workspace"] }),
+					cache.invalidateQueries({ queryKey: ["console-users", null] }),
+					cache.invalidateQueries({ queryKey: ["console-user", null] }),
+				]);
+			}
 			setName(name.trim());
 			if (changed) setUsername(desiredUsername.toLowerCase());
 		}, "Profile updated");

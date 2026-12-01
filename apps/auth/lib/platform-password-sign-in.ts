@@ -3,10 +3,15 @@ import * as z from "zod";
 import { defaultPasswordPolicy } from "./auth-policy/password";
 import type { AuthPolicy } from "./auth-policy/policy";
 import { clerkCompatiblePasswords } from "./clerk-password";
+import type { AuthEnvironment } from "./configuration";
+import { projectEmailEnvironment } from "./configuration";
+import { emailConfigured } from "./email/send";
 import type { createPlatformIssuerStore } from "./platform-issuer-store";
 import type { createPlatformSessionIssuer } from "./platform-session-issuance";
+import { platformVerificationMail } from "./platform-verification-mail";
 import { readLegacySessionCookie } from "./projects/legacy-session-cookie";
 import type { createOwnedPendingMfa } from "./projects/owned-mfa";
+import { readProjectEmailProofBody } from "./projects/owned-project-email-proof-body";
 import { recordOwnedProjectEvent } from "./projects/owned-project-engine-store";
 import type { createOwnedProjectIssuerAuthorization } from "./projects/owned-project-issuer-authorization";
 import { readSignedProjectIssuerQuery } from "./projects/owned-project-issuer-authorization-query";
@@ -53,6 +58,7 @@ interface Credential {
 
 export function createPlatformPasswordSignIn(options: {
 	database: Pool;
+	env: AuthEnvironment;
 	issuer: string;
 	signingSecret: string;
 	securitySecret: string;
@@ -71,6 +77,13 @@ export function createPlatformPasswordSignIn(options: {
 	notifyNewDevice?: (user: Credential, request: Request) => Promise<void>;
 }) {
 	const { store, sessions, issuer } = options;
+	const email = projectEmailEnvironment(options.env);
+	const sendVerification = platformVerificationMail(
+		options.database,
+		issuer,
+		options.signingSecret,
+		email,
+	);
 	const origins = new Set([issuer, ...options.trustedOrigins]);
 	const secure = issuer.startsWith("https:");
 	const prefix = `${secure ? "__Secure-" : ""}better-auth.`;
@@ -114,7 +127,15 @@ export function createPlatformPasswordSignIn(options: {
 		if (!field || request.method !== "POST") return;
 		const path = `/sign-in/${field}`;
 		const media = request.headers.get("content-type")?.split(";", 1)[0]?.trim();
-		if (media !== "application/json") return;
+		if (
+			media !== "application/json" &&
+			media !== "application/x-www-form-urlencoded"
+		)
+			return error(
+				415,
+				"UNSUPPORTED_MEDIA_TYPE",
+				"Use a JSON or form-encoded request.",
+			);
 		const origin = request.headers.get("origin");
 		if (
 			(origin && !origins.has(origin)) ||
@@ -132,9 +153,19 @@ export function createPlatformPasswordSignIn(options: {
 				"FORBIDDEN",
 				"Password authentication is disabled for this application.",
 			);
-		const body = (field === "email" ? byEmail : byUsername).safeParse(
-			await options.readBody(request.clone() as Request),
-		);
+		const raw =
+			media === "application/json"
+				? await options.readBody(request)
+				: await readProjectEmailProofBody(request);
+		const input =
+			media === "application/x-www-form-urlencoded" &&
+			raw &&
+			typeof raw === "object" &&
+			"rememberMe" in raw &&
+			["true", "false"].includes(String(raw.rememberMe))
+				? { ...raw, rememberMe: raw.rememberMe === "true" }
+				: raw;
+		const body = (field === "email" ? byEmail : byUsername).safeParse(input);
 		if (!body.success)
 			return error(
 				400,
@@ -229,12 +260,27 @@ export function createPlatformPasswordSignIn(options: {
 				user.password !== observed.password
 			)
 				return failed(client);
-			// Email resend and expired-ban normalization remain on their installed handlers.
-			if (
-				(!user.emailVerified && policy.requireEmailVerification) ||
-				(user.banned && user.banExpires && user.banExpires <= new Date())
-			)
-				return {};
+			if (user.banned && user.banExpires && user.banExpires <= new Date()) {
+				await client.query(
+					'UPDATE public."user" SET banned=false, "banReason"=NULL, "banExpires"=NULL, "updatedAt"=statement_timestamp() WHERE id=$1',
+					[user.id],
+				);
+				user.banned = false;
+				user.user = {
+					...user.user,
+					banned: false,
+					banReason: null,
+					banExpires: null,
+				};
+				await recordOwnedProjectEvent(client, {
+					type: "user.updated",
+					outcome: "success",
+					userId: user.id,
+					targetId: user.id,
+					...auditContext,
+					metadata: { path },
+				});
+			}
 			if (user.banned || user.directoryDisabled || user.isAnonymous)
 				return failed(client);
 			if (user.directoryManaged)
@@ -244,6 +290,11 @@ export function createPlatformPasswordSignIn(options: {
 						"FORBIDDEN",
 						"This account must sign in through its enterprise identity provider.",
 					),
+				};
+			if (!user.emailVerified && policy.requireEmailVerification)
+				return {
+					resend: user,
+					response: error(403, "EMAIL_NOT_VERIFIED", "Email not verified"),
 				};
 			if (
 				policy.mfaMode === "required" &&
@@ -270,7 +321,14 @@ export function createPlatformPasswordSignIn(options: {
 				if (trusted.setCookie) cookies.push(trusted.setCookie);
 				if (!trusted.trusted) {
 					const challenge = await options.mfa.issue(client, user.id);
-					if (!challenge) return {};
+					if (!challenge)
+						return {
+							response: error(
+								403,
+								"FORBIDDEN",
+								"MFA enrollment is unavailable.",
+							),
+						};
 					await recordOwnedProjectEvent(client, {
 						type: "auth.mfa-required",
 						outcome: "success",
@@ -339,8 +397,11 @@ export function createPlatformPasswordSignIn(options: {
 				);
 			return { session, user, cookies, notify: device?.notify };
 		});
-		if ("response" in result) return result.response;
-		if (!result.session) return;
+		if ("response" in result) {
+			if ("resend" in result && result.resend && emailConfigured(email))
+				await sendVerification(result.resend, callback ?? "/");
+			return result.response;
+		}
 		const { user, session, cookies } = result;
 		if (result.notify && options.notifyNewDevice) {
 			try {

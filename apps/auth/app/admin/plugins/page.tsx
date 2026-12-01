@@ -9,26 +9,21 @@ export default async function PluginsPage({
 }: {
 	searchParams: Promise<{ project?: string | string[] }>;
 }) {
-	const { env, selected } = await requireConsolePageScope((await searchParams).project);
+	const { env, selected } = await requireConsolePageScope(
+		(await searchParams).project,
+	);
 	const features = featureInventory(env, {
 		project: Boolean(selected),
 		projectSlug: selected?.slug,
-		providerLibrariesInstalled: true,
 	});
 	return (
 		<section className="space-y-5">
 			<div>
 				<h2 className="text-xl font-semibold">Authentication plugins</h2>
 				<p className="text-sm text-muted-foreground mt-1">
-					{selected ? selected.name : "AllAuth platform"} · Free plugin code is
-					separate from hosting costs and external provider charges.
+					{selected ? selected.name : "AllAuth platform"}
 				</p>
 			</div>
-			<p className="text-sm text-muted-foreground">
-				Installed libraries needing an account, credentials or an incompatible
-				flow stay inactive. Test helpers never run in production. Enabled
-				features retain the project's session and access boundaries.
-			</p>
 			<div className="border rounded-lg overflow-x-auto">
 				<table className="w-full text-left text-sm">
 					<thead className="bg-muted/50">
@@ -52,8 +47,8 @@ export default async function PluginsPage({
 									</Link>
 									<p className="text-xs text-muted-foreground mt-1">
 										{feature.installed
-											? "Code installed"
-											: "Installation pending"}
+											? "Available in AllAuth"
+											: "Outside this runtime"}
 									</p>
 								</td>
 								<td className="p-4 whitespace-nowrap">

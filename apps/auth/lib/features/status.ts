@@ -30,7 +30,7 @@ export const featureStatusLabels: Record<FeatureStatus, string> = {
 /** Public capability summaries contain configuration booleans and never credential values. */
 export function featureInventory(
 	env: AuthEnvironment,
-	options: { project: boolean; projectSlug?: string; providerLibrariesInstalled?: boolean } = {
+	options: { project: boolean; projectSlug?: string } = {
 		project: false,
 	},
 ): FeatureAvailability[] {
@@ -44,7 +44,7 @@ export function featureInventory(
 		name: string,
 		status: FeatureStatus,
 		detail: string,
-		packageName = "better-auth",
+		packageName = "AllAuth",
 		installed = true,
 	): FeatureAvailability => ({
 		id,
@@ -53,9 +53,15 @@ export function featureInventory(
 		detail,
 		package: packageName,
 		installed,
-		documentation: `https://www.better-auth.com/docs/plugins/${id}`,
+		documentation:
+			"https://github.com/allauth-co/allauth-platform/blob/main/apps/auth/PLUGINS.md",
 	});
-	const email = emailConfigured(projectEmailEnvironment(env, options.project ? options.projectSlug : undefined));
+	const email = emailConfigured(
+		projectEmailEnvironment(
+			env,
+			options.project ? options.projectSlug : undefined,
+		),
+	);
 	return [
 		row(
 			"admin",
@@ -80,7 +86,6 @@ export function featureInventory(
 			"Passkeys",
 			"enabled",
 			"Requires a supported browser and the configured app origin.",
-			"@better-auth/passkey",
 		),
 		row(
 			"magic-link",
@@ -139,7 +144,6 @@ export function featureInventory(
 			"Enterprise sign-in",
 			"provider-required",
 			"Installed; requires each organization's verified domain and identity provider settings.",
-			"@better-auth/sso",
 		),
 		row(
 			"scim",
@@ -148,14 +152,12 @@ export function featureInventory(
 				? "enabled"
 				: "provider-required",
 			"Connection management is installed; actual provisioning requires a verified enterprise SSO connection and external provider setup.",
-			"@better-auth/scim",
 		),
 		row(
 			"api-key",
 			"API keys",
 			"enabled",
 			"Scoped API credentials do not create browser or administrator sessions.",
-			"@better-auth/api-key",
 		),
 		row(
 			"jwt",
@@ -180,7 +182,6 @@ export function featureInventory(
 			"OAuth and OpenID Connect",
 			"enabled",
 			"Managed application registration, exact redirects, PKCE and approved resources.",
-			"@better-auth/oauth-provider",
 		),
 		row(
 			"device-authorization",
@@ -200,8 +201,7 @@ export function featureInventory(
 			"agent-auth",
 			"Agent authentication",
 			"limited",
-			"Delegated registration, inline public keys, no dynamic hosts and no configured actions. Replay checks currently use a per-process cache.",
-			"@better-auth/agent-auth",
+			"Delegated registration, inline public keys, no dynamic hosts and no configured actions. Signed credentials use realm-scoped replay protection.",
 		),
 		row(
 			"have-i-been-pwned",
@@ -213,8 +213,7 @@ export function featureInventory(
 			"i18n",
 			"Localized errors",
 			"enabled",
-			"Uses the native built-in translations and Accept-Language header.",
-			"@better-auth/i18n",
+			"AllAuth selects available translations from the Accept-Language header.",
 		),
 		row(
 			"open-api",
@@ -226,62 +225,72 @@ export function featureInventory(
 			"phone-number",
 			"SMS sign-in",
 			"provider-required",
-			"Native code is installed. Requires an SMS sender and verification/recovery UI; SMS delivery may be billed.",
+			"SMS sign-in requires a sender and a phone verification flow.",
+			"SMS",
+			false,
 		),
 		row(
 			"captcha",
 			"Bot challenge",
 			"provider-required",
-			"Native code supports Turnstile and other providers. Requires actual site/secret keys and a challenge-capable sign-in UI.",
+			"Requires a challenge provider, credentials and client integration.",
+			"Bot challenge",
+			false,
 		),
 		row(
 			"oauth-proxy",
 			"OAuth preview proxy",
 			"optional",
-			"Inactive on the canonical production service; preview hosts and trusted origins must be explicitly configured.",
+			"Preview proxy integration is inactive.",
+			"OAuth preview proxy",
+			false,
 		),
 		row(
 			"oauth-popup",
 			"OAuth popup",
 			"incompatible",
-			"Inactive because native popup handoff exposes session tokens to a browser opener, outside the cookie-only app proxy policy.",
+			"Browser sign-in uses the signed application proxy and cookie session.",
+			"OAuth popup",
+			false,
 		),
 		row(
 			"cimd",
 			"Client metadata discovery",
 			"incompatible",
-			"Installed; inactive because unauthenticated dynamic client discovery conflicts with managed-only client registration.",
-			"@better-auth/cimd",
+			"Client registration is managed by the application administrator.",
+			"Client metadata discovery",
+			false,
 		),
 		row(
 			"mcp",
-			"MCP authentication",
-			"incompatible",
-			"Native MCP wrapper duplicates the active OAuth provider and cannot run alongside it; resource-server integration remains optional.",
-			"@better-auth/mcp",
+			"Management MCP authentication",
+			"enabled",
+			"Connect the management MCP with a verified platform account using device authorization. Workspace membership controls access to applications.",
 		),
 		row(
 			"test-utils",
 			"Testing utilities",
 			"development-only",
-			"Native helpers are available to tests and never enabled in production.",
+			"Compatibility fixtures run during development and CI.",
+			"Test utilities",
+			false,
 		),
 		...[
-			["stripe", "Stripe billing", "@better-auth/stripe"],
-			["polar", "Polar billing", "@polar-sh/better-auth"],
-			["autumn", "Autumn billing", "autumn-js"],
-			["creem", "Creem billing", "@creem_io/better-auth"],
-			["commet", "Commet billing", "@commet/better-auth"],
-			["chargebee", "Chargebee billing", "@chargebee/better-auth"],
-			["dub", "Dub conversion tracking", "@dub/better-auth"],
+			["stripe", "Stripe billing", "Stripe"],
+			["polar", "Polar billing", "Polar"],
+			["autumn", "Autumn billing", "Autumn"],
+			["creem", "Creem billing", "Creem"],
+			["commet", "Commet billing", "Commet"],
+			["chargebee", "Chargebee billing", "Chargebee"],
+			["dub", "Dub conversion tracking", "Dub"],
 		].map(([id, name, packageName]) =>
 			row(
 				id!,
 				name!,
 				"provider-required",
-				"Free integration library staged inactive. Requires its own account, credentials and app configuration; service and transaction charges are separate.",
+				"Optional integration requiring a separate installation, provider account and application configuration.",
 				packageName!,
-				options.providerLibrariesInstalled === true,
+				false,
 			),
 		),
 	];

@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import * as z from "zod";
 import type { ProjectEmailAliasMap } from "../project-email-alias-config";
-import { checkedProjectSchema } from "./validation";
+import type { CredentialNamespace } from "./credential-realm";
+import { credentialSchema } from "./credential-realm";
 
 export interface ProjectEmailIdentity {
 	email: string;
@@ -14,10 +15,10 @@ export type OwnedProjectEmailAliases = ReturnType<
 
 export function createOwnedProjectEmailAliases(
 	database: Pool,
-	schemaName: string,
+	schemaName: CredentialNamespace,
 	configured: ProjectEmailAliasMap = {},
 ) {
-	const schema = checkedProjectSchema(schemaName);
+	const schema = credentialSchema(schemaName);
 	const email = z.email().max(320);
 	const aliases = new Map(Object.entries(configured));
 

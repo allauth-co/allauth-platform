@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
-import type { AuthInstance } from "../api";
 import { apiResponse, json, requireSameOrigin } from "../api";
 import { getAuthEnvironment } from "../auth";
-import type { AuthEnvironment } from "../configuration";
+import { httpError } from "../http-error";
 import { postgresDatabase } from "../postgres-database";
 import type { ProjectUserConsoleRoute } from "../projects/owned-project-user-console";
 import { projectRegistryPool } from "../projects/registry";
@@ -20,7 +19,6 @@ import {
 export function consoleUserRoute(
 	request: Request,
 	route: ProjectUserConsoleRoute,
-	legacy: (instance: AuthInstance, env: AuthEnvironment) => Promise<Response>,
 ) {
 	const slug = new URL(request.url).searchParams.get("project");
 	if (!slug)
@@ -74,11 +72,10 @@ export function consoleUserRoute(
 			}
 		});
 	return apiResponse((selectWorkspace) =>
-		withProjectUserConsole(slug, async (manage, readLegacy, env, project) => {
+		withProjectUserConsole(slug, async (manage, _env, project) => {
 			selectWorkspace(project.workspaceId);
-			return manage
-				? json(await manage(request, route))
-				: legacy(readLegacy(), env);
+			if (!manage) throw httpError("SERVICE_UNAVAILABLE");
+			return json(await manage(request, route));
 		}),
 	);
 }

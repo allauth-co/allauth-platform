@@ -6,6 +6,7 @@ import type {
 	HostedPasswordResetStatus,
 	HostedSdkForm,
 } from "@/lib/domains/hosted-sdk-policy";
+import type { AllAuthCapabilities } from "@/sdk/react";
 import {
 	AllAuthProvider,
 	ForgotPassword,
@@ -35,7 +36,8 @@ type HostedProjectAuthProps = {
 	view: HostedSdkForm;
 	basePath: string;
 	destination: string;
-	legacyPath: string;
+	capabilities?: AllAuthCapabilities;
+	showGithub?: boolean;
 	resetStatus?: HostedPasswordResetStatus;
 	callbackStatus?: HostedAuthCallbackStatus;
 	showRecovery: boolean;
@@ -50,12 +52,14 @@ function HostedProjectProviderButtons({
 	showBroker,
 	includeNative,
 	signUp = false,
+	showGithub = false,
 	controls,
 }: {
 	destination: string;
 	showBroker: boolean;
 	includeNative: boolean;
 	signUp?: boolean;
+	showGithub?: boolean;
 	controls?: {
 		disabled: boolean;
 		cancelAutofill: () => void;
@@ -71,11 +75,13 @@ function HostedProjectProviderButtons({
 		...(["apple", "google", "microsoft"] as const).filter(
 			(provider) => includeNative && capabilities[provider],
 		),
+		...(showGithub ? (["github"] as const) : []),
 		...(showBroker ? (["allauth"] as const) : []),
 	];
 	if (!providers.length) return null;
 	const labels = {
 		apple: "Apple",
+		github: "GitHub",
 		google: "Google",
 		microsoft: "Microsoft",
 		allauth: "AllAuth",
@@ -134,11 +140,11 @@ function HostedProjectProviderButtons({
 function HostedProjectChoices({
 	view,
 	destination,
-	legacyPath,
+
 	showPassword,
 	showEmail,
 	showSso,
-}: Pick<HostedProjectAuthProps, "view" | "destination" | "legacyPath"> &
+}: Pick<HostedProjectAuthProps, "view" | "destination"> &
 	Partial<
 		Pick<HostedProjectAuthProps, "showPassword" | "showEmail" | "showSso">
 	>) {
@@ -210,23 +216,19 @@ function HostedProjectChoices({
 						)}
 				</nav>
 			)}
-			<a className="text-sm underline" href={legacyPath}>
-				{view === "signIn"
-					? "Other sign-in options"
-					: "Open standard account form"}
-			</a>
 		</div>
 	);
 }
 
 function HostedProjectSignUp({
 	destination,
-	legacyPath,
+
 	showBroker,
+	showGithub,
 	showEmail,
 }: Pick<
 	HostedProjectAuthProps,
-	"destination" | "legacyPath" | "showBroker" | "showEmail"
+	"destination" | "showBroker" | "showEmail" | "showGithub"
 >) {
 	const { capabilities, branding } = useAllAuth();
 	const passwordSignup =
@@ -247,17 +249,14 @@ function HostedProjectSignUp({
 				destination={destination}
 				showBroker={showBroker}
 				includeNative={passwordSignup}
+				showGithub={showGithub}
 				signUp
 			/>
-			<HostedProjectChoices
-				view="signUp"
-				destination={destination}
-				legacyPath={legacyPath}
-			/>
+			<HostedProjectChoices view="signUp" destination={destination} />
 		</>
 	);
 	if (
-		showBroker &&
+		(showBroker || showGithub) &&
 		capabilities &&
 		capabilities.signUpEnabled !== false &&
 		!capabilities.emailPassword &&
@@ -301,7 +300,9 @@ export function HostedProjectAuth({
 	view,
 	basePath,
 	destination,
-	legacyPath,
+
+	capabilities,
+	showGithub,
 	resetStatus,
 	callbackStatus,
 	showRecovery,
@@ -314,11 +315,12 @@ export function HostedProjectAuth({
 		view === "signIn" ||
 		view === "forgotPassword" ||
 		(view === "resetPassword" && !resetStatus);
-	const continuation = { destination, legacyPath };
+	const continuation = { destination };
 	return (
 		<div className="mx-auto w-full max-w-lg space-y-4">
 			<AllAuthProvider
 				basePath={basePath}
+				capabilities={capabilities}
 				signInUrl="/sign-in"
 				afterSignInUrl={destination}
 				afterSignUpUrl={destination}
@@ -340,8 +342,8 @@ export function HostedProjectAuth({
 				{view === "signUp" && (
 					<HostedProjectSignUp
 						destination={destination}
-						legacyPath={legacyPath}
 						showBroker={showBroker}
+						showGithub={showGithub}
 						showEmail={showEmail}
 					/>
 				)}
@@ -392,7 +394,6 @@ export function HostedProjectAuth({
 					<HostedProjectChoices
 						view={view}
 						destination={destination}
-						legacyPath={legacyPath}
 						showPassword={showPassword}
 						showEmail={showEmail}
 						showSso={showSso}

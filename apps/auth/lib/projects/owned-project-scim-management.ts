@@ -1,5 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import * as z from "zod";
+import type { CredentialNamespace } from "./credential-realm";
+import { credentialSchema } from "./credential-realm";
 import {
 	ownedSCIMConnectionPrefix,
 	ownedSCIMCredentialPrefix,
@@ -10,7 +12,6 @@ import {
 	ownedSCIMManagementStore,
 } from "./owned-project-scim-management-store";
 import { ownedSCIMDatabaseCode } from "./owned-project-scim-mutation";
-import { checkedProjectSchema } from "./validation";
 
 type Operation = "list" | "create" | "rotate" | "revoke" | "decommission";
 export type OwnedSCIMManagementAuthorization = (input: {
@@ -106,11 +107,11 @@ export async function requireOwnedSCIMManagementActor(
 /** Pins management writes and read snapshots to the server-selected project schema. */
 export async function withOwnedSCIMManagementTransaction<T>(
 	database: Pool,
-	schemaName: string,
+	schemaName: CredentialNamespace,
 	readOnly: boolean,
 	work: (client: PoolClient) => Promise<T>,
 ) {
-	const schema = checkedProjectSchema(schemaName);
+	const schema = credentialSchema(schemaName);
 	const client = await database.connect();
 	let discard = false;
 	try {
@@ -136,14 +137,14 @@ export async function withOwnedSCIMManagementTransaction<T>(
 /** Candidate directory management for a project realm selected by trusted server code. */
 export function createOwnedProjectSCIMManagement(options: {
 	database: Pool;
-	schemaName: string;
+	schemaName: CredentialNamespace;
 	credentialHashSecret: string;
 	managementOrigin: string;
 	/** Full server-selected connector URL ending in `/scim/v2`. */
 	baseURL: string;
 	authorize: OwnedSCIMManagementAuthorization;
 }) {
-	const schema = checkedProjectSchema(options.schemaName);
+	credentialSchema(options.schemaName);
 	const managementURL = new URL(options.managementOrigin);
 	const connector = new URL(options.baseURL);
 	if (
@@ -212,7 +213,7 @@ export function createOwnedProjectSCIMManagement(options: {
 					: await readOwnedSCIMManagementBody(request);
 			return await withOwnedSCIMManagementTransaction(
 				options.database,
-				schema,
+				options.schemaName,
 				operation === "list",
 				async (client) => {
 					const actorId = await requireOwnedSCIMManagementActor(

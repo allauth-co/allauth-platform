@@ -5,9 +5,10 @@ import type { AuthPolicy } from "../auth-policy/policy";
 import { authPolicySchema } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import type { ControlEventInput } from "../control/types";
+import type { CredentialNamespace } from "./credential-realm";
+import { credentialSchema } from "./credential-realm";
 import { projectEmailOtpIdentifier } from "./owned-project-email-otp-proof";
 import { createProjectEngineStore } from "./owned-project-engine-store";
-import { checkedProjectSchema } from "./validation";
 
 export type PasswordSafety = "allowed" | "breached" | "unavailable";
 type PasswordResetResult =
@@ -30,7 +31,7 @@ type PasswordResetResult =
 
 interface PasswordResetOptions {
 	database: Pool;
-	schemaName: string;
+	schemaName: CredentialNamespace;
 	policy: AuthPolicy;
 	/** Supply the realm's approved breached-password policy. The primitive has no HTTP entry point. */
 	checkPasswordSafety(password: string): Promise<PasswordSafety>;
@@ -43,10 +44,10 @@ export function isLegacyPasswordResetToken(token: string) {
 /** Look up the latest live row without consuming it or exposing it to the caller. */
 export async function findOwnedPasswordResetUser(
 	database: Pool,
-	schemaName: string,
+	schemaName: CredentialNamespace,
 	token: string,
 ) {
-	const schema = checkedProjectSchema(schemaName);
+	const schema = credentialSchema(schemaName);
 	if (!isLegacyPasswordResetToken(token)) return null;
 	const verification = await database.query<{ value: string }>(
 		`SELECT value FROM (
@@ -76,7 +77,8 @@ export async function writeOwnedPasswordReset(
 	),
 ) {
 	const { userId, email, passwordHash, path } = input;
-	const actorId = path === "/email-otp/reset-password" ? input.actorId : undefined;
+	const actorId =
+		path === "/email-otp/reset-password" ? input.actorId : undefined;
 	const accounts = await client.query<{ id: string; accountId: string }>(
 		`SELECT id, "accountId" FROM "account" WHERE "userId" = $1 AND "providerId" = 'credential'
 		ORDER BY id LIMIT 2 FOR UPDATE`,
@@ -175,7 +177,7 @@ export async function writeOwnedPasswordReset(
 
 /** A transaction-only candidate for consuming legacy password reset links. */
 export function createOwnedPasswordReset(options: PasswordResetOptions) {
-	const schema = checkedProjectSchema(options.schemaName);
+	const schema = credentialSchema(options.schemaName);
 	const policy = authPolicySchema.parse(options.policy);
 	const store = createProjectEngineStore(options.database, schema);
 
@@ -204,7 +206,7 @@ export function createOwnedPasswordReset(options: PasswordResetOptions) {
 		// Only a current token can trigger the breach check and password KDF.
 		const userId = await findOwnedPasswordResetUser(
 			options.database,
-			schema,
+			options.schemaName,
 			input.token,
 		);
 		if (!userId) return { status: "invalid-token" };

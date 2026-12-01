@@ -2,29 +2,10 @@ import { lookup } from "node:dns/promises";
 import * as z from "zod";
 import { canonicalIP } from "./security-policy";
 
-/** Exact events and explicit category subscriptions supported by the local delivery trigger. */
-export const webhookEventTypes = [
-	"*",
-	"user.*",
-	"user.created",
-	"user.updated",
-	"user.deleted",
-	"session.*",
-	"session.created",
-	"session.deleted",
-	"auth.sign-in",
-	"account.*",
-	"organization.*",
-	"mfa.*",
-	"admin.*",
-	"security.*",
-	"directory.*",
-	"oauth2.*",
-	"passkey.*",
-	"sso.*",
-	"api-key.*",
-	"legacy.audit",
-] as const;
+import { webhookEventTypes } from "./webhook-event-types.mjs";
+
+export { webhookEventTypes };
+
 export interface ControlWebhookEndpoint {
 	id: string;
 	url: string;

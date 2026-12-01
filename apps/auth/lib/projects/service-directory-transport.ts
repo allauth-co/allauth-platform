@@ -1,6 +1,6 @@
 // cspell:words aabk
 import { createHash } from "node:crypto";
-import { APIError } from "better-auth";
+import { isHttpError } from "../http-error";
 import type { Project } from "./registry";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
 
@@ -78,7 +78,7 @@ export async function handleServiceDirectoryRequest(
 	} catch (error) {
 		// Invalid credentials retain the ordinary HTTP handler and its IP admission.
 		if (
-			error instanceof APIError &&
+			isHttpError(error) &&
 			(error.statusCode === 401 || error.statusCode === 403)
 		)
 			return null;
@@ -106,11 +106,7 @@ export async function handleServiceDirectoryRequest(
 		const headers = new Headers({ "allauth-backend-key": key });
 		return await dependencies.read(operation, headers, query);
 	} catch (error) {
-		if (
-			error instanceof APIError &&
-			error.statusCode >= 400 &&
-			error.statusCode < 500
-		)
+		if (isHttpError(error) && error.statusCode >= 400 && error.statusCode < 500)
 			return Response.json(
 				{
 					error:

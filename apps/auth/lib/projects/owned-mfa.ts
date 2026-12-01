@@ -5,14 +5,19 @@ import {
 	timingSafeEqual,
 } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import type { CredentialRealm } from "./credential-realm";
+import {
+	credentialCookiePrefix,
+	credentialNamespace,
+	credentialSchema,
+} from "./credential-realm";
 import type { LegacyMfaKeys } from "./legacy-mfa-record";
 import { openLegacyMfaRecord } from "./legacy-mfa-record";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
 import { verifyOwnedMfaTotp } from "./owned-mfa-enrollment-totp";
 import { createProjectEngineStore } from "./owned-project-engine-store";
 import { consumeProjectRecoveryCode } from "./recovery-code-store";
-import type { Project } from "./registry";
-import { checkedProjectSchema, projectSlug } from "./validation";
+import { checkedProjectSchema } from "./validation";
 
 const challengeAge = 10 * 60;
 const trustAge = 7 * 24 * 60 * 60;
@@ -79,16 +84,16 @@ function rejected(key: keyof typeof failures, setCookies: string[] = []) {
 /** Pending project MFA that shares the legacy record, cookie and attempt formats. */
 export function createOwnedProjectMfa(options: {
 	database: Pool;
-	project: Pick<Project, "schemaName" | "slug">;
+	project: CredentialRealm;
 	signingSecret: string;
 	secureCookies: boolean;
 	keys?: LegacyMfaKeys;
 }) {
-	const schema = checkedProjectSchema(options.project.schemaName);
+	const schema = credentialSchema(credentialNamespace(options.project));
 	return createOwnedPendingMfa({
 		...options,
 		schema,
-		cookiePrefix: `allauth_project_${projectSlug.parse(options.project.slug)}`,
+		cookiePrefix: credentialCookiePrefix(options.project),
 		transaction: createProjectEngineStore(options.database, schema).transaction,
 	});
 }

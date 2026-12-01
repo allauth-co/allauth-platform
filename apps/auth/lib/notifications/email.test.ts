@@ -25,10 +25,16 @@ describe("customer SDK release emails", () => {
 		}
 	});
 	it("labels major SDK upgrades and gives customers control of the migration", async () => {
-		const html = await render(createElement(ReleaseNotificationEmail, {
-			release: { ...sdkReleases[0], version: "2.0.0", compatibility: "migration-required" },
-			notificationsUrl: "https://allauth.co/admin/notifications",
-		}));
+		const html = await render(
+			createElement(ReleaseNotificationEmail, {
+				release: {
+					...sdkReleases[0],
+					version: "2.0.0",
+					compatibility: "migration-required",
+				},
+				notificationsUrl: "https://allauth.co/admin/notifications",
+			}),
+		);
 		expect(html).toContain("major SDK upgrade requires application changes");
 		expect(html).toContain("Your installed version keeps working");
 		expect(html).not.toContain("backward-compatible SDK update");
@@ -50,6 +56,7 @@ describe("customer SDK release emails", () => {
 		for (const body of [html, text]) {
 			expect(body).toContain("platform update");
 			expect(body).toContain(release.changelogUrl);
+			if (release.upgradeUrl) expect(body).toContain(release.upgradeUrl);
 			expect(body).toContain("https://allauth.co/admin/notifications");
 			expect(body).not.toContain("update your pinned package");
 			expect(body).not.toContain("backward-compatible SDK update");
@@ -63,7 +70,9 @@ describe("customer SDK release emails", () => {
 			expect(release.downloadUrl).toBe(
 				`https://allauth.co/sdk/allauth-react-${release.version}.tgz`,
 			);
-			expect(["backward-compatible", "migration-required"]).toContain(release.compatibility);
+			expect(["backward-compatible", "migration-required"]).toContain(
+				release.compatibility,
+			);
 		}
 	});
 });

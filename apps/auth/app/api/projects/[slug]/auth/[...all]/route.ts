@@ -1,8 +1,8 @@
-import { APIError } from "better-auth";
 import { after } from "next/server";
 import * as z from "zod";
 import { json } from "@/lib/api";
 import { getAuthEnvironment } from "@/lib/auth";
+import { setting } from "@/lib/configuration";
 import { recordSdkVersionObservation } from "@/lib/notifications/repository";
 import { backendCredentialRepository } from "@/lib/projects/backend-credentials";
 import { readLegacyProjectKeyring } from "@/lib/projects/legacy-project-keyring";
@@ -23,6 +23,7 @@ import {
 	hasServiceDirectoryCredentials,
 } from "@/lib/projects/service-directory-transport";
 import { prepareProjectAuthentication } from "@/lib/projects/session-introspection";
+import { isHttpError } from "../../../../../../lib/http-error";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,6 +48,10 @@ async function handle(
 	let protocol: ProjectProtocolBody | null = null;
 	try {
 		const { slug } = await context.params;
+		if (
+			!new URL(request.url).pathname.startsWith(`/api/projects/${slug}/auth/`)
+		)
+			return json({ error: "Project authentication route not found." }, 404);
 		const environment = await getAuthEnvironment();
 		const project = await getProject(slug, environment);
 		if (
@@ -95,7 +100,7 @@ async function handle(
 					() =>
 						readLegacyProjectKeyring(
 							projectSecret(environment, project.id),
-							process.env.BETTER_AUTH_SECRETS,
+							setting(environment, "ALLAUTH_AUTH_SECRETS"),
 						).signingSecret,
 					{
 						scope: engine,
@@ -126,7 +131,7 @@ async function handle(
 		return response;
 	} catch (error) {
 		if (protocol && timedOut?.()) return protocolBodyTimeout(protocol);
-		if (error instanceof APIError)
+		if (isHttpError(error))
 			return json(
 				{ error: error.body?.message || "Request not permitted." },
 				error.statusCode,

@@ -1,22 +1,31 @@
 import type { Pool, PoolClient } from "pg";
 import type { AuthPolicy } from "./auth-policy/policy";
+import type { AuthEnvironment } from "./configuration";
 import { hostedSocialSignInRequests } from "./domains/hosted-oauth-requests";
 import type { createPlatformIssuerStore } from "./platform-issuer-store";
-import { createPlatformSessionIssuer } from "./platform-session-issuance";
+import {
+	createPlatformSessionIssuer,
+	platformMfaDestination,
+} from "./platform-session-issuance";
+import { platformSocialProviders } from "./platform-social-providers";
 import type { LegacyMfaKeys } from "./projects/legacy-mfa-record";
 import { readLegacySessionCookie } from "./projects/legacy-session-cookie";
 import type { createOwnedPendingMfa } from "./projects/owned-mfa";
 import type { ProjectUser } from "./projects/owned-project-engine-store";
 import {
 	afterOwnedProjectCommit,
+	projectUserResponse,
 	recordOwnedProjectEvent,
 } from "./projects/owned-project-engine-store";
 import {
 	readProviderProjectIssuerQuery,
 	readSignedProjectIssuerQuery,
-	signProjectIssuerQuery,
 } from "./projects/owned-project-issuer-authorization-query";
-import { issuerJSON } from "./projects/owned-project-issuer-http";
+import {
+	issuerForm,
+	issuerJSON,
+	ProjectOAuthError,
+} from "./projects/owned-project-issuer-http";
 import { admitOwnedProjectNativeRoute } from "./projects/owned-project-native-admission";
 import {
 	createOwnedProjectOAuth,
@@ -37,8 +46,7 @@ import { samlPostResponse } from "./projects/owned-project-sso-saml";
 export function createPlatformProviderSignIn(options: {
 	database: Pool;
 	issuer: string;
-	clientId: string;
-	clientSecret: string;
+	env: AuthEnvironment;
 	signingSecret: string;
 	securitySecret: string;
 	keys: LegacyMfaKeys;
@@ -62,6 +70,13 @@ export function createPlatformProviderSignIn(options: {
 	) => Promise<Response>;
 }) {
 	const { issuer, signingSecret, sessions, store, mfa } = options;
+	const providers = platformSocialProviders(options.env, issuer);
+	function configured(value: unknown): value is keyof typeof providers {
+		return (
+			(value === "google" || value === "github" || value === "microsoft") &&
+			Boolean(providers[value])
+		);
+	}
 	const secure = issuer.startsWith("https:");
 	const prefix = `${secure ? "__Secure-" : ""}better-auth.`;
 	const security = createOwnedProjectSecurity({
@@ -98,6 +113,9 @@ export function createPlatformProviderSignIn(options: {
 		managed: boolean,
 		onAuthenticated?: (signedIn: Authenticated) => void,
 	) {
+		const direct =
+			callbackPath === "/sign-in/social" ||
+			callbackPath === "/one-tap/callback";
 		if (
 			user.banned ||
 			user.directoryDisabled ||
@@ -132,32 +150,12 @@ export function createPlatformProviderSignIn(options: {
 			if (!trust.trusted) {
 				const challenge = await mfa.issue(client, user.id);
 				if (!challenge) return issuerJSON({ code: "FORBIDDEN" }, 403);
-				const target = new URL("/two-factor", issuer);
-				const continuation = new URL(destination);
-				const signed =
-					continuation.origin === issuer &&
-					continuation.pathname === "/oauth2/continue"
-						? readProviderProjectIssuerQuery(
-								continuation.searchParams.toString(),
-								signingSecret,
-							)
-						: null;
-				if (signed) {
-					target.search = signProjectIssuerQuery(
-						signed.params,
-						signingSecret,
-					).toString();
-				} else if (
-					continuation.origin === issuer &&
-					/^\/(account|organizations|accept-invitation|device|console|admin\/workspaces)(\/|$)/.test(
-						continuation.pathname,
-					)
-				) {
-					target.searchParams.set(
-						"callbackUrl",
-						continuation.pathname + continuation.search,
-					);
-				}
+				const target = platformMfaDestination(
+					new URL(destination),
+					issuer,
+					signingSecret,
+					true,
+				);
 				headers.set("location", target.href);
 				headers.append("set-cookie", sessions.expire("session_token"));
 				headers.append("set-cookie", challenge.setCookie);
@@ -166,6 +164,16 @@ export function createPlatformProviderSignIn(options: {
 					outcome: "success",
 					metadata: { path: callbackPath },
 				});
+				if (direct) {
+					headers.delete("location");
+					return Response.json(
+						{
+							twoFactorRedirect: true,
+							twoFactorMethods: challenge.twoFactorMethods,
+						},
+						{ headers },
+					);
+				}
 				return new Response(null, { status: 302, headers });
 			}
 		}
@@ -189,7 +197,7 @@ export function createPlatformProviderSignIn(options: {
 			targetId: session.id,
 			metadata: {
 				path: callbackPath,
-				method: providerId === "google" ? "social" : "enterprise",
+				method: callbackPath.startsWith("/sso/") ? "enterprise" : "social",
 				provider: providerId,
 			},
 		});
@@ -220,7 +228,7 @@ export function createPlatformProviderSignIn(options: {
 			);
 		headers.append(
 			"set-cookie",
-			`better-auth.last_used_login_method=${providerId === "google" ? "google" : "sso"}; Path=/; SameSite=Lax; Max-Age=2592000${secure ? "; Secure" : ""}`,
+			`better-auth.last_used_login_method=${callbackPath.startsWith("/sso/") ? "sso" : providerId}; Path=/; SameSite=Lax; Max-Age=2592000${secure ? "; Secure" : ""}`,
 		);
 		if (onAuthenticated)
 			afterOwnedProjectCommit(client, () =>
@@ -231,6 +239,16 @@ export function createPlatformProviderSignIn(options: {
 					notify: Boolean(device?.notify),
 				}),
 			);
+		if (direct) {
+			return Response.json(
+				{
+					...(callbackPath === "/sign-in/social" ? { redirect: false } : {}),
+					token: session.token,
+					user: projectUserResponse(user),
+				},
+				{ headers },
+			);
+		}
 		headers.set("location", destination);
 		return new Response(null, { status: 302, headers });
 	}
@@ -249,12 +267,14 @@ export function createPlatformProviderSignIn(options: {
 			tokenKeys: options.keys,
 			signUpEnabled: policy.signUpEnabled,
 			requireEmailVerification: policy.requireEmailVerification,
-			defaultErrorURL: `${issuer}/auth-error`,
-			google: {
-				clientId: options.clientId,
-				clientSecret: options.clientSecret,
-				redirectURI: `${issuer}/api/auth/callback/google`,
+			async authorizeLinkedAccounts(_client, { user }) {
+				return (
+					policy.mfaMode !== "required" ||
+					Boolean(user.emailVerified && user.twoFactorEnabled)
+				);
 			},
+			defaultErrorURL: `${issuer}/auth-error`,
+			...providers,
 			denyProviderProfile: (client, request, email) =>
 				security.denyProvisioning(client, request, email),
 			prepareProviderSignup: (client, request, email) =>
@@ -264,8 +284,10 @@ export function createPlatformProviderSignIn(options: {
 					client,
 					input,
 					policy,
-					"google",
-					"/callback/google",
+					input.provider,
+					input.transport === "id-token"
+						? new URL(input.request.url).pathname.slice("/api/auth".length)
+						: "/callback/" + input.provider,
 					false,
 					onAuthenticated,
 				),
@@ -302,57 +324,160 @@ export function createPlatformProviderSignIn(options: {
 		});
 	}
 
-	async function ownsState(
+	async function stateProvider(
 		state: string | undefined,
-		providerId: string,
 		protocol: "social" | "oidc" | "saml",
-	) {
-		if (!state || !/^[A-Za-z0-9_-]{43}$/.test(state)) return false;
+		legacyProvider?: keyof typeof providers,
+	): Promise<string | null> {
+		if (!state || !/^(?:[A-Za-z0-9_-]{32}|[A-Za-z0-9_-]{43})$/.test(state))
+			return null;
 		const { rows } = await options.database.query<{ value: string }>(
-			'SELECT value FROM public."verification" WHERE identifier=$1 ORDER BY id LIMIT 2',
+			'SELECT value FROM public."verification" WHERE identifier=$1 AND "expiresAt">now() ORDER BY id LIMIT 2',
 			[`auth-state:${state}`],
 		);
-		if (rows.length !== 1) return false;
+		if (rows.length !== 1) return null;
 		try {
 			const context = JSON.parse(rows[0]!.value)?.serverContext;
-			return protocol === "social"
-				? context?.ownedProjectProvider === providerId
-				: context?.ssoProviderReference?.providerId === providerId &&
-						(protocol === "saml") ===
-							(typeof context?.allauthSamlRequestId === "string");
+			if (protocol === "social") {
+				const bound = context?.ownedProjectProvider;
+				if (configured(bound)) return bound;
+				return state.length === 32 && !context && legacyProvider
+					? legacyProvider
+					: null;
+			}
+			if (
+				(protocol === "saml") !==
+				(typeof context?.allauthSamlRequestId === "string")
+			)
+				return null;
+			const providerId = context?.ssoProviderReference?.providerId;
+			return typeof providerId === "string" &&
+				/^[A-Za-z0-9._-]{1,128}$/.test(providerId)
+				? providerId
+				: null;
 		} catch {
-			return false;
+			return null;
+		}
+	}
+
+	async function notifyDevice(
+		signedIn: Authenticated | undefined,
+		request: Request,
+	) {
+		if (!signedIn?.notify || !options.notifyNewDevice) return;
+		try {
+			await options.notifyNewDevice(signedIn.user, request);
+		} catch {
+			await store.transaction((client) =>
+				security.notificationFailed(client, request, signedIn.user.id),
+			);
 		}
 	}
 
 	return async function dispatch(path: string, request: Request) {
-		const googleConfigured = Boolean(options.clientId && options.clientSecret);
+		const callbackId = path.slice("/callback/".length);
+		const social =
+			path.startsWith("/callback/") && configured(callbackId)
+				? callbackId
+				: null;
+		const socialCallback = /^\/callback\/[a-zA-Z0-9._-]{1,128}$/.test(path);
+		if (socialCallback && request.method === "POST") {
+			const url = new URL(request.url);
+			const media = request.headers
+				.get("content-type")
+				?.split(";")[0]
+				?.trim()
+				.toLowerCase();
+			let body: unknown;
+			try {
+				body =
+					media === "application/x-www-form-urlencoded"
+						? Object.fromEntries(await issuerForm(request))
+						: await options.readBody(request);
+			} catch (error) {
+				if (error instanceof ProjectOAuthError) return error.response();
+				throw error;
+			}
+			if (!body || typeof body !== "object" || Array.isArray(body))
+				return issuerJSON(
+					{ code: "VALIDATION_ERROR", message: "Invalid callback request." },
+					400,
+				);
+			const target = new URL(url.pathname, issuer);
+			for (const name of [
+				"code",
+				"error",
+				"device_id",
+				"error_description",
+				"state",
+				"user",
+				"iss",
+			]) {
+				const value =
+					url.searchParams.get(name) ??
+					(Object.hasOwn(body, name) ? Reflect.get(body, name) : undefined);
+				if (value === undefined) continue;
+				if (
+					typeof value !== "string" ||
+					url.searchParams.getAll(name).length > 1
+				)
+					return issuerJSON(
+						{ code: "VALIDATION_ERROR", message: "Invalid callback request." },
+						400,
+					);
+				target.searchParams.set(name, value);
+			}
+			return Response.redirect(target.href, 302);
+		}
+		if (socialCallback && request.method === "GET" && !social)
+			return Response.redirect(
+				new URL(
+					new URL(request.url).searchParams.has("state")
+						? "/auth-error?error=state_mismatch"
+						: "/auth-error?error=state_not_found",
+					issuer,
+				),
+				302,
+			);
 		const oidc =
 			request.method === "GET" &&
 			/^\/sso\/callback\/([A-Za-z0-9._-]{1,128})$/.exec(path);
+		const shared = request.method === "GET" && path === "/sso/callback";
 		const saml =
 			request.method === "POST" &&
 			/^\/sso\/saml2\/sp\/acs\/([A-Za-z0-9._-]{1,128})$/.exec(path);
-		const google =
-			googleConfigured &&
-			path === "/callback/google" &&
-			request.method === "GET";
-		if (google || oidc || saml) {
+		if ((social && request.method === "GET") || oidc || shared || saml) {
 			const states = new URL(request.url).searchParams.getAll("state");
-			const providerId = (oidc && oidc[1]) || (saml && saml[1]) || "google";
 			const state = saml
 				? (await samlPostResponse(request.clone() as Request))?.relay
 				: states.length === 1
 					? states[0]
 					: undefined;
-			if (
-				!(await ownsState(
-					state,
-					providerId,
-					saml ? "saml" : oidc ? "oidc" : "social",
-				))
-			)
-				return;
+			const bound = await stateProvider(
+				state,
+				saml ? "saml" : social ? "social" : "oidc",
+				social ?? undefined,
+			);
+			const providerId = shared
+				? bound
+				: (oidc && oidc[1]) || (saml && saml[1]) || social;
+			if (!providerId || bound !== providerId) {
+				if (social)
+					return Response.redirect(
+						new URL(
+							state
+								? "/auth-error?error=state_mismatch"
+								: "/auth-error?error=state_not_found",
+							issuer,
+						),
+						302,
+					);
+				if (!shared) return;
+				return Response.redirect(
+					new URL("/auth-error?error=invalid_state", issuer),
+					302,
+				);
+			}
 			const blocked = await store.transaction((client) =>
 				security.admit(client, request),
 			);
@@ -374,23 +499,15 @@ export function createPlatformProviderSignIn(options: {
 						request,
 						providerId,
 					)
-				: oidc
+				: oidc || shared
 					? await enterprise(policy, onAuthenticated).callback(
 							request,
 							providerId,
 						)
-					: await provider(policy, onAuthenticated).callback(request, "google");
+					: await provider(policy, onAuthenticated).callback(request, social!);
 			if (!signedIn) return response;
-			const { session, user, destination, notify } = signedIn;
-			if (notify && options.notifyNewDevice) {
-				try {
-					await options.notifyNewDevice(user, request);
-				} catch {
-					await store.transaction((client) =>
-						security.notificationFailed(client, request, user.id),
-					);
-				}
-			}
+			const { session, user, destination } = signedIn;
+			await notifyDevice(signedIn, request);
 			const target = new URL(destination);
 			if (target.origin !== issuer || target.pathname !== "/oauth2/continue")
 				return response;
@@ -431,7 +548,14 @@ export function createPlatformProviderSignIn(options: {
 			const input = ownedProjectSsoInput.safeParse(
 				await options.readBody(request.clone() as Request),
 			);
-			if (!input.success) return;
+			if (!input.success || input.data.callbackURL === undefined)
+				return issuerJSON(
+					{
+						code: "VALIDATION_ERROR",
+						message: "A valid SSO callback URL is required.",
+					},
+					400,
+				);
 			const denied = await store.transaction(
 				async (client) =>
 					(await admitOwnedProjectNativeRoute(
@@ -455,21 +579,37 @@ export function createPlatformProviderSignIn(options: {
 				enterprise(await options.readPolicy()).start(request, input.data)
 			);
 		}
-		if (
-			!googleConfigured ||
-			path !== "/sign-in/social" ||
-			request.method !== "POST"
-		)
+		const oneTap = path === "/one-tap/callback";
+		if ((!oneTap && path !== "/sign-in/social") || request.method !== "POST")
 			return;
-		const body = await options.readBody(request.clone() as Request, 36 * 1024);
+		if (oneTap && !providers.google) return;
+		const raw = await options.readBody(request.clone() as Request, 36 * 1024);
+		const body =
+			oneTap && raw && typeof raw === "object" && "idToken" in raw
+				? {
+						provider: "google",
+						idToken: { token: raw.idToken },
+						callbackURL: "callbackURL" in raw ? raw.callbackURL : undefined,
+					}
+				: raw;
 		if (
 			!body ||
 			typeof body !== "object" ||
 			!("provider" in body) ||
-			body.provider !== "google" ||
-			"idToken" in body
+			typeof body.provider !== "string"
 		)
-			return;
+			return issuerJSON(
+				{
+					code: "VALIDATION_ERROR",
+					message: "The sign-in request is invalid.",
+				},
+				400,
+			);
+		if (!configured(body.provider) || (oneTap && body.provider !== "google"))
+			return issuerJSON(
+				{ code: "PROVIDER_NOT_FOUND", message: "Provider not found" },
+				404,
+			);
 		const { oauth_query, ...input } = body as Record<string, unknown>;
 		if (
 			oauth_query !== undefined &&
@@ -486,12 +626,17 @@ export function createPlatformProviderSignIn(options: {
 			if (target.origin !== issuer || target.pathname !== "/oauth2/continue")
 				continue;
 			const query = target.searchParams.toString();
-			if (!readSignedProjectIssuerQuery(query, signingSecret)) return;
+			if (!readSignedProjectIssuerQuery(query, signingSecret))
+				return issuerJSON({ error: "invalid_signature" }, 400);
 		}
 		let parsed = ownedProjectOAuthStartInput.safeParse(input);
 		if (!parsed.success) {
 			const long = ownedProjectHostedSocialContinuationInput.safeParse(input);
-			if (!long.success) return;
+			if (!long.success)
+				return issuerJSON(
+					{ code: "VALIDATION_ERROR", message: "Invalid sign-in request." },
+					400,
+				);
 			hostedSocialSignInRequests.add(request);
 			parsed = { success: true, data: long.data };
 		}
@@ -500,7 +645,7 @@ export function createPlatformProviderSignIn(options: {
 				client,
 				options.trustedIP(request),
 				path,
-				{ max: 3, windowMs: 10_000 },
+				oneTap ? { max: 100, windowMs: 60_000 } : { max: 3, windowMs: 10_000 },
 			);
 			if (rate) return rate;
 			if (await security.admit(client, request))
@@ -513,9 +658,12 @@ export function createPlatformProviderSignIn(options: {
 				);
 			return null;
 		});
-		return (
-			limited ??
-			provider(await options.readPolicy()).start(request, parsed.data)
-		);
+		if (limited) return limited;
+		let signedIn: Authenticated | undefined;
+		const response = await provider(await options.readPolicy(), (value) => {
+			signedIn = value;
+		}).start(request, parsed.data);
+		await notifyDevice(signedIn, request);
+		return response;
 	};
 }

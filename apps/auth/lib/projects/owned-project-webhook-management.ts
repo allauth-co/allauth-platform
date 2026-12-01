@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { lockProjectSettings } from "../auth-policy/serialization";
-import { authPolicyRepository } from "../auth-policy/storage";
 import { canonicalIP } from "../control/security-policy";
 import type { ControlPrincipal } from "../control/types";
 import type { Resolver, webhookEventTypes } from "../control/webhook-contract";
@@ -15,6 +14,8 @@ import {
 	webhookDeliveryQuery,
 	webhookEndpointInput,
 } from "../control/webhook-contract";
+import type { ManagedRealm } from "./credential-realm";
+import { managementPath, platformCredentialRealm } from "./credential-realm";
 import { sealLegacyMfaRecord } from "./legacy-mfa-record";
 import {
 	accountLinkError,
@@ -23,12 +24,7 @@ import {
 import { lockOwnedProjectWorkspaceAdministrator } from "./owned-project-admin-authority";
 import type { createProjectEngineStore } from "./owned-project-engine-store";
 import { admitOwnedProjectNativeRoute } from "./owned-project-native-admission";
-import {
-	ownedWebhookAccountsSupported,
-	ownedWebhookSelectors,
-	ownedWebhookUsesPolicyGuard,
-} from "./owned-project-webhook-admission";
-import type { Project } from "./registry";
+import { ownedWebhookAccountsSupported } from "./owned-project-webhook-admission";
 
 type Store = ReturnType<typeof createProjectEngineStore>;
 const webhookRoutes = new Map([
@@ -77,7 +73,7 @@ function audit(
 /** Manage the existing endpoint and delivery records through a live, exact-realm console session. */
 export function createOwnedProjectWebhookManagement(options: {
 	store: Store;
-	project: Pick<Project, "id" | "schemaName" | "slug" | "workspaceId">;
+	project: ManagedRealm;
 	origin: string;
 	basePath: string;
 	platformOrigin: string;
@@ -91,7 +87,7 @@ export function createOwnedProjectWebhookManagement(options: {
 	supportedEventTypes: readonly (typeof webhookEventTypes)[number][];
 }) {
 	const { store, project } = options;
-	const direct = `/api/projects/${project.slug}/auth`;
+	const direct = managementPath(project);
 	const encrypt = (value: string) =>
 		sealLegacyMfaRecord(value, { secret: options.encryptionSecret });
 
@@ -127,10 +123,11 @@ export function createOwnedProjectWebhookManagement(options: {
 		const actorId = actor.user.id;
 		const authorized = async (
 			work: (client: PoolClient) => Promise<Response>,
-			serializePolicy = false,
+			serializeSettings = false,
 		) =>
 			store.transaction(async (client) => {
-				if (serializePolicy) await lockProjectSettings(client, project.id);
+				if (serializeSettings && project !== platformCredentialRealm)
+					await lockProjectSettings(client, project.id);
 				if (
 					!(await lockOwnedProjectWorkspaceAdministrator(
 						client,
@@ -202,7 +199,7 @@ export function createOwnedProjectWebhookManagement(options: {
 			const supported = options.supportedEventTypes;
 			if (eventTypes.some((type) => !supported.includes(type)))
 				return authorized(async () => unavailableSubscriptions());
-			const guardPolicy = ownedWebhookUsesPolicyGuard(eventTypes);
+
 			let destination: Awaited<ReturnType<typeof validateWebhookDestination>>;
 			try {
 				destination = await validateWebhookDestination(
@@ -215,17 +212,11 @@ export function createOwnedProjectWebhookManagement(options: {
 				);
 			}
 			return authorized(async (client) => {
-				if (guardPolicy) {
-					const { policy } = await authPolicyRepository(client).read(
-						project.id,
-					);
-					const available = ownedWebhookSelectors(policy);
-					if (
-						eventTypes.some((selector) => !available.includes(selector)) ||
-						!(await ownedWebhookAccountsSupported(client, project.schemaName))
-					)
-						return unavailableSubscriptions();
-				}
+				if (
+					project !== platformCredentialRealm &&
+					!(await ownedWebhookAccountsSupported(client, project.schemaName))
+				)
+					return unavailableSubscriptions();
 				// Coordinate with the legacy writer's endpoint limit during rollback.
 				await client.query(
 					"SELECT pg_advisory_xact_lock(hashtext('allauth-webhook-endpoint-limit'))",
@@ -252,7 +243,7 @@ export function createOwnedProjectWebhookManagement(options: {
 				);
 				await audit(client, "webhook.created", actorId, id, ip, request);
 				return accountLinkJson({ endpoint: publicEndpoint(rows[0]), secret });
-			}, guardPolicy);
+			}, true);
 		}
 		const parsed = (
 			path === "/control/webhooks/retry"

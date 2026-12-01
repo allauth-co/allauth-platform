@@ -48,8 +48,6 @@ vi.mock("@/sdk/client", () => ({
 
 const basePath = "/api/auth/hosted-ui";
 const destination = "/account/security?from=portal";
-const legacyPath =
-	"/sign-in?interface=legacy&callbackUrl=%2Faccount%2Fsecurity%3Ffrom%3Dportal";
 let dispose: (() => Promise<void>) | undefined;
 
 afterEach(async () => {
@@ -303,10 +301,6 @@ async function renderHostedAuth(
 		view,
 		basePath,
 		destination: next,
-		legacyPath:
-			view === "signUp"
-				? legacyPath.replace("/sign-in", "/sign-up")
-				: legacyPath,
 		showRecovery,
 		showBroker: true,
 		showPassword: true,
@@ -440,11 +434,7 @@ it("renders the project branding and sends the existing AllAuth broker the exact
 			).searchParams.get("returnTo"),
 		),
 	).toEqual([destination, destination, destination, destination, destination]);
-	expect(
-		container
-			.querySelector('a[href^="/sign-in?interface=legacy"]')
-			?.getAttribute("href"),
-	).toBe(legacyPath);
+	expect(container.querySelector('a[href*="interface=legacy"]')).toBeNull();
 
 	const broker = [...container.querySelectorAll("button")].find(
 		(button) => button.textContent === "Continue with AllAuth",

@@ -37,11 +37,11 @@ import {
 } from "./owned-project-agent-device-code";
 import {
 	agentHostCapabilities,
-	agentHostJSON as json,
 	agentHostOwnerRequired,
 	createOwnedAgentHost,
 	enrollOwnedAgentHost,
 	invalidAgentBody,
+	agentHostJSON as json,
 	updateOwnedAgentHost,
 } from "./owned-project-agent-enrollment";
 import {
@@ -80,7 +80,10 @@ import {
 	agentReactivationPath,
 	reactivateOwnedProjectAgent,
 } from "./owned-project-agent-reactivation";
-import { registerOwnedProjectAgent } from "./owned-project-agent-registration";
+import {
+	claimOwnedProjectAgent,
+	registerOwnedProjectAgent,
+} from "./owned-project-agent-registration";
 import {
 	agentSessionPath,
 	readOwnedAgentSession,
@@ -320,6 +323,7 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 		const pending = request.method === "GET" && path === "/agent/ciba/pending";
 		const status = request.method === "GET" && path === "/agent/status";
 		const session = request.method === "GET" && path === agentSessionPath;
+		const claim = request.method === "POST" && path === "/agent/claim";
 		const register = request.method === "POST" && path === "/agent/register";
 		const deviceCode =
 			request.method === "POST" && path === agentDeviceCodePath;
@@ -369,6 +373,7 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 			!status &&
 			!session &&
 			!register &&
+			!claim &&
 			!deviceCode &&
 			!ciba &&
 			!catalog &&
@@ -452,10 +457,12 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 			return options.store.transaction((client) =>
 				readOwnedAgentStatus(client, request),
 			);
-		if (register) {
+		if (register || claim) {
 			const body = await options.readBody(request);
 			return options.store.transaction((client) =>
-				registerOwnedProjectAgent(client, request, body),
+				claim
+					? claimOwnedProjectAgent(client, request, body)
+					: registerOwnedProjectAgent(client, request, body),
 			);
 		}
 		if (deviceCode) {

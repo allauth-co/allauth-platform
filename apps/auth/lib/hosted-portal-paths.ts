@@ -19,29 +19,3 @@ const authPaths = new Set([
 export function isAuthenticationPath(path: string) {
 	return authPaths.has(path);
 }
-
-const previewPaths = new Set([
-	"/console",
-	"/account",
-	"/account/device",
-	"/account/security",
-	"/account/organizations",
-	"/organizations",
-	"/organization/settings",
-	"/organization/people",
-	"/organization/teams",
-	"/organization/roles",
-	"/oauth/consent",
-	"/oauth/select-account",
-	"/oauth/select-organization",
-	"/oauth2/continue",
-]);
-
-/** Paths whose verified development preview can render without the legacy provider. */
-export function firstPartyHostedPath(pathname: string) {
-	return (
-		isAuthenticationPath(pathname) ||
-		previewPaths.has(pathname) ||
-		/^\/(?:accept-invitation\/[^/]+|organizations\/[^/]+\/sso)$/.test(pathname)
-	);
-}

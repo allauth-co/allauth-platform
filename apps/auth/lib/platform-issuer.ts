@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import * as z from "zod";
+import type { AuthEngine } from "./auth-engine";
 import { authPolicyRepository } from "./auth-policy/storage";
 import type { AuthEnvironment } from "./configuration";
 import {
@@ -10,28 +11,53 @@ import {
 } from "./configuration";
 import { authenticationEmail } from "./email/authentication";
 import { emailConfigured, sendAuthEmail } from "./email/send";
+import { cookieOnlyFeaturePath } from "./features/helpers";
+import { readPlatformIssuerMetadata } from "./issuer-metadata";
 import { createPlatformBrokerMfa } from "./platform-broker-mfa";
+import { createPlatformCredentials } from "./platform-credentials";
+import {
+	createPlatformGetSession,
+	readPlatformHttpSession,
+} from "./platform-get-session";
+import { readPlatformIssuerContext } from "./platform-issuer-context";
 import {
 	platformIssuerDevicePath,
 	routePlatformIssuerDevice,
 } from "./platform-issuer-device-routing";
 import { readPlatformIssuerJwks } from "./platform-issuer-jwks";
-import { createPlatformIssuerLogout } from "./platform-issuer-logout";
+import {
+	createPlatformIssuerLogout,
+	createPlatformSessionRevocation,
+} from "./platform-issuer-logout";
 import { createPlatformIssuerSessionReader } from "./platform-issuer-session";
 import { createPlatformIssuerSigner } from "./platform-issuer-signing";
 import { createPlatformIssuerStore } from "./platform-issuer-store";
+import { createPlatformManagement } from "./platform-management";
 import { createPlatformMcpDeviceToken } from "./platform-mcp-device-token";
 import { createPlatformMfaEnrollment } from "./platform-mfa-enrollment";
 import { createPlatformPasskeys } from "./platform-passkeys";
 import { createPlatformPasswordSignIn } from "./platform-password-sign-in";
 import { createPlatformPendingMfa } from "./platform-pending-mfa";
+import {
+	createPlatformUtilities,
+	platformUtilityRoutes,
+} from "./platform-protocol-utilities";
 import { createPlatformProviderSignIn } from "./platform-provider-sign-in";
+import { createPlatformSessionCookies } from "./platform-session-cookies";
 import { createPlatformSessionIssuer } from "./platform-session-issuance";
+import { createPlatformSessionManagement } from "./platform-session-management";
 import { readLegacyProjectKeyring } from "./projects/legacy-project-keyring";
+import {
+	readLegacyServerSessionBearer,
+	readLegacySessionCookie,
+} from "./projects/legacy-session-cookie";
 import { createOwnedPendingMfa } from "./projects/owned-mfa";
-import { recordOwnedProjectEvent } from "./projects/owned-project-engine-store";
 import { createOwnedProjectIssuerAuthorization } from "./projects/owned-project-issuer-authorization";
 import { createIssuerClientAuthenticator } from "./projects/owned-project-issuer-client";
+import {
+	createOwnedProjectIssuerClients,
+	issuerClientRoutes,
+} from "./projects/owned-project-issuer-clients";
 import { createOwnedProjectConsentManagement } from "./projects/owned-project-issuer-consent-management";
 import { createOwnedProjectIssuerDevice } from "./projects/owned-project-issuer-device";
 import { issuerJSON } from "./projects/owned-project-issuer-http";
@@ -39,10 +65,20 @@ import { createOwnedProjectIssuerIntrospection } from "./projects/owned-project-
 import { createOwnedProjectIssuerToken } from "./projects/owned-project-issuer-token";
 import { createOwnedProjectIssuerUserInfo } from "./projects/owned-project-issuer-userinfo";
 import { admitOwnedProjectNativeRoute } from "./projects/owned-project-native-admission";
+import { localizeAuthError } from "./projects/project-error-localization";
 import { timedProjectProtocolStream } from "./projects/project-protocol-body";
 import { isNodeRuntime } from "./runtime";
 
-const protocolRoutes = new Map([
+const protocolRoutes = new Map<string, { methods: string[]; max: number }>([
+	...Array.from(
+		issuerClientRoutes,
+		([path, method]): [string, { methods: string[]; max: number }] => [
+			path,
+			{ methods: [method], max: 100 },
+		],
+	),
+	...platformUtilityRoutes,
+	["/oauth2/register", { methods: ["POST"], max: 5 }],
 	["/oauth2/authorize", { methods: ["GET", "POST"], max: 30 }],
 	["/oauth2/continue", { methods: ["POST"], max: 100 }],
 	["/oauth2/consent", { methods: ["POST"], max: 100 }],
@@ -103,12 +139,21 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 	const cookiePrefix = `${secure ? "__Secure-" : ""}better-auth.`;
 	const { signingSecret, encryptionKeys } = readLegacyProjectKeyring(
 		setting(env, "ALLAUTH_AUTH_SECRET"),
-		setting(env, "BETTER_AUTH_SECRETS"),
+		setting(env, "ALLAUTH_AUTH_SECRETS"),
 	);
 	const store = createPlatformIssuerStore(database);
 	const policy = authPolicyRepository(database);
 	const readSession = createPlatformIssuerSessionReader(env);
 	const signer = createPlatformIssuerSigner({ database, env });
+	const utilities = createPlatformUtilities({
+		database,
+		env,
+		signingSecret,
+		cookiePrefix,
+		store,
+		readSession,
+		readBrowserBody,
+	});
 	const keyring = {
 		async existingPublicKeys(client: PoolClient) {
 			return (await readPlatformIssuerJwks(client)).document;
@@ -134,6 +179,53 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 				session.session.impersonatedBy
 				? null
 				: session.user.id;
+		},
+	});
+	const clients = createOwnedProjectIssuerClients({
+		trustedIP: (request) => trustedIP(request),
+		store,
+		signingSecret,
+		trustedOrigins: new Set(trustedOrigins(env)),
+		readBody: readBrowserBody,
+		async readManagementUser(client, request, write) {
+			const origin = request.headers.get("origin");
+			if (
+				request.headers.get("sec-fetch-site") === "cross-site" ||
+				(origin && !trustedOrigins(env).includes(origin))
+			)
+				return null;
+			const bearer = readLegacyServerSessionBearer(
+				request.headers,
+				signingSecret,
+			);
+			if (write && !origin && !bearer) return null;
+			const token =
+				bearer ??
+				readLegacySessionCookie(
+					request.headers,
+					cookiePrefix + "session_token",
+					signingSecret,
+				);
+			if (!token) return null;
+			if (write)
+				await client.query(
+					'SELECT u.id FROM public."user" u JOIN public."session" s ON s."userId"=u.id WHERE s.token=$1 FOR UPDATE OF u',
+					[token],
+				);
+			const current = await readPlatformHttpSession(client, token, 0);
+			if (
+				!current ||
+				current.expired ||
+				current.session.impersonatedBy ||
+				current.user.banned ||
+				current.user.directoryDisabled
+			)
+				return null;
+			if (!current.user.twoFactorEnabled || !current.user.emailVerified) {
+				const configured = await authPolicyRepository(client).read("platform");
+				if (configured.policy.mfaMode === "required") return null;
+			}
+			return current.user;
 		},
 	});
 	const authorization = createOwnedProjectIssuerAuthorization({
@@ -197,6 +289,8 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		trustedIP,
 	});
 	const readPolicy = async () => (await policy.read("platform")).policy;
+	const revocation = createPlatformSessionRevocation({ store, signer, env });
+
 	const email = projectEmailEnvironment(env);
 	const securitySecret = setting(env, "ALLAUTH_AUTH_SECRET");
 	const notifyNewDevice = emailConfigured(email)
@@ -247,13 +341,45 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		secureCookies: secure,
 		keys: encryptionKeys,
 	});
+	const cookies = createPlatformSessionCookies({
+		sessions,
+		revocation,
+		cookiePrefix,
+		signingSecret,
+	});
+	const cookieLifetime = async () =>
+		(await readPolicy()).sessionExpiresInSeconds;
+	const getSession = createPlatformGetSession({
+		cookies,
+		database,
+		signingSecret,
+		cookiePrefix,
+		sessions,
+		mfa,
+		readPolicy,
+		trustedIP,
+		revocation,
+	});
+	const credentials = createPlatformCredentials({
+		...credentialOptions,
+		database,
+		env,
+		mfa,
+		revocation,
+	});
+	const management = createPlatformManagement({
+		...credentialOptions,
+		database,
+		env,
+		keys: encryptionKeys,
+		revocation,
+	});
 	const providerSignIn = createPlatformProviderSignIn({
+		env,
 		...credentialOptions,
 		database,
 		keys: encryptionKeys,
 		mfa,
-		clientId: setting(env, "GOOGLE_CLIENT_ID"),
-		clientSecret: setting(env, "GOOGLE_CLIENT_SECRET"),
 	});
 	const passkeys = createPlatformPasskeys({
 		...credentialOptions,
@@ -263,6 +389,7 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		readBody: readBrowserBody,
 	});
 	const signInWithPassword = createPlatformPasswordSignIn({
+		env,
 		...credentialOptions,
 		database,
 		deviceCookies:
@@ -304,7 +431,58 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		policy: readPolicy,
 		sessions,
 	});
+	function browserRequest(request: Request): Request | Response {
+		const path = new URL(request.url).pathname.slice("/api/auth".length);
+		if (cookieOnlyFeaturePath(path) && request.headers.has("authorization"))
+			return issuerJSON(
+				{
+					code: "FORBIDDEN",
+					message: "Use your signed-in browser session for this action.",
+				},
+				403,
+			);
+		if (
+			["GET", "HEAD", "OPTIONS"].includes(request.method) ||
+			!request.headers.has("cookie") ||
+			/^\/sso\/saml2\/sp\/(acs|slo)\//.test(path)
+		)
+			return request;
+		const origin = request.headers.get("origin");
+		const referer = request.headers.get("referer");
+		let source = origin;
+		if (
+			origin === "null" &&
+			request.headers.get("sec-fetch-site") === "same-origin"
+		)
+			source = issuer;
+		else if (!source && referer && URL.canParse(referer))
+			source = new URL(referer).origin;
+		if (!source || source === "null")
+			return issuerJSON(
+				{ code: "MISSING_OR_NULL_ORIGIN", message: "Missing or null Origin" },
+				403,
+			);
+		if (!trustedOrigins(env).includes(source))
+			return issuerJSON(
+				{ code: "INVALID_ORIGIN", message: "Invalid origin" },
+				403,
+			);
+		if (source === origin) return request;
+		const headers = new Headers(request.headers);
+		headers.set("origin", source);
+		return new Request(request, { headers });
+	}
+
 	async function dispatchDevice(request: Request) {
+		if (
+			!platformIssuerDevicePath(request) &&
+			new URL(request.url).pathname !== "/api/auth/device/token"
+		)
+			return;
+		const checked = browserRequest(request);
+		if (checked instanceof Response)
+			return { kind: "response" as const, response: checked };
+		request = checked;
 		const selected = await routePlatformIssuerDevice(database, request);
 		if (!selected) return;
 		if (selected.kind === "response") return selected;
@@ -317,7 +495,10 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 					: await mcpDeviceToken(selected.request);
 		if (!response)
 			throw new Error("The shared OAuth device route is unavailable.");
-		return { kind: "response" as const, response };
+		return {
+			kind: "response" as const,
+			response: await cookies.complete(request, response, cookieLifetime),
+		};
 	}
 
 	function clearBrowserSession(headers: Headers, incoming: Request) {
@@ -356,34 +537,18 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		})(path, request);
 	}
 
-	async function signOut(request: Request) {
-		if (
-			request.headers.has("authorization") ||
-			request.headers.get("sec-fetch-site") === "cross-site" ||
-			!trustedOrigins(env).includes(request.headers.get("origin") ?? "")
-		)
-			return issuerJSON({ code: "FORBIDDEN" }, 403);
-		await store.transaction(async (client) => {
-			const current = await readSession(request.headers, client);
-			if (!current) return;
-			const deleted = await client.query(
-				'DELETE FROM public."session" WHERE id=$1 AND "userId"=$2',
-				[current.session.id, current.user.id],
-			);
-			if (!deleted.rowCount) return;
-			await recordOwnedProjectEvent(client, {
-				type: "session.signed-out",
-				outcome: "success",
-				actorId: current.user.id,
-				userId: current.user.id,
-				targetId: current.session.id,
-				metadata: { path: "/sign-out" },
-			});
-		});
-		const response = issuerJSON({ success: true });
-		clearBrowserSession(response.headers, request);
-		return response;
-	}
+	const manageSessions = createPlatformSessionManagement({
+		cookies,
+		cookiePrefix,
+		signingSecret,
+		sessions,
+		revocation,
+		trustedIP,
+		trustedOrigins: trustedOrigins(env),
+		readBody: readBrowserBody,
+		readPolicy,
+		clearBrowserSession,
+	});
 
 	async function accountSessions(request: Request, input?: { id: string }) {
 		const write = input !== undefined;
@@ -399,7 +564,7 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 			: undefined;
 		if (body && !body.success) return issuerJSON({ code: "INVALID_BODY" }, 400);
 		const { policy: configured } = await policy.read("platform");
-		return store.transaction(async (client) => {
+		return revocation.transaction(async (client) => {
 			const current = await readSession(request.headers, client);
 			if (!current) return issuerJSON({ code: "UNAUTHORIZED" }, 401);
 			if (
@@ -422,11 +587,21 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 					currentSessionId: current.session.id,
 				});
 			}
-			const deleted = await client.query(
-				'DELETE FROM public."session" WHERE id=$1 AND "userId"=$2',
+			const target = await client.query<{
+				id: string;
+				token: string;
+				userId: string;
+			}>(
+				'SELECT id,token,"userId" FROM public."session" WHERE id=$1 AND "userId"=$2 FOR UPDATE',
 				[body.data.id, current.user.id],
 			);
-			if (!deleted.rowCount) return issuerJSON({ code: "NOT_FOUND" }, 404);
+			if (!target.rows[0]) return issuerJSON({ code: "NOT_FOUND" }, 404);
+			await revocation.revokeSession(
+				client,
+				target.rows[0],
+				"/account/sessions/revoke",
+				current.user.id,
+			);
 			const response = issuerJSON({ success: true });
 			if (body.data.id === current.session.id)
 				clearBrowserSession(response.headers, request);
@@ -434,12 +609,17 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		});
 	}
 
-	async function dispatch(request: Request): Promise<Response | undefined> {
+	async function routeRequest(request: Request): Promise<Response | undefined> {
 		const url = new URL(request.url);
 		if (url.origin !== issuer || !url.pathname.startsWith("/api/auth/")) return;
 		const path = url.pathname.slice("/api/auth".length);
-		if (path === "/sign-out" && request.method === "POST")
-			return signOut(request);
+		// These operations are server-only. The console authorizes its own application/resource transactions.
+		if (path.startsWith("/admin/oauth2/"))
+			return new Response(null, { status: 404 });
+		if (path === "/get-session" || path === "/get-session/")
+			return getSession(request);
+		const sessionAction = await manageSessions(path, request);
+		if (sessionAction) return sessionAction;
 		if (path === "/account/sessions" && request.method === "GET")
 			return accountSessions(request);
 		if (path === "/account/sessions/revoke" && request.method === "POST") {
@@ -462,13 +642,17 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 			return issuerJSON(handoff, queries.length === 1 ? 200 : 400);
 		}
 		const social = await providerSignIn(path, request);
-		if (social) return social;
+		if (social) return cookies.complete(request, social, cookieLifetime);
 		const passkey = await passkeys(path, request);
-		if (passkey) return passkey;
+		if (passkey) return cookies.complete(request, passkey, cookieLifetime);
+		const account = await credentials(path, request);
+		if (account) return cookies.complete(request, account, cookieLifetime);
 		const primary = await signInWithPassword(request);
-		if (primary) return primary;
+		if (primary) return cookies.complete(request, primary, cookieLifetime);
 		const mfa = (await manageMfa(request)) ?? (await verifyPendingMfa(request));
-		if (mfa) return mfa;
+		if (mfa) return cookies.complete(request, mfa, cookieLifetime);
+		const managed = await management(path, request);
+		if (managed) return cookies.complete(request, managed, cookieLifetime);
 		const route = protocolRoutes.get(path);
 		if (!route?.methods.includes(request.method)) return;
 		if (path.startsWith("/oauth2/") && request.headers.has("cookie")) {
@@ -497,6 +681,16 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 			}),
 		);
 		if (denied) return denied;
+		if (platformUtilityRoutes.has(path)) return utilities(path, request);
+		if (path === "/oauth2/register")
+			return issuerJSON(
+				{
+					error: "access_denied",
+					error_description: "Client registration is disabled",
+				},
+				403,
+			);
+		if (issuerClientRoutes.has(path)) return clients(path, request);
 		switch (path) {
 			case "/oauth2/token":
 				return token(request);
@@ -527,6 +721,13 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		}
 	}
 
+	async function dispatch(request: Request) {
+		const checked = browserRequest(request);
+		if (checked instanceof Response) return checked;
+		const response = await routeRequest(checked);
+		return response && localizeAuthError(request, response);
+	}
+
 	const brokerMfa = createPlatformBrokerMfa({
 		database,
 		issuer,
@@ -535,7 +736,71 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 		dispatch,
 	});
 
+	async function authEngine(): Promise<AuthEngine> {
+		const server = await management.engine();
+		const missing = () =>
+			new Response(null, {
+				status: 404,
+				headers: { "cache-control": "no-store" },
+			});
+		return {
+			...server,
+			async dispatch(request) {
+				const incoming = new URL(request.url);
+				const bound =
+					incoming.origin === issuer
+						? request
+						: new Request(
+								issuer + incoming.pathname + incoming.search,
+								request,
+							);
+				const device = await dispatchDevice(bound);
+				return device?.response ?? (await dispatch(bound)) ?? missing();
+			},
+			readIssuerMetadata: async () => readPlatformIssuerMetadata(env),
+			readOAuthContext: (request) =>
+				readPlatformIssuerContext(request, env, database),
+			async readPrincipal(headers) {
+				const current = await readSession(headers, database);
+				if (!current || current.user.directoryDisabled) return null;
+				const { user, session } = current;
+				if (
+					!session.impersonatedBy &&
+					(!user.twoFactorEnabled || !user.emailVerified) &&
+					(await readPolicy()).mfaMode === "required"
+				)
+					return null;
+				return {
+					session: {
+						id: session.id,
+						userId: session.userId,
+						impersonatedBy: session.impersonatedBy ?? undefined,
+					},
+					user: {
+						id: user.id,
+						name: user.name,
+						email: user.email,
+						emailVerified: user.emailVerified,
+						role: user.role ?? undefined,
+						banned: user.banned ?? undefined,
+					},
+				};
+			},
+			readSession(request) {
+				const url = new URL(endpointBase + "/get-session");
+				if (new URL(request.url).searchParams.get("disableRefresh") === "true")
+					url.searchParams.set("disableRefresh", "true");
+				return getSession(new Request(url, { headers: request.headers }));
+			},
+			listAccountSessions: (request) => accountSessions(request),
+			revokeAccountSession: (request, body) => accountSessions(request, body),
+			// Directory keys are issued for registered projects only.
+			readDirectory: async () => missing(),
+		};
+	}
+
 	return {
+		authEngine,
 		accountSessions,
 		brokerMfa,
 		dispatch,

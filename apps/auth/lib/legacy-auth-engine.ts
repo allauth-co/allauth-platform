@@ -1,10 +1,10 @@
 import { runWithAdapter } from "@better-auth/core/context";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { APIError } from "better-auth";
-import type { AuthInstance } from "./api";
 import type { AuthEngine } from "./auth-engine";
 import { discoveryDocument, discoveryHeaders } from "./discovery";
 import { isServerTokenRequest } from "./features/helpers";
+import type { AuthInstance } from "./legacy-auth-fixture";
 
 type LegacyInstance = Pick<AuthInstance, "$context" | "handler"> & {
 	api: Pick<
@@ -159,9 +159,16 @@ export function legacyAuthEngine(instance: LegacyInstance): AuthEngine {
 				}),
 			),
 		listAccountSessions: (request) =>
-			instance.api.accountSessions({ headers: request.headers, asResponse: true }),
+			instance.api.accountSessions({
+				headers: request.headers,
+				asResponse: true,
+			}),
 		revokeAccountSession: (request, body) =>
-			instance.api.accountRevokeSession({ headers: request.headers, body, asResponse: true }),
+			instance.api.accountRevokeSession({
+				headers: request.headers,
+				body,
+				asResponse: true,
+			}),
 		readDirectory: (operation, headers, query) =>
 			withAdapter(async () => {
 				const endpoint: unknown = Reflect.get(instance.api, operation);

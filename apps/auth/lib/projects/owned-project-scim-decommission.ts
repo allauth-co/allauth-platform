@@ -1,5 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import * as z from "zod";
+import type { CredentialNamespace } from "./credential-realm";
+import { credentialSchema } from "./credential-realm";
 import { ownedSCIMDecommissionStore } from "./owned-project-scim-decommission-store";
 import { ownedSCIMConnectionPrefix } from "./owned-project-scim-managed-credentials";
 import type { OwnedSCIMManagementAuthorization } from "./owned-project-scim-management";
@@ -14,19 +16,19 @@ import {
 	ownedSCIMManagementJSON,
 } from "./owned-project-scim-management-store";
 import { ownedSCIMDatabaseCode } from "./owned-project-scim-mutation";
-import { checkedProjectSchema } from "./validation";
 
 const decommissionInput = z.object({}).strict();
 
 /** Candidate retirement for a managed directory in a server-selected project realm. */
 export function createOwnedProjectSCIMDecommission(options: {
 	database: Pool;
-	schemaName: string;
+	schemaName: CredentialNamespace;
 	credentialHashSecret: string;
+	auditPendingConsoleAction?: boolean;
 	managementOrigin: string;
 	authorize: OwnedSCIMManagementAuthorization;
 }) {
-	const schema = checkedProjectSchema(options.schemaName);
+	credentialSchema(options.schemaName);
 	const managementURL = new URL(options.managementOrigin);
 	if (
 		managementURL.origin !== options.managementOrigin ||
@@ -41,7 +43,12 @@ export function createOwnedProjectSCIMDecommission(options: {
 			"SCIM management authority and credential hashing are required.",
 		);
 	const transaction = <T>(work: (client: PoolClient) => Promise<T>) =>
-		withOwnedSCIMManagementTransaction(options.database, schema, false, work);
+		withOwnedSCIMManagementTransaction(
+			options.database,
+			options.schemaName,
+			false,
+			work,
+		);
 
 	return async function decommission(
 		request: Request,
@@ -75,6 +82,7 @@ export function createOwnedProjectSCIMDecommission(options: {
 				actorId,
 				connectionId,
 				options.credentialHashSecret,
+				options.auditPendingConsoleAction,
 			);
 		try {
 			decommissionInput.parse(await readOwnedSCIMManagementBody(request));

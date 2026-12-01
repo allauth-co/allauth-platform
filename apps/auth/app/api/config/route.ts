@@ -1,17 +1,14 @@
 import * as z from "zod";
 import { json } from "@/lib/api";
-import { withAuth } from "@/lib/auth";
-import {
-	effectivePasswordPolicy,
-	passwordPolicySchema,
-} from "@/lib/auth-policy/password";
+import { passwordPolicySchema } from "@/lib/auth-policy/password";
+import { readAuthPolicy } from "@/lib/auth-policy/storage";
 import { readPublicApplicationBranding } from "@/lib/branding/portal";
 import {
 	authConfiguration,
 	authOrigin,
 	projectEmailEnvironment,
 } from "@/lib/configuration";
-import { withPortalAuthEngine } from "@/lib/domains/hosting";
+import { withPortalAuthDispatch } from "@/lib/domains/hosting";
 import { emailConfigured } from "@/lib/email/send";
 import { publicBranding } from "@/sdk/branding";
 
@@ -30,77 +27,72 @@ const projectCapabilities = z.object({
 });
 
 export function GET(request: Request) {
-	return withPortalAuthEngine(request, async (engine, env, _bound, binding) => {
-		const available = authConfiguration(env);
-		if (!binding) {
-			return withAuth(async (instance) => {
-				const password = instance.options.emailAndPassword;
-				const social = instance.options.socialProviders;
-				const apple = Boolean(social && "apple" in social && social.apple);
-				const microsoft = Boolean(social?.microsoft);
+	return withPortalAuthDispatch(
+		request,
+		async (dispatch, env, _bound, binding) => {
+			const available = authConfiguration(env);
+			if (!binding) {
+				const { policy } = await readAuthPolicy("platform", env);
 				return json({
 					...available,
-					apple,
-					appleProvider: apple ? "apple" : null,
-					microsoft,
-					microsoftProvider: microsoft ? "microsoft" : null,
-					email: emailConfigured(projectEmailEnvironment(env)),
-					emailPassword: password?.enabled !== false,
-					signUpEnabled: password?.disableSignUp !== true,
-					emailVerificationRequired:
-						password?.requireEmailVerification !== false,
-					passwordPolicy: effectivePasswordPolicy(instance.options),
+					apple: false,
+					appleProvider: null,
+					microsoftProvider: available.microsoft ? "microsoft" : null,
+					emailPassword: policy.emailAndPasswordEnabled,
+					signUpEnabled: policy.signUpEnabled,
+					emailVerificationRequired: policy.requireEmailVerification,
+					passwordPolicy: policy.passwordPolicy,
 					googleProvider: available.google ? "google" : null,
 				});
-			});
-		}
+			}
 
-		const response = await engine.dispatch(
-			new Request(`https://${binding.hostname}/api/auth/sdk/config`, {
-				headers: { accept: "application/json" },
-			}),
-		);
-		const parsed = projectCapabilities.safeParse(
-			response.ok ? await response.json().catch(() => null) : null,
-		);
-		if (!parsed.success)
-			return json(
-				{ error: "Project configuration is temporarily unavailable." },
-				503,
+			const response = await dispatch(
+				new Request(`https://${binding.hostname}/api/auth/sdk/config`, {
+					headers: { accept: "application/json" },
+				}),
 			);
-		const capability = parsed.data;
-		const directGoogle = capability.googleProvider === "google";
-		const googleProvider = directGoogle
-			? "google"
-			: available.google
-				? "allauth"
-				: null;
-		const branding =
-			publicBranding(capability.branding) ??
-			(await readPublicApplicationBranding(binding.project.id, env));
-		return json({
-			...available,
-			apiKeys: capability.apiKeys ?? available.apiKeys,
-			enterpriseSSO: capability.enterpriseSSO ?? available.enterpriseSSO,
-			scim: capability.scim ?? available.scim,
-			apple: capability.apple,
-			appleProvider: capability.apple ? "apple" : null,
-			microsoft: capability.microsoft,
-			microsoftProvider: capability.microsoft ? "microsoft" : null,
-			email: emailConfigured(
-				projectEmailEnvironment(env, binding.project.slug),
-			),
-			emailPassword: capability.emailPassword,
-			signUpEnabled: capability.signUpEnabled,
-			emailVerificationRequired: capability.emailVerificationRequired,
-			passwordPolicy: capability.passwordPolicy,
-			google: Boolean(googleProvider),
-			googleProvider,
-			github: false,
-			broker: !directGoogle,
-			realmName: branding.name,
-			branding,
-			platformOrigin: authOrigin(env),
-		});
-	});
+			const parsed = projectCapabilities.safeParse(
+				response.ok ? await response.json().catch(() => null) : null,
+			);
+			if (!parsed.success)
+				return json(
+					{ error: "Project configuration is temporarily unavailable." },
+					503,
+				);
+			const capability = parsed.data;
+			const directGoogle = capability.googleProvider === "google";
+			const googleProvider = directGoogle
+				? "google"
+				: available.google
+					? "allauth"
+					: null;
+			const branding =
+				publicBranding(capability.branding) ??
+				(await readPublicApplicationBranding(binding.project.id, env));
+			return json({
+				...available,
+				apiKeys: capability.apiKeys ?? available.apiKeys,
+				enterpriseSSO: capability.enterpriseSSO ?? available.enterpriseSSO,
+				scim: capability.scim ?? available.scim,
+				apple: capability.apple,
+				appleProvider: capability.apple ? "apple" : null,
+				microsoft: capability.microsoft,
+				microsoftProvider: capability.microsoft ? "microsoft" : null,
+				email: emailConfigured(
+					projectEmailEnvironment(env, binding.project.slug),
+				),
+				emailPassword: capability.emailPassword,
+				signUpEnabled: capability.signUpEnabled,
+				emailVerificationRequired: capability.emailVerificationRequired,
+				passwordPolicy: capability.passwordPolicy,
+				google: Boolean(googleProvider),
+				googleProvider,
+				github: false,
+				broker: !directGoogle,
+				realmName: branding.name,
+				branding,
+				platformOrigin: authOrigin(env),
+			});
+		},
+	);
 }

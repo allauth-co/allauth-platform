@@ -1,8 +1,8 @@
-import { APIError } from "better-auth";
 import * as z from "zod";
 import { avatarMaxBytes } from "../avatars/protocol";
 import type { ValidatedBrandingAsset } from "../branding/types";
 import { validateBrandingAsset } from "../branding/validation";
+import { httpError, isHttpError } from "../http-error";
 
 export const projectAvatarInput = z.strictObject({
 	contentType: z.enum(["image/png", "image/jpeg", "image/webp"]),
@@ -21,7 +21,7 @@ export function projectAvatarAsset({
 		character.charCodeAt(0),
 	);
 	if (bytes.byteLength > avatarMaxBytes)
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "Choose a profile photo no larger than 128 KB after resizing.",
 		});
 	return validateBrandingAsset("logo", bytes, contentType);
@@ -64,7 +64,7 @@ export async function uploadProjectAvatar(
 			url: await storage.upload(projectAvatarAsset(parsed.data), userId),
 		});
 	} catch (error) {
-		if (error instanceof APIError && [400, 429, 503].includes(error.statusCode))
+		if (isHttpError(error) && [400, 429, 503].includes(error.statusCode))
 			return respond(error.body, error.statusCode);
 		return respond(
 			{ message: "Profile photo uploads are temporarily unavailable." },

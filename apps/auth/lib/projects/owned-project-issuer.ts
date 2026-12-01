@@ -3,7 +3,10 @@ import { createProjectEngineStore } from "./owned-project-engine-store";
 import type { OwnedProjectIssuerAuthorizationOptions } from "./owned-project-issuer-authorization";
 import { createOwnedProjectIssuerAuthorization } from "./owned-project-issuer-authorization";
 import { createIssuerClientAuthenticator } from "./owned-project-issuer-client";
-import { createOwnedProjectIssuerClients } from "./owned-project-issuer-clients";
+import {
+	createOwnedProjectIssuerClients,
+	issuerClientRoutes,
+} from "./owned-project-issuer-clients";
 import { createOwnedProjectConsentManagement } from "./owned-project-issuer-consent-management";
 import { createOwnedProjectIssuerDevice } from "./owned-project-issuer-device";
 import { issuerJSON } from "./owned-project-issuer-http";
@@ -27,14 +30,13 @@ const providerAdmission = new Map<string, { methods: string[]; max: number }>([
 	["/oauth2/get-consents", { methods: ["GET"], max: 100 }],
 	["/oauth2/update-consent", { methods: ["POST"], max: 100 }],
 	["/oauth2/delete-consent", { methods: ["POST"], max: 100 }],
-	["/oauth2/get-client", { methods: ["GET"], max: 100 }],
-	["/oauth2/get-clients", { methods: ["GET"], max: 100 }],
-	["/oauth2/public-client", { methods: ["GET"], max: 100 }],
-	["/oauth2/public-client-prelogin", { methods: ["POST"], max: 100 }],
-	["/oauth2/delete-client", { methods: ["POST"], max: 100 }],
-	["/oauth2/client/rotate-secret", { methods: ["POST"], max: 100 }],
-	["/oauth2/create-client", { methods: ["POST"], max: 100 }],
-	["/oauth2/update-client", { methods: ["POST"], max: 100 }],
+	...Array.from(
+		issuerClientRoutes,
+		([path, method]): [string, { methods: string[]; max: number }] => [
+			path,
+			{ methods: [method], max: 100 },
+		],
+	),
 	["/oauth2/end-session", { methods: ["GET", "POST"], max: 100 }],
 	["/oauth2/end-session/confirm", { methods: ["POST"], max: 100 }],
 	["/jwks", { methods: ["GET"], max: 100 }],

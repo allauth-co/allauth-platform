@@ -2,9 +2,6 @@ import type { AuthEnvironment } from "../configuration";
 import { setting } from "../configuration";
 import { projectEngineEnrollment } from "../projects/project-engine-binding";
 import {
-	developmentProjectEngineRevisions,
-	internalProjectEngineIdSetting,
-	productionProjectEngineRevisions,
 	projectEnginePreparedForWriter,
 	projectEngineSelected,
 } from "../projects/project-engine-internal-selection";
@@ -16,15 +13,6 @@ import {
 	hostedSdkProjectIdsSetting,
 } from "./hosted-sdk-policy";
 import type { DomainKind } from "./types";
-
-export function hasHostedSdkSelection(env: AuthEnvironment) {
-	return Boolean(
-		setting(env, hostedSdkProjectIdsSetting).trim() ||
-			setting(env, internalProjectEngineIdSetting).trim() ||
-			productionProjectEngineRevisions(env).size ||
-			developmentProjectEngineRevisions(env).size,
-	);
-}
 
 function independentlyPreviewed(
 	env: AuthEnvironment,

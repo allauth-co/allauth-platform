@@ -25,7 +25,7 @@ function preferredLocale(acceptLanguage: string | null) {
 	);
 }
 
-async function localizeError(request: Request, response: Response) {
+export async function localizeAuthError(request: Request, response: Response) {
 	if (
 		beforeHookErrors.has(response) ||
 		response.status < 400 ||
@@ -68,10 +68,10 @@ export function localizeProjectErrors(engine: AuthEngine): AuthEngine {
 	return {
 		...engine,
 		async dispatch(request) {
-			return localizeError(request, await engine.dispatch(request));
+			return localizeAuthError(request, await engine.dispatch(request));
 		},
 		async readSession(request) {
-			return localizeError(request, await engine.readSession(request));
+			return localizeAuthError(request, await engine.readSession(request));
 		},
 	};
 }

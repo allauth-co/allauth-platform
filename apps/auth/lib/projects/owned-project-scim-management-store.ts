@@ -194,7 +194,10 @@ export function ownedSCIMManagementStore(
 	async function audit(action: DirectoryAction, target: string) {
 		await client.query(
 			`INSERT INTO "allauthAudit" (id, "actorId", action, "targetId", "organizationId", "createdAt")
-			VALUES ($1,$2,$3,$4,$5,statement_timestamp())`,
+			SELECT $1,$2,$3,$4,$5,statement_timestamp()
+			 WHERE $3 <> 'directory.decommissioned' OR NOT EXISTS (
+			   SELECT 1 FROM "allauthAudit" WHERE action=$3 AND "targetId"=$4 AND "organizationId"=$5
+			 )`,
 			[randomUUID(), actorId, action, target, organizationId],
 		);
 		await recordDirectoryEvent(action, target);

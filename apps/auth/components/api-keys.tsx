@@ -3,12 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import * as z from "zod";
-import { authClient } from "@/lib/auth-client";
 import { useConfiguration } from "@/lib/configuration-client";
-import { hostedAccountRequest } from "@/lib/domains/hosted-account-transport";
-import type { AllAuthClient } from "@/sdk/client";
-import { useHostedOrganizationClient } from "./hosted-organization-client";
 import { errorMessage } from "@/lib/shared";
+import type { AllAuthClient } from "@/sdk/client";
+import {
+	useAccountRequest,
+	useHostedOrganizationClient,
+} from "./hosted-organization-client";
+import { Button } from "./ui/button";
 import {
 	Card,
 	CardContent,
@@ -16,8 +18,8 @@ import {
 	CardHeader,
 	CardTitle,
 } from "./ui/card";
-import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+
 type PersonalKey = {
 	id: string;
 	name?: string | null;
@@ -43,70 +45,50 @@ const listResponse = z.object({
 const createResponse = z.object({ key: z.string().min(1) });
 const revokeResponse = z.object({ success: z.literal(true) });
 
-const hostedKeys: KeyActions = {
-	async list(signal) {
-		const result = listResponse.safeParse(
-			await hostedAccountRequest("api-key/list", undefined, signal),
-		);
-		if (!result.success)
-			throw new Error("The API key list could not be loaded.");
-		return result.data.apiKeys;
-	},
-	async create(name) {
-		const result = createResponse.safeParse(
-			await hostedAccountRequest("api-key/create", {
-				name,
-				expiresIn: keyLifetime,
-			}),
-		);
-		if (!result.success) throw new Error("No key was returned");
-		return result.data.key;
-	},
-	async revoke(keyId) {
-		if (
-			!revokeResponse.safeParse(
-				await hostedAccountRequest("api-key/delete", { keyId }),
-			).success
-		)
-			throw new Error("The key revocation could not be confirmed.");
-	},
-};
-const legacyKeys: KeyActions = {
-	async list() {
-		const { data, error } = await authClient.apiKey.list();
-		if (error) throw new Error(error.message);
-		return data?.apiKeys ?? [];
-	},
-	async create(name) {
-		const { data, error } = await authClient.apiKey.create({
-			name,
-			expiresIn: keyLifetime,
-		});
-		if (error) throw new Error(error.message);
-		if (!data?.key) throw new Error("No key was returned");
-		return data.key;
-	},
-	async revoke(keyId) {
-		const { error } = await authClient.apiKey.delete({ keyId });
-		if (error) throw new Error(error.message);
-	},
-};
+function useKeyActions(): KeyActions {
+	const accountRequest = useAccountRequest();
+	return {
+		async list(signal) {
+			const result = listResponse.safeParse(
+				await accountRequest("api-key/list", undefined, signal),
+			);
+			if (!result.success)
+				throw new Error("The API key list could not be loaded.");
+			return result.data.apiKeys;
+		},
+		async create(name) {
+			const result = createResponse.safeParse(
+				await accountRequest("api-key/create", {
+					name,
+					expiresIn: keyLifetime,
+				}),
+			);
+			if (!result.success) throw new Error("No key was returned");
+			return result.data.key;
+		},
+		async revoke(keyId) {
+			if (
+				!revokeResponse.safeParse(
+					await accountRequest("api-key/delete", { keyId }),
+				).success
+			)
+				throw new Error("The key revocation could not be confirmed.");
+		},
+	};
+}
 
 export function ApiKeys() {
 	const client = useHostedOrganizationClient();
-	return client ? (
-		<HostedApiKeys client={client} />
-	) : (
-		<ApiKeySettings actions={legacyKeys} />
-	);
+	return client ? <HostedApiKeys client={client} /> : null;
 }
 
 function HostedApiKeys({ client }: { client: AllAuthClient }) {
 	const { data } = client.useSession();
+	const actions = useKeyActions();
 	return data ? (
 		<ApiKeySettings
 			key={data.session.id}
-			actions={hostedKeys}
+			actions={actions}
 			sessionId={data.session.id}
 		/>
 	) : null;

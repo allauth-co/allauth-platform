@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
+import { createHmac, randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
-import { getCookies } from "better-auth/cookies";
 
 const execute = promisify(execFile);
 const image = process.argv[2] || "allauth-auth:railway";
@@ -18,11 +16,11 @@ const variables = [
 	"-e",
 	`DATABASE_URL=postgresql://postgres:${password}@${database}:5432/allauth`,
 	"-e",
-	`BETTER_AUTH_SECRET=${authSecret}`,
+	`ALLAUTH_AUTH_SECRET=${authSecret}`,
 	"-e",
 	`SCIM_CREDENTIAL_HASH_SECRET=${randomUUID()}`,
 	"-e",
-	"BETTER_AUTH_URL=https://allauth.co",
+	"ALLAUTH_AUTH_URL=https://allauth.co",
 ];
 async function docker(args) {
 	try {
@@ -53,95 +51,346 @@ async function waitForDatabase() {
 	throw new Error("The isolated test database did not start");
 }
 async function query(sql) {
-	return docker(["exec", database, "psql", "-U", "postgres", "-d", "allauth", "-v", "ON_ERROR_STOP=1", "-tAX", "-c", sql]);
+	return docker([
+		"exec",
+		database,
+		"psql",
+		"-U",
+		"postgres",
+		"-d",
+		"allauth",
+		"-v",
+		"ON_ERROR_STOP=1",
+		"-tAX",
+		"-c",
+		sql,
+	]);
 }
 async function checkProjectProvisioning(origin) {
-	// These records live only in this script's disposable database. No production
-	// owner, password, email delivery, or third-party sign-in participates.
-	const userId = randomUUID();
-	const sessionId = randomUUID();
-	const token = `${randomUUID()}${randomUUID()}`;
-	await query(`INSERT INTO public."user" (id,name,email,"emailVerified",role,banned,"twoFactorEnabled") VALUES ('${userId}','Container Fixture','container-fixture@example.invalid',true,'admin',false,false); INSERT INTO public."session" (id,"expiresAt",token,"updatedAt","userId") VALUES ('${sessionId}',NOW()+INTERVAL '10 minutes','${token}',NOW(),'${userId}');`);
-	const require = createRequire(import.meta.resolve("@better-auth/core"));
-	const { serializeSignedCookie } = await import(require.resolve("better-call"));
-	const definition = getCookies({ baseURL: "https://allauth.co" }).sessionToken;
-	const signed = await serializeSignedCookie(definition.name, token, authSecret, { ...definition.attributes, maxAge: 600 });
-	const cookie = signed.split(";", 1)[0];
-	const headers = { origin: "https://allauth.co", cookie, "x-real-ip": "192.0.2.44" };
-	const owner = await fetch(`${origin}/api/auth/get-session`, { headers });
-	assert.equal(owner.status, 200, "The native signed fixture cookie must authenticate in the compiled image");
+	// Bootstrap and sign in against this run's disposable PostgreSQL database.
+	const email = "container-fixture@example.invalid";
+	const administratorPassword = randomUUID();
+	await docker([
+		"run",
+		"--rm",
+		"--network",
+		network,
+		...variables,
+		"-e",
+		"ALLAUTH_DEPLOYMENT_MODE=self-hosted",
+		"-e",
+		"ALLAUTH_INITIAL_ADMIN_EMAIL=" + email,
+		"-e",
+		"ALLAUTH_INITIAL_ADMIN_NAME=Container Fixture",
+		"-e",
+		"ALLAUTH_INITIAL_ADMIN_PASSWORD=" + administratorPassword,
+		image,
+		"node",
+		"scripts/self-host/bootstrap.mjs",
+	]);
+	const browser = { origin: "https://allauth.co", "x-real-ip": "192.0.2.44" };
+	const signIn = await fetch(origin + "/api/auth/sign-in/email", {
+		method: "POST",
+		headers: { ...browser, "content-type": "application/json" },
+		body: JSON.stringify({ email, password: administratorPassword }),
+	});
+	assert.equal(
+		signIn.status,
+		200,
+		"The packaged administrator bootstrap must create a working credential",
+	);
+	const { user } = await signIn.json();
+	assert.equal(user.email, email);
+	assert.equal(user.role, "admin");
+	assert.match(user.id, /^[a-f0-9-]{36}$/);
+	const userId = user.id;
+	const cookie = signIn.headers
+		.getSetCookie()
+		.map((value) => value.split(";")[0])
+		.join("; ");
+	assert.match(cookie, /__Secure-better-auth\.session_token=/);
+	const headers = { ...browser, cookie };
+	const owner = await fetch(origin + "/api/auth/get-session", { headers });
+	assert.equal(owner.status, 200);
 	assert.equal((await owner.json())?.user.id, userId);
+
+	// Reuse a separately persisted, pre-upgrade session with its historical cookie signature.
+	const previousToken = randomUUID() + randomUUID();
+	await query(
+		`INSERT INTO public."session" (id,"expiresAt",token,"updatedAt","userId") VALUES ('${randomUUID()}',NOW()+INTERVAL '10 minutes','${previousToken}',NOW(),'${userId}')`,
+	);
+	const signature = createHmac("sha256", authSecret)
+		.update(previousToken)
+		.digest("base64");
+	const previousCookie =
+		"__Secure-better-auth.session_token=" +
+		encodeURIComponent(previousToken + "." + signature);
+	const previous = await fetch(origin + "/api/auth/get-session", {
+		headers: { ...browser, cookie: previousCookie },
+	});
+	assert.equal(previous.status, 200);
+	assert.equal(
+		(await previous.json())?.user.id,
+		userId,
+		"An existing signed platform session must survive the upgrade",
+	);
 	const jsonHeaders = { ...headers, "content-type": "application/json" };
 	const workspaceResponse = await fetch(`${origin}/api/workspaces`, {
-		method: "POST", headers: jsonHeaders,
-		body: JSON.stringify({ name: "Container Fixture", slug: `container-workspace-${suffix}` }),
+		method: "POST",
+		headers: jsonHeaders,
+		body: JSON.stringify({
+			name: "Container Fixture",
+			slug: `container-workspace-${suffix}`,
+		}),
 	});
-	assert.equal(workspaceResponse.status, 201, "Create an explicit owner workspace before provisioning an application");
+	assert.equal(
+		workspaceResponse.status,
+		201,
+		"Create an explicit owner workspace before provisioning an application",
+	);
 	const { workspace } = await workspaceResponse.json();
 	assert.match(workspace.id, /^[a-f\d-]{36}$/);
 	const slug = `container-fixture-${suffix}`;
 	const projectResponse = await fetch(`${origin}/api/admin/projects`, {
-		method: "POST", headers: jsonHeaders,
-		body: JSON.stringify({ name: "Container Fixture", slug, primaryOrigin: "https://app.fixture.example", origins: [], workspaceId: workspace.id }),
+		method: "POST",
+		headers: jsonHeaders,
+		body: JSON.stringify({
+			name: "Container Fixture",
+			slug,
+			primaryOrigin: "https://app.fixture.example",
+			origins: [],
+			workspaceId: workspace.id,
+		}),
 	});
-	assert.equal(projectResponse.status, 201, "The compiled project route must provision all packaged runtime migrations");
+	assert.equal(
+		projectResponse.status,
+		201,
+		"The compiled project route must provision all packaged runtime migrations",
+	);
 	const { project } = await projectResponse.json();
 	assert.equal(project.slug, slug);
 	assert.equal(project.primaryOrigin, "https://app.fixture.example");
 	assert.match(project.id, /^[a-f\d-]{36}$/);
 	assert.equal(project.applicationId, project.id);
 	assert.equal(project.environment, "production");
-	const schema = await query(`SELECT "schemaName" FROM public."allauthProject" WHERE id='${project.id}'`);
+	const schema = await query(
+		`SELECT "schemaName" FROM public."allauthProject" WHERE id='${project.id}'`,
+	);
 	assert.match(schema, /^allauth_project_[a-f\d]{32}$/);
-	assert.equal(await query(`SELECT COUNT(*) FROM "${schema}"."allauthMigrations" WHERE name='005-free-plugins.sql' AND length(checksum)=64`), "1", "The free-plugin migration must be present in a new tenant's ledger");
-	for (const name of ["006-analytics.sql", "007-auth-configuration.sql", "008-application-environments.sql"]) {
-		assert.equal(await query(`SELECT COUNT(*) FROM "${schema}"."allauthMigrations" WHERE name='${name}' AND length(checksum)=64`), "1", `${name} must be packaged for a fresh environment`);
+	assert.equal(
+		await query(
+			`SELECT COUNT(*) FROM "${schema}"."allauthMigrations" WHERE name='005-free-plugins.sql' AND length(checksum)=64`,
+		),
+		"1",
+		"The free-plugin migration must be present in a new tenant's ledger",
+	);
+	for (const name of [
+		"006-analytics.sql",
+		"007-auth-configuration.sql",
+		"008-application-environments.sql",
+	]) {
+		assert.equal(
+			await query(
+				`SELECT COUNT(*) FROM "${schema}"."allauthMigrations" WHERE name='${name}' AND length(checksum)=64`,
+			),
+			"1",
+			`${name} must be packaged for a fresh environment`,
+		);
 	}
 	const developmentResponse = await fetch(`${origin}/api/admin/projects`, {
-		method: "POST", headers: jsonHeaders,
-		body: JSON.stringify({ name: "Container Fixture", slug: `${slug}-dev`, primaryOrigin: "http://localhost:3300", origins: [], applicationId: project.applicationId, environment: "development", workspaceId: workspace.id }),
+		method: "POST",
+		headers: jsonHeaders,
+		body: JSON.stringify({
+			name: "Container Fixture",
+			slug: `${slug}-dev`,
+			primaryOrigin: "http://localhost:3300",
+			origins: [],
+			applicationId: project.applicationId,
+			environment: "development",
+			workspaceId: workspace.id,
+		}),
 	});
-	assert.equal(developmentResponse.status, 201, "A sibling environment must provision a separate realm");
+	assert.equal(
+		developmentResponse.status,
+		201,
+		"A sibling environment must provision a separate realm",
+	);
 	const { project: development } = await developmentResponse.json();
 	assert.equal(development.applicationId, project.applicationId);
 	assert.equal(development.environment, "development");
-	const developmentSchema = await query(`SELECT "schemaName" FROM public."allauthProject" WHERE id='${development.id}'`);
+	const developmentSchema = await query(
+		`SELECT "schemaName" FROM public."allauthProject" WHERE id='${development.id}'`,
+	);
 	assert.notEqual(developmentSchema, schema);
-	assert.equal(await query(`SELECT COUNT(*) FROM "${developmentSchema}"."user"`), "0");
+	assert.equal(
+		await query(`SELECT COUNT(*) FROM "${developmentSchema}"."user"`),
+		"0",
+	);
 	const duplicateEnvironment = await fetch(`${origin}/api/admin/projects`, {
-		method: "POST", headers: jsonHeaders,
-		body: JSON.stringify({ name: "Duplicate", slug: `${slug}-duplicate`, primaryOrigin: "http://localhost:3301", origins: [], applicationId: project.applicationId, environment: "development", workspaceId: workspace.id }),
+		method: "POST",
+		headers: jsonHeaders,
+		body: JSON.stringify({
+			name: "Duplicate",
+			slug: `${slug}-duplicate`,
+			primaryOrigin: "http://localhost:3301",
+			origins: [],
+			applicationId: project.applicationId,
+			environment: "development",
+			workspaceId: workspace.id,
+		}),
 	});
-	assert.equal(duplicateEnvironment.status, 409, "Each application may have only one realm per environment");
-	assert.equal(await query('SELECT COUNT(*) FROM public."allauthProject"'), "2", "Rejected duplicate environments must roll back");
-	const policyResponse = await fetch(`${origin}/api/admin/configuration?project=${slug}`, { headers });
-	assert.equal(policyResponse.status, 200, "The packaged console must read scoped authentication policy");
+	assert.equal(
+		duplicateEnvironment.status,
+		409,
+		"Each application may have only one realm per environment",
+	);
+	assert.equal(
+		await query('SELECT COUNT(*) FROM public."allauthProject"'),
+		"2",
+		"Rejected duplicate environments must roll back",
+	);
+	const policyResponse = await fetch(
+		`${origin}/api/admin/configuration?project=${slug}`,
+		{ headers },
+	);
+	assert.equal(
+		policyResponse.status,
+		200,
+		"The packaged console must read scoped authentication policy",
+	);
 	const policyBody = await policyResponse.json();
 	assert.equal(policyBody.policy.emailAndPasswordEnabled, true);
-	const analyticsResponse = await fetch(`${origin}${project.authPath}/control/analytics?entity=users&range=7d&bucket=day`, { headers });
-	assert.equal(analyticsResponse.status, 200, "The compiled analytics route must use the isolated realm");
+	const analyticsResponse = await fetch(
+		`${origin}${project.authPath}/control/analytics?entity=users&range=7d&bucket=day`,
+		{ headers },
+	);
+	assert.equal(
+		analyticsResponse.status,
+		200,
+		"The compiled analytics route must use the isolated realm",
+	);
 	const analyticsBody = await analyticsResponse.json();
 	assert.equal(analyticsBody.entity, "users");
-	for (const table of ["deviceCode", "walletAddress", "agentHost", "agent", "agentCapabilityGrant", "approvalRequest"]) {
-		assert.equal(await query(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${schema}' AND table_name='${table}'`), "1", `A new tenant must have the ${table} plugin table`);
+	for (const table of [
+		"deviceCode",
+		"walletAddress",
+		"agentHost",
+		"agent",
+		"agentCapabilityGrant",
+		"approvalRequest",
+	]) {
+		assert.equal(
+			await query(
+				`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${schema}' AND table_name='${table}'`,
+			),
+			"1",
+			`A new tenant must have the ${table} plugin table`,
+		);
 	}
-	assert.equal(await query(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='${schema}' AND table_name='user' AND column_name IN ('username','displayUsername','isAnonymous')`), "3", "A new tenant must have the native free-plugin user fields");
-	assert.equal(await query(`SELECT COUNT(*) FROM "${schema}"."user"`), "0", "A fresh project must not copy platform users");
-	assert.equal(await query(`SELECT COUNT(*) FROM "${schema}"."session"`), "0", "A fresh project must not copy platform sessions");
-	assert.equal(await query('SELECT COUNT(*) FROM public."user"'), "1", "Provisioning must preserve the isolated platform fixture");
-	const config = await fetch(`${origin}${project.authPath}/sdk/config`, { headers: { "x-real-ip": "192.0.2.44" } });
-	assert.equal(config.status, 200, "The newly provisioned realm must load its packaged native plugins");
+	assert.equal(
+		await query(
+			`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='${schema}' AND table_name='user' AND column_name IN ('username','displayUsername','isAnonymous')`,
+		),
+		"3",
+		"A new tenant must have the native free-plugin user fields",
+	);
+	assert.equal(
+		await query(`SELECT COUNT(*) FROM "${schema}"."user"`),
+		"0",
+		"A fresh project must not copy platform users",
+	);
+	assert.equal(
+		await query(`SELECT COUNT(*) FROM "${schema}"."session"`),
+		"0",
+		"A fresh project must not copy platform sessions",
+	);
+	assert.equal(
+		await query('SELECT COUNT(*) FROM public."user"'),
+		"1",
+		"Provisioning must preserve the isolated platform fixture",
+	);
+	const config = await fetch(`${origin}${project.authPath}/sdk/config`, {
+		headers: { "x-real-ip": "192.0.2.44" },
+	});
+	assert.equal(
+		config.status,
+		200,
+		"The newly provisioned realm must load its packaged native plugins",
+	);
 	const { branding, ...capabilities } = await config.json();
-	for (const [key, value] of Object.entries({ emailPassword: true, google: false, organizations: true, twoFactor: true })) assert.equal(capabilities[key], value, `Retained SDK capability ${key} remains compatible`);
-	assert.deepEqual(branding, { name: "Container Fixture", supportEmail: null, logoUrl: null, logoDarkUrl: null, faviconUrl: null, primaryColor: "#315bff", darkPrimaryColor: "#7892ff", showPoweredBy: true }, "A new application must expose shared default branding before its first settings write");
+	for (const [key, value] of Object.entries({
+		emailPassword: true,
+		google: false,
+		organizations: true,
+		twoFactor: true,
+	}))
+		assert.equal(
+			capabilities[key],
+			value,
+			`Retained SDK capability ${key} remains compatible`,
+		);
+	assert.deepEqual(
+		branding,
+		{
+			name: "Container Fixture",
+			supportEmail: null,
+			logoUrl: null,
+			logoDarkUrl: null,
+			faviconUrl: null,
+			primaryColor: "#315bff",
+			darkPrimaryColor: "#7892ff",
+			showPoweredBy: true,
+		},
+		"A new application must expose shared default branding before its first settings write",
+	);
 	assert.equal(config.headers.get("cache-control"), "no-store");
-	const tenantSession = await fetch(`${origin}${project.authPath}/get-session`, { headers });
+	const tenantSession = await fetch(
+		`${origin}${project.authPath}/get-session`,
+		{ headers },
+	);
 	assert.equal(tenantSession.status, 200);
-	assert.equal(await tenantSession.json(), null, "A platform cookie must never become a tenant session");
-	const retainedOwner = await fetch(`${origin}/api/auth/get-session`, { headers });
-	assert.equal((await retainedOwner.json())?.user.id, userId, "Realm initialization must preserve platform authentication");
+	assert.equal(
+		await tenantSession.json(),
+		null,
+		"A platform cookie must never become a tenant session",
+	);
+	const retainedOwner = await fetch(`${origin}/api/auth/get-session`, {
+		headers,
+	});
+	assert.equal(
+		(await retainedOwner.json())?.user.id,
+		userId,
+		"Realm initialization must preserve platform authentication",
+	);
 }
 try {
+	const bundled = await docker([
+		"run",
+		"--rm",
+		"--entrypoint",
+		"find",
+		image,
+		"/app",
+		"(",
+		"-path",
+		"*/node_modules/better-auth",
+		"-o",
+		"-path",
+		"*/node_modules/@better-auth",
+		"-o",
+		"-path",
+		"*/node_modules/@better-auth-ui",
+		"-o",
+		"-path",
+		"*/packages/better-auth",
+		")",
+		"-print",
+	]);
+	assert.equal(
+		bundled,
+		"",
+		"The production image must contain only the AllAuth authentication runtime",
+	);
 	await docker(["network", "create", network]);
 	await docker([
 		"run",
@@ -218,7 +467,7 @@ try {
 	assert.equal(
 		session.status,
 		200,
-		"Linked auth packages must execute in the image",
+		"The packaged AllAuth issuer must execute in the image",
 	);
 	assert.equal(await session.json(), null);
 	await checkProjectProvisioning(origin);
@@ -239,7 +488,7 @@ try {
 		"A mismatched schema must not be ready",
 	);
 	console.log(
-		"Container checks passed: readiness before/after migration, checksum mismatch, hosted sign-in, static asset, linked auth runtime, native fixture cookie, workspace ownership, packaged migrations, isolated application environments, duplicate-environment rollback, scoped configuration and analytics.",
+		"Container checks passed: readiness before/after migration, checksum mismatch, hosted sign-in, static asset, AllAuth runtime, self-host administrator bootstrap and sign-in, existing session compatibility, workspace ownership, packaged migrations, isolated application environments, duplicate-environment rollback, scoped configuration and analytics.",
 	);
 } finally {
 	await docker(["rm", "-f", "-v", application, database]).catch(() => {});

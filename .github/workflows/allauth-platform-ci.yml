@@ -34,16 +34,26 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
       TURBO_TELEMETRY_DISABLED: "1"
       AUTH_RUNTIME: node
+      ALLAUTH_PREVIOUS_RELEASE_REPOSITORY: ${{ github.workspace }}/.previous-service
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Verify self-host Compose configuration
+        run: node --test apps/auth/scripts/self-host-compose.test.mjs
+      - name: Check out the pinned previous service for cross-release tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 95e244cfc2c098f1a35ab2abd14014992e2b8908
+          path: .previous-service
+          sparse-checkout: apps/auth
           persist-credentials: false
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - name: Install and build native packages
+      - name: Install the service and build historical compatibility fixtures
         run: |
           pnpm install --frozen-lockfile
           pnpm build
@@ -77,13 +87,18 @@ jobs:
           writeFileSync('.secrets/local-postgres.json', JSON.stringify({ container: 'allauth-production-test-20261007', DATABASE_URL: databaseURL }), { mode: 0o600 });
           writeFileSync('.secrets/security-test-database.json', JSON.stringify({ fixture: 'allauth-security-test-20261007', url: 'postgresql://allauth:allauth-ci-only@127.0.0.1:55447/security_fixture' }), { mode: 0o600 });
           JS
+      - name: Verify native authentication journeys against isolated PostgreSQL
+        run: pnpm --dir apps/auth check:auth --isolated
+      - name: Verify project and SDK sign-in against isolated PostgreSQL
+        run: pnpm --dir apps/auth exec tsx scripts/project-check.ts
       - name: Test authentication and existing SDK compatibility
         run: >-
           pnpm exec vitest run --root apps/auth --config vitest.config.ts
           lib/configuration-aliases.test.ts lib/project-email-aliases.test.ts lib/clerk-password.test.ts lib/mfa.test.ts sdk/next.test.ts
           lib/broker-login.test.ts lib/projects/broker-two-factor.test.ts
           lib/domains/hosting.pg.test.ts lib/domains/domains.pg.test.ts lib/domains/edge.test.ts lib/domains/gateway.test.ts lib/projects/runtime.test.ts
-          lib/platform-auth-dispatch.test.ts
+          lib/platform-auth-dispatch.test.ts lib/platform-api-route.test.ts lib/http-error.test.ts
+          lib/platform-credentials.test.ts lib/platform-credentials.pg.test.ts lib/platform-account-pages.test.ts lib/platform-session-issuance.test.ts
           lib/platform-issuer-jwks.pg.test.ts lib/platform-issuer-signing.pg.test.ts lib/platform-issuer-store.pg.test.ts
           lib/platform-issuer-claims.pg.test.ts lib/platform-issuer-device-routing.pg.test.ts lib/platform-issuer-logout.pg.test.ts lib/platform-issuer-writer-lease.pg.test.ts
           lib/projects/session-introspection.test.ts lib/projects/session-introspection.legacy.test.ts
@@ -94,7 +109,7 @@ jobs:
       - name: Test first-party project engine compatibility
         run: >-
           pnpm exec vitest run --root apps/auth --config vitest.config.ts
-          lib/domains/hosted-sdk.test.ts lib/hosted-sdk-page.test.ts lib/hosted-sdk-ui-render.test.ts
+          lib/auth-engine-health.test.ts lib/domains/hosted-sdk.test.ts lib/hosted-sdk-page.test.ts lib/hosted-sdk-ui-render.test.ts
           lib/hosted-project-passkey-render.test.ts
           lib/domains/hosted-organization-preview.test.ts lib/hosted-organization-ui-render.test.ts
           lib/domains/hosted-header-render.test.ts lib/domains/hosted-account-profile-render.test.ts
@@ -149,7 +164,7 @@ jobs:
           lib/projects/owned-project-runtime.pg.test.ts
           lib/projects/project-engine-writer-lease.pg.test.ts
           lib/projects/project-engine-production-fence.pg.test.ts
-          lib/projects/project-engine-production-operator.pg.test.ts
+          lib/projects/project-engine-production-operator.pg.test.ts lib/projects/registry-audit.pg.test.ts
       - name: Test billing, platform administration, self-hosting and public pages
         run: >-
           pnpm exec vitest run --root apps/auth --config vitest.config.ts
@@ -175,3 +190,15 @@ jobs:
           pnpm --dir apps/auth check:sdk
           pnpm --dir apps/auth verify:sdk-artifact
           pnpm --dir apps/auth build
+
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the standalone service from its own lockfile
+        run: docker build -f apps/auth/Dockerfile -t allauth-auth:ci .
+      - name: Verify packaged authentication and clean database provisioning
+        run: node apps/auth/scripts/container-check.mjs allauth-auth:ci

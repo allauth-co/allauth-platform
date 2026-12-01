@@ -3,15 +3,11 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { Pool } from "pg";
 import { setting } from "@/lib/configuration";
-import { readPlatformIssuerWriter } from "@/lib/platform-issuer-writer-lease";
-import {
-	developmentProjectEngineRevisions,
-	internalProjectEngineIdSetting,
-	productionProjectEngineRevisions,
-} from "@/lib/projects/project-engine-internal-selection";
+import { readAuthEngineInventory } from "@/scripts/auth-engine-inventory.mjs";
 import {
 	developmentAgentReplayBridgeIdsSetting,
 	productionAgentReplayBridgeIdsSetting,
+	protectedAgentReplayBridgeIdsSetting,
 	readProjectAgentReplayBridgeIds,
 } from "@/scripts/project-agent-replay-evidence.mjs";
 
@@ -20,7 +16,9 @@ export const dynamic = "force-dynamic";
 let readinessPool: Pool | undefined;
 
 /** Readiness requires a reachable PostgreSQL database and the expected schema. */
-export async function GET() {
+export async function GET(request: Request) {
+	const preparing =
+		new URL(request.url).searchParams.get("prepare") === "allauth";
 	const connectionString = process.env.DATABASE_URL;
 	const headers = { "Cache-Control": "no-store" };
 	try {
@@ -56,46 +54,53 @@ export async function GET() {
 		);
 		if (migration.rows[0]?.checksum !== checksum)
 			throw new Error("Schema migration is pending or mismatched");
-		await readPlatformIssuerWriter(pool);
+
 		const bridgeSettings = [
 			["production", productionAgentReplayBridgeIdsSetting],
 			["development", developmentAgentReplayBridgeIdsSetting],
+			["protected", protectedAgentReplayBridgeIdsSetting],
 		] as const;
 		for (const [scope, name] of bridgeSettings) {
 			const bridges = readProjectAgentReplayBridgeIds(setting({}, name), scope);
 			if (!bridges.size) continue;
 			const registered = await pool.query(
 				`SELECT id FROM public."allauthProject" p
-				 WHERE p.id = ANY($1::text[]) AND p.environment=$2 AND p."projectEngineFenced"
+				 WHERE p.id = ANY($1::text[]) AND p.environment=$2 AND p."projectEngineFenced"=$3
 				   AND public.allauth_project_engine_binding_allowed(p.id,p."schemaName")`,
-				[[...bridges], scope],
+				[
+					[...bridges],
+					scope === "protected" ? "development" : scope,
+					scope !== "protected",
+				],
 			);
 			if (registered.rowCount !== bridges.size)
 				throw new Error(`A ${scope} project Agent bridge is unregistered.`);
 		}
-		const internal = setting({}, internalProjectEngineIdSetting).trim();
-		const production = productionProjectEngineRevisions({});
-		const development = developmentProjectEngineRevisions({});
-		const selected = [...production.keys(), ...development.keys()];
-		if (internal) selected.unshift(internal);
-		if (new Set(selected).size !== selected.length)
-			throw new Error("A project can belong to only one rollout selection.");
-		const unmatchedWriter = await pool.query(
-			`SELECT 1 FROM public."allauthProjectEngineWriter"
-			 WHERE writer='allauth' AND NOT ("projectId" = ANY($1::text[])) LIMIT 1`,
-			[selected],
-		);
-		if (unmatchedWriter.rowCount)
+		const inventory = await readAuthEngineInventory(pool, process.env);
+		if (
+			!inventory.allWritersOnAllAuth &&
+			(!preparing ||
+				inventory.unmatchedSelections.length ||
+				inventory.projects.some(
+					(project: { prepared: boolean }) => !project.prepared,
+				))
+		)
 			throw new Error(
-				"An active project writer is missing from this deployment.",
+				"This release requires every realm to use its prepared AllAuth writer.",
 			);
+		const selected = inventory.projects.map(
+			(project: { id: string }) => project.id,
+		);
 		if (selected.length) {
 			const { verifyProjectEngineReadiness } = await import(
 				"@/lib/projects/project-engine-internal-readiness"
 			);
 			await verifyProjectEngineReadiness(pool, {}, selected);
 		}
-		return Response.json({ status: "ok" }, { headers });
+		return Response.json(
+			{ status: preparing ? "prepared" : "ok" },
+			{ headers },
+		);
 	} catch {
 		return Response.json({ status: "unavailable" }, { status: 503, headers });
 	}

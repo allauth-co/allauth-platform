@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { APIError } from "better-auth";
 import type { AuthEnvironment } from "../configuration";
+import { isHttpError } from "../http-error";
 import { readProjectSessionAdmissionCookie } from "./legacy-session-cookie";
 import { verifiedProjectRequest, withoutProjectProxyAssertions } from "./proxy";
 import type { Project } from "./registry";
@@ -89,9 +89,9 @@ export async function prepareProjectAuthentication(
 			diagnostic(
 				options.diagnostic,
 				project,
-				error instanceof APIError ? "verification_failed" : "service_failure",
+				isHttpError(error) ? "verification_failed" : "service_failure",
 				"ALLAUTH_PROXY_VERIFICATION_FAILED",
-				error instanceof APIError ? error.statusCode : 503,
+				isHttpError(error) ? error.statusCode : 503,
 			);
 			throw error;
 		}

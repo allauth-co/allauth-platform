@@ -38,17 +38,12 @@ interface Options
 	post?(request: Request): Promise<Response>;
 }
 
-/** Revoke one admitted platform session and deliver its RP notifications after commit. */
-export function createPlatformIssuerLogout(options: Options) {
+/** Keep grant revocation, session removal and RP notification on the same transaction boundary. */
+export function createPlatformSessionRevocation(
+	options: Pick<Options, "store" | "env" | "signer" | "post" | "defer">,
+) {
 	const { env, signer } = options;
 	const issuer = authOrigin(env);
-	const { signingSecret } = readLegacyProjectKeyring(
-		setting(env, "ALLAUTH_AUTH_SECRET"),
-		setting(env, "BETTER_AUTH_SECRETS"),
-	);
-	if (signingSecret.length < 32)
-		throw new Error("A platform session signing key is required.");
-	const sessionCookie = `${issuer.startsWith("https:") ? "__Secure-" : ""}better-auth.session_token`;
 	const post =
 		options.post ??
 		((request: Request) =>
@@ -56,6 +51,7 @@ export function createPlatformIssuerLogout(options: Options) {
 	const pending = new WeakMap<PoolClient, ProjectBackchannelTarget[]>();
 
 	async function deliver(targets: readonly ProjectBackchannelTarget[]) {
+		if (!targets.length) return;
 		try {
 			const signing = await signer.resolveSigningKey();
 			const iat = Math.floor(Date.now() / 1000);
@@ -95,46 +91,38 @@ export function createPlatformIssuerLogout(options: Options) {
 		}
 	}
 
-	return createOwnedProjectIssuerLogout({
-		issuer,
-		endpointBase: `${issuer}/api/auth`,
-		signingSecret,
-		sessionCookie,
-		requireMfa: options.requireMfa,
-		readBody: options.readBody,
-		clearBrowserSession: options.clearBrowserSession,
-		keyring: {
-			async existingPublicKeys(client) {
-				return (await readPlatformIssuerJwks(client)).document;
-			},
-		},
-		store: {
-			async transaction(work) {
-				const targets: ProjectBackchannelTarget[] = [];
-				const result = await options.store.transaction(async (client) => {
-					pending.set(client, targets);
+	return {
+		deliver,
+		async transaction<T>(work: (client: PoolClient) => Promise<T>) {
+			const targets: ProjectBackchannelTarget[] = [];
+			const result = await options.store.transaction(async (client) => {
+				pending.set(client, targets);
+				try {
+					return await work(client);
+				} finally {
+					pending.delete(client);
+				}
+			});
+			if (targets.length) {
+				let delivery: Promise<void> | undefined;
+				const run = () => (delivery ??= deliver(targets));
+				if (!options.defer) await run();
+				else {
 					try {
-						return await work(client);
-					} finally {
-						pending.delete(client);
-					}
-				});
-				if (targets.length) {
-					let delivery: Promise<void> | undefined;
-					const run = () => (delivery ??= deliver(targets));
-					if (!options.defer) await run();
-					else {
-						try {
-							options.defer(run);
-						} catch {
-							await run();
-						}
+						options.defer(run);
+					} catch {
+						await run();
 					}
 				}
-				return result;
-			},
+			}
+			return result;
 		},
-		async revokeSession(client, _request, session, path, actorId) {
+		async revokeSession(
+			client: PoolClient,
+			session: { id: string; userId: string; token: string },
+			path: string,
+			actorId: string | null,
+		) {
 			const targets = pending.get(client);
 			if (!targets)
 				throw new Error("A platform logout transaction is required.");
@@ -176,5 +164,36 @@ export function createPlatformIssuerLogout(options: Options) {
 			});
 			targets.push(...rows);
 		},
+	};
+}
+
+/** Revoke one admitted platform session and deliver its RP notifications after commit. */
+export function createPlatformIssuerLogout(options: Options) {
+	const { env } = options;
+	const issuer = authOrigin(env);
+	const { signingSecret } = readLegacyProjectKeyring(
+		setting(env, "ALLAUTH_AUTH_SECRET"),
+		setting(env, "ALLAUTH_AUTH_SECRETS"),
+	);
+	if (signingSecret.length < 32)
+		throw new Error("A platform session signing key is required.");
+	const sessionCookie = `${issuer.startsWith("https:") ? "__Secure-" : ""}better-auth.session_token`;
+	const revocation = createPlatformSessionRevocation(options);
+	return createOwnedProjectIssuerLogout({
+		issuer,
+		endpointBase: `${issuer}/api/auth`,
+		signingSecret,
+		sessionCookie,
+		requireMfa: options.requireMfa,
+		readBody: options.readBody,
+		clearBrowserSession: options.clearBrowserSession,
+		keyring: {
+			async existingPublicKeys(client) {
+				return (await readPlatformIssuerJwks(client)).document;
+			},
+		},
+		store: revocation,
+		revokeSession: (client, _request, session, path, actorId) =>
+			revocation.revokeSession(client, session, path, actorId),
 	});
 }

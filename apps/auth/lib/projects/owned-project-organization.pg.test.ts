@@ -2,8 +2,8 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { betterAuth } from "better-auth";
 import { organization } from "better-auth/plugins";
-import { createAccessControl } from "better-auth/plugins/access";
 import type { Statements } from "better-auth/plugins/access";
+import { createAccessControl } from "better-auth/plugins/access";
 import {
 	defaultRoles,
 	defaultStatements,
@@ -12,18 +12,21 @@ import { getTestInstance } from "better-auth/test";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAuthOptions } from "../auth";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { defaultApplicationBranding } from "../branding/validation";
 import { allauthControl } from "../control";
-import { newWebhookSigningSecret, webhookSignature } from "../control/webhook-contract";
+import {
+	newWebhookSigningSecret,
+	webhookSignature,
+} from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhook-delivery";
 import { deliverPendingWebhooks } from "../control/webhook-delivery";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import { sealLegacyUnversionedRecord } from "../legacy-encrypted-record";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
-import { createProjectEngineStore } from "./owned-project-engine-store";
 import { createOwnedProjectEngine } from "./owned-project-engine";
+import { createProjectEngineStore } from "./owned-project-engine-store";
 import type { OwnedProjectOrganizationOptions } from "./owned-project-organization";
 import { createOwnedProjectOrganizationHttp } from "./owned-project-organization";
 import { createOwnedProjectInvitationEmail } from "./owned-project-organization-email";

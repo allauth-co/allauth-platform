@@ -8,6 +8,12 @@ import type { Pool, PoolClient } from "pg";
 import { defaultPasswordPolicy } from "../auth-policy/password";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import type { ControlEventInput } from "../control/types";
+import type { CredentialRealm } from "./credential-realm";
+import {
+	credentialCookiePrefix,
+	credentialNamespace,
+	credentialSchema,
+} from "./credential-realm";
 import type { LegacyMfaKeys } from "./legacy-mfa-record";
 import { openLegacyMfaRecord, sealLegacyMfaRecord } from "./legacy-mfa-record";
 import {
@@ -18,8 +24,7 @@ import {
 	createProjectEngineStore,
 	recordOwnedProjectEvent,
 } from "./owned-project-engine-store";
-import type { Project } from "./registry";
-import { checkedProjectSchema, projectSlug } from "./validation";
+import { checkedProjectSchema } from "./validation";
 
 type MfaUser = { id: string; email: string; twoFactorEnabled: boolean | null };
 type MfaSession = { id: string };
@@ -41,7 +46,7 @@ const mutationEvents = {
 
 interface Options<User extends MfaUser, Session extends MfaSession, Rotation> {
 	database: Pool;
-	project: Pick<Project, "schemaName" | "slug">;
+	project: CredentialRealm;
 	keys: LegacyMfaKeys;
 	issuer: string;
 	secureCookies: boolean;
@@ -139,11 +144,11 @@ export function createOwnedMfaEnrollment<
 	Session extends MfaSession,
 	Rotation,
 >(options: Options<User, Session, Rotation>) {
-	const schema = checkedProjectSchema(options.project.schemaName);
+	const schema = credentialSchema(credentialNamespace(options.project));
 	return createOwnedRealmMfaEnrollment({
 		...options,
 		schema,
-		cookiePrefix: `allauth_project_${projectSlug.parse(options.project.slug)}`,
+		cookiePrefix: credentialCookiePrefix(options.project),
 		transaction: createProjectEngineStore(options.database, schema).transaction,
 	});
 }

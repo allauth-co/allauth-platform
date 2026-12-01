@@ -1,10 +1,9 @@
 "use client";
 
-import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
-
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
+import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 import { Button } from "@/components/ui/button";
 import {
 	Card,
@@ -17,12 +16,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useConfiguration } from "@/lib/configuration-client";
-import { hostedSsoManagementClient } from "@/lib/domains/hosted-sso-management-client";
-import { requireHTTPSURL } from "./sso-utils";
+import { hostedSdkBasePath } from "@/lib/domains/hosted-sdk-policy";
+import { createSsoManagementClient } from "@/lib/domains/hosted-sso-management-client";
 import { SCIMManagement } from "./scim";
+import { requireHTTPSURL } from "./sso-utils";
 
 type HostedProvider = NonNullable<
-	Awaited<ReturnType<typeof hostedSsoManagementClient.providers>>["data"]
+	Awaited<
+		ReturnType<ReturnType<typeof createSsoManagementClient>["providers"]>
+	>["data"]
 >["providers"][number];
 type SSOProvider = Omit<HostedProvider, "type"> & { type: string };
 
@@ -37,11 +39,10 @@ export function SSOManagement({
 }) {
 	const queryClient = useQueryClient();
 	const configuration = useConfiguration();
-	async function ssoClient() {
-		if (hosted) return hostedSsoManagementClient;
-		return (await import("@/lib/auth-client")).authClient.sso;
-	}
-	const queryKey = ["sso", hosted ? "hosted" : "legacy", organizationId];
+	const ssoClient = createSsoManagementClient(
+		hosted ? hostedSdkBasePath : "/api/auth",
+	);
+	const queryKey = ["sso", hosted ? "hosted" : "platform", organizationId];
 	const [providerId, setProviderId] = useState("");
 	const [type, setType] = useState<"oidc" | "saml">("oidc");
 	const [issuer, setIssuer] = useState("");
@@ -62,7 +63,7 @@ export function SSOManagement({
 		queryKey,
 		enabled: configuration.data?.enterpriseSSO === true,
 		queryFn: async () => {
-			const result = await (await ssoClient()).providers();
+			const result = await ssoClient.providers();
 			if (result.error)
 				throw new Error(
 					result.error.message ?? "Unable to load identity providers.",
@@ -123,7 +124,7 @@ export function SSOManagement({
 					"Use letters, numbers, and hyphens for the provider ID.",
 				);
 			if (editing) {
-				const result = await (await ssoClient()).updateProvider({
+				const result = await ssoClient.updateProvider({
 					...common,
 					...(type === "oidc" && (clientId.trim() || clientSecret)
 						? {
@@ -153,7 +154,7 @@ export function SSOManagement({
 					"Identity provider updated. Verify the domains again if its identity or domain changed.",
 				);
 			} else {
-				const result = await (await ssoClient()).register({
+				const result = await ssoClient.register({
 					...common,
 					organizationId,
 					...(type === "oidc"
@@ -197,7 +198,7 @@ export function SSOManagement({
 	}
 	async function requestVerification(provider: SSOProvider) {
 		await perform(async () => {
-			const result = await (await ssoClient()).requestDomainVerification({
+			const result = await ssoClient.requestDomainVerification({
 				providerId: provider.providerId,
 			});
 			if (result.error)
@@ -313,7 +314,7 @@ export function SSOManagement({
 												disabled={busy}
 												onClick={() =>
 													perform(async () => {
-														const result = await (await ssoClient()).verifyDomain({
+														const result = await ssoClient.verifyDomain({
 															providerId: provider.providerId,
 														});
 														if (result.error)
@@ -343,7 +344,7 @@ export function SSOManagement({
 													disabled={busy}
 													onClick={() =>
 														perform(async () => {
-													const result = await (await ssoClient()).deleteProvider({
+															const result = await ssoClient.deleteProvider({
 																providerId: provider.providerId,
 															});
 															if (result.error)

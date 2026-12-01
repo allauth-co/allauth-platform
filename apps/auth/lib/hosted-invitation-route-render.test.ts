@@ -10,8 +10,7 @@ import { HostedOrganizationProvider } from "@/components/hosted-organization-cli
 
 const fixture = vi.hoisted(() => ({
 	id: "invitation-link-fixture",
-	loadedLegacy: [] as string[],
-	legacyAccept: vi.fn(),
+
 	push: vi.fn(),
 }));
 
@@ -19,29 +18,6 @@ vi.mock("next/navigation", () => ({
 	useParams: () => ({ id: fixture.id }),
 	useRouter: () => ({ push: fixture.push }),
 }));
-vi.mock("@/data/organization/invitation-query", () => {
-	fixture.loadedLegacy.push("read");
-	return {
-		useInvitationQuery: () => ({
-			data: {
-				id: fixture.id,
-				status: "pending",
-				organizationName: "Legacy fixture organization",
-				inviterEmail: "sender@fixture.example",
-				email: "recipient@fixture.example",
-			},
-		}),
-	};
-});
-vi.mock("@/data/organization/invitation-accept-mutation", () => {
-	fixture.loadedLegacy.push("accept");
-	return { useInviteAcceptMutation: () => ({ mutate: fixture.legacyAccept }) };
-});
-vi.mock("@/data/organization/invitation-reject-mutation", () => {
-	fixture.loadedLegacy.push("reject");
-	return { useInviteRejectMutation: () => ({ mutate: vi.fn() }) };
-});
-
 let dispose: (() => Promise<void>) | undefined;
 
 afterEach(async () => {
@@ -49,12 +25,13 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-it("keeps the native invitation client out of the verified preview and preserves the default-off route", async () => {
+it("uses the verified gateway on a project host and the platform transport on the central host", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	let basePath = "/api/auth/hosted-ui";
 	const requests = vi.fn(async (input: string) => {
 		const url = new URL(input, window.location.origin);
 		expect(url.origin).toBe(window.location.origin);
-		expect(url.pathname).toBe("/api/auth/hosted-ui/get-session");
+		expect(url.pathname).toBe(`${basePath}/get-session`);
 		return Response.json(null);
 	});
 	vi.stubGlobal("fetch", requests);
@@ -69,7 +46,7 @@ it("keeps the native invitation client out of the verified preview and preserves
 		query.clear();
 		container.remove();
 	};
-	const render = async (enabled: boolean) =>
+	const render = async () =>
 		act(async () =>
 			root.render(
 				createElement(QueryClientProvider, {
@@ -77,14 +54,15 @@ it("keeps the native invitation client out of the verified preview and preserves
 					children: createElement(Suspense, {
 						fallback: "Loading invitation…",
 						children: createElement(HostedOrganizationProvider, {
-							enabled,
+							enabled: true,
+							basePath,
 							children: createElement(InvitationPage),
 						}),
 					}),
 				}),
 			),
 		);
-	await render(true);
+	await render();
 	await vi.waitFor(() =>
 		expect(container.textContent).toContain("Sign in with the email address"),
 	);
@@ -94,28 +72,14 @@ it("keeps the native invitation client out of the verified preview and preserves
 		`/accept-invitation/${fixture.id}`,
 	);
 	expect(requests).toHaveBeenCalledOnce();
-	expect(fixture.loadedLegacy).toEqual([]);
 
-	await render(false);
+	basePath = "/api/auth";
+	await render();
 	await vi.waitFor(() =>
-		expect(container.textContent).toContain("Legacy fixture organization"),
+		expect(
+			requests.mock.calls.some(
+				([url]) => new URL(url).pathname === "/api/auth/get-session",
+			),
+		).toBe(true),
 	);
-	expect([...fixture.loadedLegacy].sort()).toEqual([
-		"accept",
-		"read",
-		"reject",
-	]);
-	const accept = [...container.querySelectorAll("button")].find(
-		(item) => item.textContent === "Accept Invitation",
-	)!;
-	fixture.legacyAccept.mockImplementationOnce((_input, callbacks) =>
-		callbacks.onSuccess(),
-	);
-	await act(async () => accept.click());
-	expect(fixture.legacyAccept).toHaveBeenCalledExactlyOnceWith(
-		{ invitationId: fixture.id },
-		{ onSuccess: expect.any(Function) },
-	);
-	expect(fixture.push).toHaveBeenCalledExactlyOnceWith("/account");
-	expect(requests).toHaveBeenCalledOnce();
 });

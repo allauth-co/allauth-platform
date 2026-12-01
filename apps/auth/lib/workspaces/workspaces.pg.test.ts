@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { AuthContext } from "@better-auth/core";
-import { runWithEndpointContext } from "@better-auth/core/context";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { admin, jwt } from "better-auth/plugins";
@@ -23,20 +21,30 @@ import { GET as platformWorkspacesGET } from "../../app/api/admin/platform/works
 import { POST as projectPOST } from "../../app/api/admin/projects/route";
 import { GET as consoleUser } from "../../app/api/admin/users/[userId]/route";
 import { GET as consoleUsers } from "../../app/api/admin/users/route";
+import { GET as tenantHTTP } from "../../app/api/projects/[slug]/auth/[...all]/route";
 import { POST as workspacePOST } from "../../app/api/workspaces/route";
 import { GET as workspaceSlugGET } from "../../app/api/workspaces/slug/route";
-import type { AuthInstance } from "../api";
-import { auth } from "../auth";
+import { createAllAuthProxy } from "../../sdk/next";
+import type { AuthEngine } from "../auth-engine";
 import { authConfigurationRoute } from "../auth-policy/route";
+import { clerkCompatiblePasswords } from "../clerk-password";
 import type { AuthEnvironment } from "../configuration";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
+import { closePlatformIssuerRuntime } from "../platform-issuer-runtime";
+import { projectEngineWriterConnectionOptions } from "../projects/project-engine-writer-lease";
+import { projectProxySecret } from "../projects/proxy";
+import type { Project } from "../projects/registry";
 import {
 	getProject,
 	listAuthorizedProjects,
 	projectRegistryPool,
 	provisionProject,
 } from "../projects/registry";
-import { closeProjectInstances, withProjectAuth } from "../projects/runtime";
+import {
+	closeProjectInstances,
+	withProjectAuthEngine,
+} from "../projects/runtime";
+import { checkedProjectSchema } from "../projects/validation";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import {
 	assertWorkspaceAccountDeletion,
@@ -44,12 +52,7 @@ import {
 	requireWorkspaceActor,
 	requireWorkspacePrincipal,
 } from "./authorization";
-import {
-	createWorkspaceBroker,
-	removeUnprovisionedWorkspaceBroker,
-	updateProjectBrokerRedirects,
-	workspaceBrokerPrivilege,
-} from "./broker";
+import { createWorkspaceBroker, updateProjectBrokerRedirects } from "./broker";
 import type { PlatformWorkspaceDirectoryPage } from "./platform-directory";
 import {
 	acceptWorkspaceInvitation,
@@ -90,7 +93,7 @@ describe.skipIf(!existsSync(fixturePath))(
 		let bobWorkspace: string;
 		let productionSlug: string;
 		let routeWorkspaceId: string;
-		let rootUsed = false;
+
 		async function setupNative() {
 			return getTestInstance(
 				{
@@ -114,12 +117,86 @@ describe.skipIf(!existsSync(fixturePath))(
 							scopes: ["openid", "profile", "email"],
 							grantTypes: ["authorization_code"],
 							clientReference: () => "allauth:platform",
-							clientPrivileges: ({ user, session, action }) =>
-								workspaceBrokerPrivilege(user, session, action),
+							clientPrivileges: () => false,
 						}),
 					],
 				},
 				{ disableTestUser: true },
+			);
+		}
+		async function seedTenantUser(
+			project: Project,
+			email: string,
+			role: string,
+			password?: string,
+		) {
+			const {
+				rows: [writer],
+			} = await projectRegistryPool(env).query(
+				'SELECT writer,revision FROM public."allauthProjectEngineWriter" WHERE "projectId"=$1',
+				[project.id],
+			);
+			const pool = new Pool({
+				connectionString: String(env.DATABASE_URL),
+				max: 1,
+				options: `-c search_path=${checkedProjectSchema(project.schemaName)} ${projectEngineWriterConnectionOptions(project.id, writer)}`,
+			});
+			const id = randomUUID();
+			try {
+				await pool.query(
+					'INSERT INTO "user" (id,name,email,"emailVerified",role,banned,"twoFactorEnabled","isAnonymous") VALUES ($1,$2,$2,true,$3,false,false,false)',
+					[id, email, role],
+				);
+				if (password)
+					await pool.query(
+						'INSERT INTO account (id,"userId","accountId","providerId",password,"updatedAt") VALUES ($1,$2,$2,$3,$4,now())',
+						[
+							randomUUID(),
+							id,
+							"credential",
+							await clerkCompatiblePasswords.hash(password),
+						],
+					);
+				return { id, email };
+			} finally {
+				await pool.end();
+			}
+		}
+		function signInTenant(project: Project, email: string, password: string) {
+			const proxy = createAllAuthProxy({
+				project: project.slug,
+				proxySecret: projectProxySecret(project, env),
+				allauthURL: String(env.BETTER_AUTH_URL),
+				appOrigin: project.primaryOrigin,
+				getClientIP: () => "192.0.2.91",
+			});
+			return proxy(
+				new Request(project.primaryOrigin + "/api/allauth/sign-in/email", {
+					method: "POST",
+					headers: {
+						origin: project.primaryOrigin,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ email, password }),
+				}),
+				{ params: Promise.resolve({ all: ["sign-in", "email"] }) },
+			);
+		}
+		function tenantRequest(
+			engine: AuthEngine,
+			slug: string,
+			path: string,
+			headers: Headers,
+			body?: object,
+		) {
+			const h = new Headers(headers);
+			if (body) h.set("content-type", "application/json");
+			return engine.dispatch(
+				new Request(`${env.BETTER_AUTH_URL}/api/projects/${slug}/auth${path}`, {
+					method: body ? "POST" : "GET",
+					headers: h,
+					body: body ? JSON.stringify(body) : undefined,
+				}),
 			);
 		}
 		async function actor(email: string, role = "user"): Promise<Actor> {
@@ -230,6 +307,16 @@ describe.skipIf(!existsSync(fixturePath))(
 					const url = new URL(request.url);
 					if (url.origin !== String(env.BETTER_AUTH_URL))
 						throw new Error("The workspace fixture prohibits external HTTP.");
+					const project = /^\/api\/projects\/([^/]+)\/auth\/(.+)$/.exec(
+						url.pathname,
+					);
+					if (project)
+						return tenantHTTP(request, {
+							params: Promise.resolve({
+								slug: project[1]!,
+								all: project[2]!.split("/"),
+							}),
+						});
 					return url.pathname === "/.well-known/openid-configuration"
 						? discovery(request)
 						: native.auth.handler(request);
@@ -252,11 +339,7 @@ describe.skipIf(!existsSync(fixturePath))(
 		}, 30000);
 		afterAll(async () => {
 			await closeProjectInstances();
-			if (rootUsed) {
-				const configured = (await auth.$context).options.database;
-				if (configured && typeof configured === "object" && "db" in configured)
-					await (configured.db as ControlDatabase).destroy();
-			}
+			await closePlatformIssuerRuntime();
 			vi.restoreAllMocks();
 			if (database) await database.destroy();
 			if (env) await projectRegistryPool(env).end();
@@ -394,7 +477,6 @@ describe.skipIf(!existsSync(fixturePath))(
 					WORKSPACE_MAX_OWNED: "1",
 				}),
 			).rejects.toMatchObject({ statusCode: 409 });
-			rootUsed = true;
 			const request = (query: string, headers: Headers = alice.headers) =>
 				new Request(`http://localhost:3000/api/workspaces/slug?${query}`, {
 					headers,
@@ -923,8 +1005,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				),
 			).toBeNull();
 		});
-		it("creates only a fixed native broker inside private authorization context and cleans it without leaking privileges", async () => {
-			const instance = native.auth as unknown as AuthInstance;
+		it("registers the workspace broker without granting access to the public client management endpoints", async () => {
 			const arbitrary = {
 				client_name: "Arbitrary",
 				redirect_uris: ["https://attacker.example/callback"],
@@ -944,14 +1025,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				environment: "production" as const,
 			};
 			const [broker, rejected] = await Promise.all([
-				createWorkspaceBroker(
-					instance,
-					alice.headers,
-					alice.principal,
-					aliceWorkspace,
-					input,
-					env,
-				),
+				createWorkspaceBroker(alice.principal, aliceWorkspace, input, env),
 				native.auth.api
 					.createOAuthClient({ headers: bob.headers, body: arbitrary })
 					.then(
@@ -960,13 +1034,6 @@ describe.skipIf(!existsSync(fixturePath))(
 					),
 			]);
 			expect(rejected).toBe(true);
-			expect(
-				workspaceBrokerPrivilege(
-					alice.principal.user,
-					alice.principal.session,
-					"create",
-				),
-			).toBe(false);
 			const saved = (await native.auth.$context).adapter;
 			const client = await saved.findOne<Record<string, unknown>>({
 				model: "oauthClient",
@@ -984,26 +1051,6 @@ describe.skipIf(!existsSync(fixturePath))(
 				"https://alice-fixture-app-api.allauth.co/api/auth/callback/allauth",
 			]);
 			expect(client?.clientSecret).not.toBe(broker.clientSecret);
-			await expect(
-				removeUnprovisionedWorkspaceBroker(
-					instance,
-					alice.headers,
-					alice.principal,
-					{ ...broker },
-				),
-			).rejects.toMatchObject({ statusCode: 403 });
-			await removeUnprovisionedWorkspaceBroker(
-				instance,
-				alice.headers,
-				alice.principal,
-				broker,
-			);
-			expect(
-				await saved.findOne({
-					model: "oauthClient",
-					where: [{ field: "clientId", value: broker.clientId }],
-				}),
-			).toBeNull();
 			await expect(
 				native.auth.api.adminCreateOAuthClient({
 					headers: alice.headers,
@@ -1122,7 +1169,6 @@ describe.skipIf(!existsSync(fixturePath))(
 			).rejects.toMatchObject({ statusCode: 409 });
 		}, 30000);
 		it("requires an explicit workspace for ordinary and global application creation", async () => {
-			rootUsed = true;
 			const pool = projectRegistryPool(env);
 			const before = Number(
 				(
@@ -1208,8 +1254,6 @@ describe.skipIf(!existsSync(fixturePath))(
 			).rejects.toMatchObject({ statusCode: 403 });
 			await expect(
 				createWorkspaceBroker(
-					native.auth as unknown as AuthInstance,
-					alice.headers,
 					alice.principal,
 					aliceWorkspace,
 					{ ...input, workspaceId: bobWorkspace },
@@ -1225,7 +1269,6 @@ describe.skipIf(!existsSync(fixturePath))(
 			).toHaveLength(0);
 		});
 		it("creates a workspace through the actual client route and requires same-origin bounded input", async () => {
-			rootUsed = true;
 			const request = (origin = "http://localhost:3000") =>
 				new Request("http://localhost:3000/api/workspaces", {
 					method: "POST",
@@ -1409,34 +1452,28 @@ describe.skipIf(!existsSync(fixturePath))(
 		});
 
 		it("uses the parent's actual scoped native console guards for owners and rejects foreign/root/revoked authority", async () => {
-			rootUsed = true;
-			await withProjectAuth(
+			await withProjectAuthEngine(
 				productionSlug,
-				async (instance) => {
-					const context = await instance.$context;
-					await runWithEndpointContext(
-						{
-							context: context as unknown as AuthContext,
-							path: "/local-fixture-seed",
-							headers: alice.headers,
-						},
-						() =>
-							context.internalAdapter.createUser(
-								{
-									name: "Actual tenant user",
-									email: "tenant@fixture.example",
-									emailVerified: true,
-								},
-								{ method: "admin" },
-							),
+				async ({ engine }, _env, project) => {
+					await seedTenantUser(project, "tenant@fixture.example", "user");
+					const overview = await tenantRequest(
+						engine,
+						project.slug,
+						"/control/overview",
+						alice.headers,
 					);
-					const overview = await instance.api.controlOverview({
-						headers: alice.headers,
-					});
-					expect(overview.totals.users).toBe(1);
-					await expect(
-						instance.api.controlOverview({ headers: bob.headers }),
-					).rejects.toMatchObject({ statusCode: 403 });
+					expect(overview.status).toBe(200);
+					expect(await overview.json()).toMatchObject({ totals: { users: 1 } });
+					expect(
+						(
+							await tenantRequest(
+								engine,
+								project.slug,
+								"/control/overview",
+								bob.headers,
+							)
+						).status,
+					).toBe(403);
 				},
 				env,
 			);
@@ -1524,12 +1561,19 @@ describe.skipIf(!existsSync(fixturePath))(
 					)
 				).status,
 			).toBeGreaterThanOrEqual(400);
-			await withProjectAuth(
+			await withProjectAuthEngine(
 				productionSlug,
-				async (instance) => {
-					await expect(
-						instance.api.controlOverview({ headers: carol.headers }),
-					).rejects.toMatchObject({ statusCode: 403 });
+				async ({ engine }, _env, project) => {
+					expect(
+						(
+							await tenantRequest(
+								engine,
+								project.slug,
+								"/control/overview",
+								carol.headers,
+							)
+						).status,
+					).toBe(403);
 				},
 				env,
 			);
@@ -1557,17 +1601,18 @@ describe.skipIf(!existsSync(fixturePath))(
 		});
 		/** @see ../projects/management-plugin.ts (trusted selected workspace authority contract) */
 		it("permits actual workspace owners in native project administration and denies revoked membership or tenant-only admin", async () => {
-			await withProjectAuth(
+			await withProjectAuthEngine(
 				productionSlug,
-				async (instance) => {
+				async ({ engine }, _env, project) => {
 					const nativeRequest = (actor: Actor, path: string, body?: unknown) =>
-						instance.handler(
+						engine.dispatch(
 							new Request(
 								`${env.BETTER_AUTH_URL}/api/projects/${productionSlug}/auth${path}`,
 								{
 									method: body === undefined ? "GET" : "POST",
 									headers: {
 										...Object.fromEntries(actor.headers),
+										"x-real-ip": "192.0.2.94",
 										...(body === undefined
 											? {}
 											: { "content-type": "application/json" }),
@@ -1627,49 +1672,18 @@ describe.skipIf(!existsSync(fixturePath))(
 					expect(
 						(await nativeRequest(carol, "/project-admin/list-users")).status,
 					).toBe(403);
-					const context = await instance.$context;
-					const tenantAdmin = await runWithEndpointContext(
-						{
-							context: context as unknown as AuthContext,
-							path: "/local-fixture-seed",
-							headers: alice.headers,
-						},
-						() =>
-							context.internalAdapter.createUser(
-								{
-									name: "Tenant administrator",
-									email: "tenant-admin@fixture.example",
-									emailVerified: true,
-									role: "admin",
-								},
-								{ method: "admin" },
-							),
+					const password = "fixture-tenant-admin-password";
+					const tenantAdmin = await seedTenantUser(
+						project,
+						"tenant-admin@fixture.example",
+						"admin",
+						password,
 					);
-					const passwordHash = await runWithEndpointContext(
-						{
-							context: context as unknown as AuthContext,
-							path: "/local-fixture-seed",
-							headers: alice.headers,
-						},
-						() => context.password.hash("fixture-tenant-admin-password"),
+					const login = await signInTenant(
+						project,
+						tenantAdmin.email,
+						password,
 					);
-					await context.internalAdapter.linkAccount({
-						providerId: "credential",
-						accountId: tenantAdmin.id,
-						userId: tenantAdmin.id,
-						password: passwordHash,
-					});
-					const login = await instance.api.signInEmail({
-						body: {
-							email: tenantAdmin.email,
-							password: "fixture-tenant-admin-password",
-						},
-						headers: new Headers({
-							origin: "http://localhost:3000",
-							"x-real-ip": "192.0.2.91",
-						}),
-						asResponse: true,
-					});
 					expect(login.status).toBe(200);
 					const tenantHeaders = new Headers({
 						cookie: login.headers
@@ -1678,10 +1692,15 @@ describe.skipIf(!existsSync(fixturePath))(
 							.join("; "),
 						origin: "http://localhost:3000",
 					});
-					const tenant = await instance.api.getSession({
-						headers: tenantHeaders,
-					});
-					expect(tenant?.user.role).toBe("admin");
+					const tenant = await (
+						await tenantRequest(
+							engine,
+							project.slug,
+							"/get-session",
+							tenantHeaders,
+						)
+					).json();
+					expect(tenant).toMatchObject({ user: { role: "admin" } });
 					expect(
 						(
 							await nativeRequest(
@@ -1757,10 +1776,8 @@ describe.skipIf(!existsSync(fixturePath))(
 		it("updates only stored broker callbacks for fully active domains and denies arbitrary native client updates", async () => {
 			const pool = projectRegistryPool(env);
 			const project = await getProject(productionSlug, env);
-			const instance = native.auth as unknown as AuthInstance;
+
 			const broker = await createWorkspaceBroker(
-				instance,
-				alice.headers,
 				alice.principal,
 				aliceWorkspace,
 				{
@@ -1831,8 +1848,6 @@ describe.skipIf(!existsSync(fixturePath))(
 			).rejects.toMatchObject({ statusCode: 401 });
 			await expect(
 				updateProjectBrokerRedirects(
-					instance,
-					alice.headers,
 					alice.principal,
 					project,
 					["https://accounts.pendingcustomer.net"],
@@ -1840,19 +1855,10 @@ describe.skipIf(!existsSync(fixturePath))(
 				),
 			).rejects.toMatchObject({ statusCode: 403 });
 			await expect(
-				updateProjectBrokerRedirects(
-					instance,
-					bob.headers,
-					bob.principal,
-					project,
-					[],
-					configured,
-				),
+				updateProjectBrokerRedirects(bob.principal, project, [], configured),
 			).rejects.toMatchObject({ statusCode: 403 });
 			await expect(
 				updateProjectBrokerRedirects(
-					instance,
-					alice.headers,
 					alice.principal,
 					project,
 					["https://attacker.example"],
@@ -1860,8 +1866,6 @@ describe.skipIf(!existsSync(fixturePath))(
 				),
 			).rejects.toMatchObject({ statusCode: 403 });
 			await updateProjectBrokerRedirects(
-				instance,
-				alice.headers,
 				alice.principal,
 				project,
 				["https://accounts.fixturecustomer.net"],
@@ -1898,8 +1902,6 @@ describe.skipIf(!existsSync(fixturePath))(
 				[activePair],
 			);
 			await updateProjectBrokerRedirects(
-				instance,
-				alice.headers,
 				alice.principal,
 				project,
 				[],
@@ -1908,13 +1910,6 @@ describe.skipIf(!existsSync(fixturePath))(
 			expect(
 				(await read())?.redirectUris.some((uri) =>
 					uri.includes("fixturecustomer.net"),
-				),
-			).toBe(false);
-			expect(
-				workspaceBrokerPrivilege(
-					alice.principal.user,
-					alice.principal.session,
-					"update",
 				),
 			).toBe(false);
 			await expect(
@@ -1961,7 +1956,9 @@ describe.skipIf(!existsSync(fixturePath))(
 		});
 
 		describe("platform workspace directory", () => {
-			const firstWorkspace = "directory-fixture-001";
+			const directoryId = (n: number) =>
+				"98765432-0000-4000-8000-" + String(n).padStart(12, "0");
+			const firstWorkspace = directoryId(1);
 			const fixtureSearch = "Directory fixture";
 			const createdAt = "2025-03-04T01:02:03.000Z";
 			let secondaryOwner: Actor;
@@ -1973,7 +1970,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				await pool.query(
 					`
 				INSERT INTO public."allauthWorkspace" (id, name, slug, "createdAt")
-				SELECT 'directory-fixture-' || number, 'Directory fixture ' || number || suffix,
+				SELECT '98765432-0000-4000-8000-' || lpad(number,12,'0'), 'Directory fixture ' || number || suffix,
 					'directory-fixture-' || number, $1
 				FROM generate_series(1, 106) AS n
 				CROSS JOIN LATERAL (SELECT lpad(n::text, 3, '0') AS number,
@@ -1994,8 +1991,8 @@ describe.skipIf(!existsSync(fixturePath))(
 					('directory-owner-seat', $1, $2, 'owner'),
 					('directory-secondary-owner-seat', $1, $3, 'owner'),
 					('directory-member-seat', $1, $4, 'member'),
-					('directory-admin-seat', 'directory-fixture-002', $2, 'admin'),
-					('directory-later-member-seat', 'directory-fixture-003', $2, 'member');
+					('directory-admin-seat', '98765432-0000-4000-8000-000000000002', $2, 'admin'),
+					('directory-later-member-seat', '98765432-0000-4000-8000-000000000003', $2, 'member');
 			`,
 					[
 						firstWorkspace,
@@ -2053,50 +2050,17 @@ describe.skipIf(!existsSync(fixturePath))(
 					production.applicationId,
 				);
 				await provision("directory-fixture-other", "production");
-				await withProjectAuth(
+				await withProjectAuthEngine(
 					production.slug,
-					async (instance) => {
-						const context = await instance.$context;
+					async ({ engine }, _env, project) => {
 						const password = "fixture-directory-tenant-password";
-						const tenant = await runWithEndpointContext(
-							{
-								context: context as unknown as AuthContext,
-								path: "/local-fixture-seed",
-								headers: alice.headers,
-							},
-							() =>
-								context.internalAdapter.createUser(
-									{
-										name: "Tenant shadow owner",
-										email: alice.principal.user.email,
-										emailVerified: true,
-										role: "admin",
-									},
-									{ method: "admin" },
-								),
+						const tenant = await seedTenantUser(
+							project,
+							alice.principal.user.email,
+							"admin",
+							password,
 						);
-						const passwordHash = await runWithEndpointContext(
-							{
-								context: context as unknown as AuthContext,
-								path: "/local-fixture-seed",
-								headers: alice.headers,
-							},
-							() => context.password.hash(password),
-						);
-						await context.internalAdapter.linkAccount({
-							providerId: "credential",
-							accountId: tenant.id,
-							userId: tenant.id,
-							password: passwordHash,
-						});
-						const login = await instance.api.signInEmail({
-							body: { email: tenant.email, password },
-							headers: new Headers({
-								origin: "http://localhost:3000",
-								"x-real-ip": "192.0.2.92",
-							}),
-							asResponse: true,
-						});
+						const login = await signInTenant(project, tenant.email, password);
 						expect(login.status).toBe(200);
 						tenantHeaders = new Headers({
 							cookie: login.headers
@@ -2105,9 +2069,15 @@ describe.skipIf(!existsSync(fixturePath))(
 								.join("; "),
 						});
 						expect(
-							(await instance.api.getSession({ headers: tenantHeaders }))?.user
-								.role,
-						).toBe("admin");
+							await (
+								await tenantRequest(
+									engine,
+									project.slug,
+									"/get-session",
+									tenantHeaders,
+								)
+							).json(),
+						).toMatchObject({ user: { role: "admin" } });
 						tenantId = tenant.id;
 					},
 					env,
@@ -2117,7 +2087,6 @@ describe.skipIf(!existsSync(fixturePath))(
 				query = new URLSearchParams(),
 				headers = global.headers,
 			) => {
-				rootUsed = true;
 				return platformWorkspacesGET(
 					new Request(
 						`http://localhost:3000/api/admin/platform/workspaces?${query}`,
@@ -2138,14 +2107,11 @@ describe.skipIf(!existsSync(fixturePath))(
 				const first = await page({ search: fixtureSearch, limit: "100" });
 				expect(first).toMatchObject({ total: 106, offset: 0, limit: 100 });
 				expect(first.workspaces).toHaveLength(100);
-				expect(first.workspaces.at(-1)?.id).toBe("directory-fixture-100");
+				expect(first.workspaces.at(-1)?.id).toBe(directoryId(100));
 				const second = await page({ search: fixtureSearch, offset: "100" });
 				expect(second).toMatchObject({ total: 106, offset: 100, limit: 25 });
 				expect(second.workspaces.map((row) => row.id)).toEqual(
-					Array.from(
-						{ length: 6 },
-						(_, index) => `directory-fixture-${101 + index}`,
-					),
+					Array.from({ length: 6 }, (_, index) => directoryId(101 + index)),
 				);
 				expect(await page({ search: fixtureSearch, offset: "106" })).toEqual({
 					total: 106,
@@ -2156,7 +2122,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				for (const search of ["!%_", "%", "_", "DIRECTORY-FIXTURE-106"]) {
 					expect(
 						(await page({ search })).workspaces.map((row) => row.id),
-					).toEqual(["directory-fixture-106"]);
+					).toEqual([directoryId(106)]);
 				}
 				expect((await page({ search: "' OR 1=1 --" })).total).toBe(0);
 			});
@@ -2169,7 +2135,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					{
 						id: firstWorkspace,
 						name: "Directory fixture 001",
-						slug: firstWorkspace,
+						slug: "directory-fixture-001",
 						createdAt,
 						protected: false,
 						owners: [alice, secondaryOwner, global].map(
@@ -2204,8 +2170,8 @@ describe.skipIf(!existsSync(fixturePath))(
 					).workspaces.map(({ id, membershipRole }) => [id, membershipRole]),
 				).toEqual([
 					[firstWorkspace, "owner"],
-					["directory-fixture-002", "admin"],
-					["directory-fixture-003", "member"],
+					[directoryId(2), "admin"],
+					[directoryId(3), "member"],
 				]);
 				for (const accountId of [
 					alice.principal.user.email,

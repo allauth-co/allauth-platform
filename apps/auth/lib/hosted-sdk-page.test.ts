@@ -1,7 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import OrganizationSSOPage from "@/app/organizations/[id]/sso/page";
-import { AllAuthAuth } from "@/components/better-auth-ui/allauth-auth";
 import { HostedProjectAuth } from "@/components/hosted-project-auth";
 import type { HostedProjectAuthPageProps } from "@/components/hosted-project-auth-page";
 import { HostedProjectAuthPage } from "@/components/hosted-project-auth-page";
@@ -30,7 +29,9 @@ vi.mock("next/navigation", () => ({
 		throw new Error(`redirect:${path}`);
 	},
 }));
-vi.mock("./auth", () => ({ getAuthEnvironment: runtime.getAuthEnvironment }));
+vi.mock("./auth-environment", () => ({
+	getAuthEnvironment: runtime.getAuthEnvironment,
+}));
 vi.mock("./projects/project-engine-writer-lease", () => ({
 	createProjectEngineWriterLease: () => ({ read: runtime.readWriter }),
 }));
@@ -40,9 +41,6 @@ vi.mock("./domains/hosting", () => ({
 }));
 vi.mock("@/components/hosted-project-auth", () => ({
 	HostedProjectAuth: () => null,
-}));
-vi.mock("@/components/better-auth-ui/allauth-auth", () => ({
-	AllAuthAuth: () => null,
 }));
 vi.mock("@/components/management/sso", () => ({
 	SSOManagement: () => null,
@@ -301,11 +299,12 @@ it("verifies a signed redirect continuation and carries it through signed-out lo
 	expect(runtime.portalSession).not.toHaveBeenCalled();
 });
 
-it("keeps explicit legacy fallback and refuses unsafe or ambiguous auth redirects", async () => {
+it("resolves an old interface link and refuses unsafe or ambiguous auth redirects", async () => {
 	const { engine, read } = redirectFixture();
-	expect(
-		(await read({ interface: "legacy", redirectTo: "/account" })).type,
-	).toBe(AllAuthAuth);
+	await expect(
+		read({ interface: "legacy", redirectTo: "/account" }),
+	).rejects.toThrow("redirect:/sign-in?returnTo=%2Faccount");
+	runtime.portalSession.mockClear();
 	for (const params of [
 		{ interface: "other", redirectTo: "/account" },
 		{ interface: ["legacy", "legacy"], redirectTo: "/account" },
@@ -442,7 +441,7 @@ it("uses the first-party page for an allowlisted development accounts realm with
 	});
 });
 
-it("keeps an invalid reset callback on the verified hosted project and honors the explicit legacy form", async () => {
+it("keeps an invalid reset callback on the verified hosted project and resolves an old interface link", async () => {
 	runtime.headers.mockResolvedValue(
 		new Headers({ [portalHeader]: "fixture-proof" }),
 	);
@@ -485,9 +484,9 @@ it("keeps an invalid reset callback on the verified hosted project and honors th
 	expect(valid.type).toBe(HostedProjectAuth);
 	expect(valid.props.resetStatus).toBeUndefined();
 	const legacy = await page({ interface: "legacy", error: "INVALID_TOKEN" });
-	expect(legacy.type).toBe(AllAuthAuth);
+	expect(legacy.type).toBe(HostedProjectAuth);
 	runtime.getAuthEnvironment.mockResolvedValue({});
-	expect((await page({ error: "INVALID_TOKEN" })).type).toBe(AllAuthAuth);
+	expect((await page({ error: "INVALID_TOKEN" })).type).toBe(HostedProjectAuth);
 });
 
 it("keeps a previously issued reset link on the verified accounts host when email delivery is unavailable", async () => {
@@ -532,20 +531,22 @@ it("keeps a previously issued reset link on the verified accounts host when emai
 		showRecovery: false,
 	});
 	expect(
-		(
+		renderToStaticMarkup(
 			await HostedProjectAuthPage({
 				view: "forgotPassword",
 				searchParams: Promise.resolve({ returnTo }),
-			})
-		).type,
-	).toBe(AllAuthAuth);
+			}),
+		),
+	).toContain("Sign-in option unavailable");
 	engine = engineConfiguration({ emailPassword: false });
 	expect(
-		(await HostedProjectAuthPage({ view: "resetPassword", searchParams })).type,
-	).toBe(AllAuthAuth);
+		renderToStaticMarkup(
+			await HostedProjectAuthPage({ view: "resetPassword", searchParams }),
+		),
+	).toContain("Sign-in option unavailable");
 });
 
-it("keeps production on the standard page even when the immutable ID appears in the preview list", async () => {
+it("renders first-party forms for verified production projects independent of preview selection", async () => {
 	runtime.headers.mockResolvedValue(
 		new Headers({ [portalHeader]: "fixture-proof" }),
 	);
@@ -560,7 +561,7 @@ it("keeps production on the standard page even when the immutable ID appears in 
 		view: "signIn",
 		searchParams: Promise.resolve({}),
 	});
-	expect(result.type).toBe(AllAuthAuth);
+	expect(result.type).toBe(HostedProjectAuth);
 });
 
 it("checks the verified portal writer before rendering a legacy fallback on a stale deployment", async () => {
@@ -612,17 +613,17 @@ it("switches registered production sign-in by the current writer and requires it
 		});
 	prepare(0);
 	runtime.readWriter.mockResolvedValue({ writer: "legacy", revision: 0 });
-	expect((await read()).type).toBe(AllAuthAuth);
+	expect((await read()).type).toBe(HostedProjectAuth);
 	runtime.readWriter.mockResolvedValue({ writer: "allauth", revision: 1 });
 	expect((await read()).type).toBe(HostedProjectAuth);
 	const expired = { client_id: "fixture", sig: "fixture", exp: "1" };
 	await expect(read(expired)).rejects.toThrow("redirect:/auth-error");
-	expect((await read({ ...expired, interface: "legacy" })).type).toBe(
-		AllAuthAuth,
+	await expect(read({ ...expired, interface: "legacy" })).rejects.toThrow(
+		"redirect:/auth-error",
 	);
 	runtime.readWriter.mockResolvedValue({ writer: "legacy", revision: 2 });
-	expect((await read()).type).toBe(AllAuthAuth);
-	expect((await read(expired)).type).toBe(AllAuthAuth);
+	expect((await read()).type).toBe(HostedProjectAuth);
+	await expect(read(expired)).rejects.toThrow("redirect:/auth-error");
 	runtime.readWriter.mockResolvedValue({ writer: "allauth", revision: 3 });
 	expect((await read()).type).toBe(HostedProjectUnavailable);
 	prepare(2);
@@ -630,7 +631,7 @@ it("switches registered production sign-in by the current writer and requires it
 	runtime.getAuthEnvironment.mockResolvedValue({});
 	expect((await read()).type).toBe(HostedProjectUnavailable);
 	runtime.readWriter.mockResolvedValue({ writer: "legacy", revision: 4 });
-	expect((await read()).type).toBe(AllAuthAuth);
+	expect((await read()).type).toBe(HostedProjectAuth);
 });
 
 it("selects the SSO client with the destination page's verified project writer", async () => {
@@ -674,7 +675,7 @@ it("selects the SSO client with the destination page's verified project writer",
 			props: {
 				organizationId: "fixture-org",
 				origin: `https://${accountsHostname}`,
-				hosted: writer === "allauth",
+				hosted: true,
 			},
 		});
 	}
@@ -702,12 +703,16 @@ it("only selects alternate sign-in methods when the verified project can offer t
 		view: "signIn",
 		searchParams: Promise.resolve({ method: "username" }),
 	});
-	expect(username.type).toBe(AllAuthAuth);
+	expect(renderToStaticMarkup(username)).toContain(
+		"Sign-in option unavailable",
+	);
 	const unconfigured = await HostedProjectAuthPage({
 		view: "emailOtp",
 		searchParams: Promise.resolve({}),
 	});
-	expect(unconfigured.type).toBe(AllAuthAuth);
+	expect(renderToStaticMarkup(unconfigured)).toContain(
+		"Sign-in option unavailable",
+	);
 	runtime.getAuthEnvironment.mockResolvedValue({
 		ALLAUTH_PROJECT_HOSTED_UI_PROJECT_IDS: project.id,
 		EMAIL: { send: vi.fn() },
@@ -772,7 +777,7 @@ it.each([
 		["enterpriseSignIn", {}],
 	] as const) {
 		const page = await read(view, { returnTo: destination, ...params });
-		expect(page.type).not.toBe(AllAuthAuth);
+		expect(page.type).not.toBe(HostedProjectAuth);
 		const html = renderToStaticMarkup(page);
 		expect(html).toContain("Sign-in option unavailable");
 		expect(html).toContain(
@@ -857,10 +862,10 @@ it.each([
 	);
 	expect((await read("signIn")).type).toBe(HostedProjectUnavailable);
 	expect((await read("signIn", { interface: "legacy" })).type).toBe(
-		AllAuthAuth,
+		HostedProjectAuth,
 	);
 	runtime.readWriter.mockResolvedValue({ writer: "legacy", revision: 2 });
-	expect((await read("signIn")).type).toBe(AllAuthAuth);
+	expect((await read("signIn")).type).toBe(HostedProjectAuth);
 });
 
 it("selects project MFA for a local callback and keeps unbound broker MFA on the standard page", async () => {
@@ -961,8 +966,8 @@ it("selects email status views only for an enabled hosted project without a bear
 		view: "resetLinkSent",
 		searchParams: Promise.resolve({}),
 	});
-	expect(standard.type).toBe(AllAuthAuth);
-	expect(standard.props).toEqual({ path: "reset-link-sent" });
+	expect(standard.type).toBe(HostedProjectAuth);
+	expect(standard.props).toMatchObject({ view: "resetLinkSent" });
 	expect(runtime.withPortalHeadersEngine).toHaveBeenCalledTimes(2);
 });
 
@@ -998,7 +1003,7 @@ it.each([
 			searchParams: Promise.resolve({}),
 		});
 	runtime.readWriter.mockResolvedValue({ writer: "legacy", revision: 0 });
-	expect((await read()).type).toBe(AllAuthAuth);
+	expect((await read()).type).toBe(HostedProjectAuth);
 	runtime.readWriter.mockResolvedValue({ writer: "allauth", revision: 1 });
 	const page = await read();
 	expect(page.type).toBe(HostedProjectAuth);
@@ -1009,12 +1014,12 @@ it.each([
 		`https://${hostname}/api/auth/sdk/config`,
 	);
 	runtime.readWriter.mockResolvedValue({ writer: "legacy", revision: 2 });
-	expect((await read()).type).toBe(AllAuthAuth);
+	expect((await read()).type).toBe(HostedProjectAuth);
 	runtime.readWriter.mockResolvedValue({ writer: "allauth", revision: 3 });
 	expect((await read()).type).toBe(HostedProjectUnavailable);
 	binding = {
 		...binding,
 		project: { ...internal, workspaceId: "customer-workspace" },
 	};
-	expect((await read()).type).toBe(AllAuthAuth);
+	expect((await read()).type).toBe(HostedProjectAuth);
 });

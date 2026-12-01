@@ -2,11 +2,23 @@ import type { ComponentProps, ReactNode } from "react";
 import { cloneElement, createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ConsoleShell } from "@/components/console/shell";
 import type { ConsoleProject } from "@/components/console/shell";
+import { ConsoleShell } from "@/components/console/shell";
 
-vi.mock("@/components/console/support-session", () => ({ SupportSessionBanner: () => null }));
-vi.mock("@/lib/auth-client", () => ({ authClient: { useSession: () => ({ data: { user: { id: "account", emailVerified: true }, session: { id: "session", impersonatedBy: null } }, isPending: false }) } }));
+vi.mock("@/components/console/support-session", () => ({
+	SupportSessionBanner: () => null,
+}));
+vi.mock("@/components/hosted-organization-client", () => ({
+	platformBrowserClient: {
+		useSession: () => ({
+			data: {
+				user: { id: "account", emailVerified: true },
+				session: { id: "session", impersonatedBy: null },
+			},
+			isPending: false,
+		}),
+	},
+}));
 
 const state = vi.hoisted(() => ({
 	pathname: "/admin/users",
@@ -41,18 +53,22 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 vi.mock("@/components/console/workspace-client", async () => {
 	return {
-		...(await vi.importActual<typeof import("@/components/console/workspace-client")>("@/components/console/workspace-client")),
+		...(await vi.importActual<
+			typeof import("@/components/console/workspace-client")
+		>("@/components/console/workspace-client")),
 		useConsoleWorkspaces: () => ({
 			data: {
 				platformAdmin: state.platformAdmin,
-				workspaces: state.hasWorkspaces ? [
-					{
-						id: "workspace-a",
-						name: "Acme",
-						role: state.role,
-						applicationCount: state.applicationCount,
-					},
-				] : [],
+				workspaces: state.hasWorkspaces
+					? [
+							{
+								id: "workspace-a",
+								name: "Acme",
+								role: state.role,
+								applicationCount: state.applicationCount,
+							},
+						]
+					: [],
 				limits: { applicationsPerWorkspace: 2 },
 			},
 			error: null,
@@ -290,7 +306,9 @@ describe("compact console navigation", () => {
 			expect(menu).not.toContain(label);
 		expect(html).not.toContain('id="console-project"');
 		expect(html).not.toContain('id="console-environment"');
-		const applicationQueries = state.queries.filter(query => query.queryKey[0] === "platform-projects");
+		const applicationQueries = state.queries.filter(
+			(query) => query.queryKey[0] === "platform-projects",
+		);
 		expect(applicationQueries).toHaveLength(1);
 		expect(applicationQueries[0]!.enabled).toBe(false);
 	});
@@ -376,7 +394,11 @@ describe("compact console navigation", () => {
 		const global = render();
 		expect(global).not.toContain('id="console-project"');
 		expect(global).not.toContain("New application");
-		expect(state.queries.filter(query => query.queryKey[0] === "platform-projects").at(-1)?.enabled).toBe(false);
+		expect(
+			state.queries
+				.filter((query) => query.queryKey[0] === "platform-projects")
+				.at(-1)?.enabled,
+		).toBe(false);
 	});
 
 	it("keeps account notifications available without workspaces or platform administration scope", () => {
@@ -388,6 +410,12 @@ describe("compact console navigation", () => {
 		expect(html).toContain('aria-label="Notifications"');
 		expect(html).toContain('href="/admin/notifications"');
 		expect(html.match(/<nav\b/g) ?? []).toHaveLength(0);
-		expect(state.queries.some(query => query.queryKey[0] === "allauth-notifications" && query.enabled !== false)).toBe(true);
+		expect(
+			state.queries.some(
+				(query) =>
+					query.queryKey[0] === "allauth-notifications" &&
+					query.enabled !== false,
+			),
+		).toBe(true);
 	});
 });

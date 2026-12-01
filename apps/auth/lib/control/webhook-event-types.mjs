@@ -1,0 +1,23 @@
+/** Exact events and explicit category subscriptions supported by the local delivery trigger. */
+export const webhookEventTypes = /** @type {const} */ ([
+	"*",
+	"user.*",
+	"user.created",
+	"user.updated",
+	"user.deleted",
+	"session.*",
+	"session.created",
+	"session.deleted",
+	"auth.sign-in",
+	"account.*",
+	"organization.*",
+	"mfa.*",
+	"admin.*",
+	"security.*",
+	"directory.*",
+	"oauth2.*",
+	"passkey.*",
+	"sso.*",
+	"api-key.*",
+	"legacy.audit",
+]);

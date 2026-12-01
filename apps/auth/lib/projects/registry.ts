@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { APIError } from "better-auth";
 import { Pool } from "pg";
+import { synchronizeCommercialConfiguration } from "../billing/entitlements";
 import type { AuthEnvironment } from "../configuration";
 import { authOrigin, setting } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
+import { httpError } from "../http-error";
 import {
 	openLegacyUnversionedRecord,
 	sealLegacyUnversionedRecord,
@@ -14,9 +15,9 @@ import {
 	requireWorkspaceActor,
 	storedWorkspacePrincipal,
 } from "../workspaces/authorization";
+import { createWorkspaceBroker } from "../workspaces/broker";
 import { workspaceLimits } from "../workspaces/types";
 import type { ProjectInput } from "./validation";
-import { synchronizeCommercialConfiguration } from "../billing/entitlements";
 import { checkedProjectSchema, projectInput, projectSlug } from "./validation";
 
 export interface Project {
@@ -30,6 +31,7 @@ export interface Project {
 	environment: "development" | "production";
 	workspaceId: string;
 	projectEngineFenced?: boolean;
+	projectEngineNativeFromCreation?: boolean;
 	brokerClientId: string;
 	brokerSecret: string;
 	proxyVersion: string;
@@ -105,8 +107,7 @@ export async function getProject(
 			[slug],
 		)
 	).rows[0];
-	if (!project)
-		throw new APIError("NOT_FOUND", { message: "Project not found." });
+	if (!project) throw httpError("NOT_FOUND", { message: "Project not found." });
 	checkedProjectSchema(project.schemaName);
 	return project;
 }
@@ -123,21 +124,21 @@ export async function projectBrokerSecret(
 /** Creates a namespace inside an explicitly authorized workspace; failure leaves no partial tenant. */
 export async function provisionProject(
 	input: ProjectInput,
-	broker: { clientId: string; clientSecret: string },
+	existingBroker: { clientId: string; clientSecret: string } | undefined,
 	actorId: string,
 	env: AuthEnvironment,
 	authority: { workspaceId: string; principal: ControlPrincipal },
 ): Promise<Project> {
 	const value = projectInput.parse(input);
 	if (!authority?.workspaceId)
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "Choose a workspace for this application.",
 		});
 	if (value.workspaceId && value.workspaceId !== authority.workspaceId)
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "The application workspace must match the selected workspace.",
 		});
-	if (authority.principal.user.id !== actorId) throw new APIError("FORBIDDEN");
+	if (authority.principal.user.id !== actorId) throw httpError("FORBIDDEN");
 	const workspaceId = authority.workspaceId;
 	const environment =
 		value.environment ||
@@ -148,14 +149,11 @@ export async function provisionProject(
 	);
 	const origins = [...new Set([value.primaryOrigin, ...value.origins])];
 	if (origins.includes(authOrigin(env)))
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message:
 				"Choose your app's origin rather than the AllAuth platform origin.",
 		});
-	const secret = sealLegacyUnversionedRecord(
-		broker.clientSecret,
-		setting(env, "BETTER_AUTH_SECRET"),
-	);
+
 	const client = await projectRegistryPool(env).connect();
 	try {
 		await client.query("BEGIN");
@@ -173,11 +171,11 @@ export async function provisionProject(
 				)
 			).rows;
 			if (!existing.length)
-				throw new APIError("NOT_FOUND", {
+				throw httpError("NOT_FOUND", {
 					message: "The application does not exist in this workspace.",
 				});
 			if (existing.some((project) => project.environment === environment))
-				throw new APIError("CONFLICT", {
+				throw httpError("CONFLICT", {
 					message: `This application already has a ${environment} environment.`,
 				});
 		}
@@ -191,10 +189,23 @@ export async function provisionProject(
 				).rows[0]!.total,
 			);
 			if (count >= workspaceLimits(env).applicationsPerWorkspace)
-				throw new APIError("CONFLICT", {
+				throw httpError("CONFLICT", {
 					message: "This workspace has reached its application limit.",
 				});
 		}
+		const broker =
+			existingBroker ??
+			(await createWorkspaceBroker(
+				authority.principal,
+				workspaceId,
+				value,
+				env,
+				client,
+			));
+		const secret = sealLegacyUnversionedRecord(
+			broker.clientSecret,
+			setting(env, "ALLAUTH_AUTH_SECRET"),
+		);
 		await client.query(`CREATE SCHEMA "${schemaName}"`);
 		await client.query(`SET LOCAL search_path TO "${schemaName}"`);
 		await client.query(
@@ -225,8 +236,8 @@ export async function provisionProject(
 				[name, createHash("sha256").update(source).digest("hex")],
 			);
 		}
-		const result = await client.query<Project>(
-			'INSERT INTO public."allauthProject" (id,name,slug,"schemaName","primaryOrigin",origins,"brokerClientId","brokerSecret","createdBy","proxyVersion","applicationId",environment,"workspaceId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *',
+		await client.query(
+			'INSERT INTO public."allauthProject" (id,name,slug,"schemaName","primaryOrigin",origins,"brokerClientId","brokerSecret","createdBy","proxyVersion","applicationId",environment,"workspaceId","projectEngineNativeFromCreation") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE)',
 			[
 				id,
 				value.name,
@@ -244,8 +255,17 @@ export async function provisionProject(
 			],
 		);
 		await synchronizeCommercialConfiguration(client, env);
-		if ((await client.query<{ installed: boolean }>("SELECT to_regprocedure('public.allauth_install_commercial_guards(text)') IS NOT NULL AS installed")).rows[0]?.installed) {
-			await client.query("SELECT public.allauth_install_commercial_guards($1)", [schemaName]);
+		if (
+			(
+				await client.query<{ installed: boolean }>(
+					"SELECT to_regprocedure('public.allauth_install_commercial_guards(text)') IS NOT NULL AS installed",
+				)
+			).rows[0]?.installed
+		) {
+			await client.query(
+				"SELECT public.allauth_install_commercial_guards($1)",
+				[schemaName],
+			);
 		}
 		await client.query(
 			'INSERT INTO public."allauthAudit" (id,"actorId",action,"targetId","createdAt") VALUES ($1,$2,\'project.created\',$3,NOW())',
@@ -255,8 +275,14 @@ export async function provisionProject(
 			'INSERT INTO public."allauthEvent" (id,type,outcome,"actorId","targetId","createdAt",metadata) VALUES ($1,\'project.created\',\'success\',$2,$3,NOW(),\'{}\'::jsonb)',
 			[randomUUID(), actorId, id],
 		);
+		const {
+			rows: [project],
+		} = await client.query<Project>(
+			'SELECT * FROM public."allauthProject" WHERE id=$1',
+			[id],
+		);
 		await client.query("COMMIT");
-		return result.rows[0]!;
+		return project!;
 	} catch (error) {
 		await client.query("ROLLBACK");
 		if (
@@ -265,7 +291,7 @@ export async function provisionProject(
 			"code" in error &&
 			error.code === "23505"
 		)
-			throw new APIError("CONFLICT", {
+			throw httpError("CONFLICT", {
 				message: "This project identifier is already in use.",
 			});
 		throw error;

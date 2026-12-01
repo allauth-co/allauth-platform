@@ -13,11 +13,13 @@ import {
 	projectIssuerClientUpdate,
 	updateProjectIssuerClient,
 } from "./owned-project-issuer-client-writes";
+import { recordIssuerMutation } from "./owned-project-issuer-events";
 import {
 	issuerDigest,
 	issuerJSON,
 	ProjectOAuthError,
 } from "./owned-project-issuer-http";
+import { issuerObject } from "./owned-project-issuer-resources";
 
 const clientInput = z.object({ client_id: z.string().min(1).max(2048) });
 const publicInput = clientInput.extend({
@@ -74,6 +76,23 @@ const reservedFields = new Set([
 	"expiresAt",
 	"client_id_issued_at",
 	"client_secret_expires_at",
+	"public",
+	"type",
+	"resources",
+	"__proto__",
+	"prototype",
+	"constructor",
+]);
+/** Public client-management endpoints admitted by the provider. */
+export const issuerClientRoutes = new Map([
+	["/oauth2/get-client", "GET"],
+	["/oauth2/get-clients", "GET"],
+	["/oauth2/public-client", "GET"],
+	["/oauth2/public-client-prelogin", "POST"],
+	["/oauth2/delete-client", "POST"],
+	["/oauth2/client/rotate-secret", "POST"],
+	["/oauth2/create-client", "POST"],
+	["/oauth2/update-client", "POST"],
 ]);
 const publicSelect = Object.keys(publicFields)
 	.map((key) => `"${key}"`)
@@ -108,16 +127,12 @@ function mapped(row: Record<string, unknown>, fields: Record<string, string>) {
 }
 
 function clientResult(row: Record<string, unknown>) {
-	const metadata =
-		row.metadata &&
-		typeof row.metadata === "object" &&
-		!Array.isArray(row.metadata)
-			? Object.fromEntries(
-					Object.entries(row.metadata).filter(
-						([name]) => !reservedFields.has(name),
-					),
-				)
-			: {};
+	const metadata = Object.fromEntries(
+		Object.entries(issuerObject(row.metadata)).filter(
+			([name]) => !reservedFields.has(name),
+		),
+	);
+
 	const issued =
 		row.createdAt instanceof Date
 			? Math.round(row.createdAt.getTime() / 1000)
@@ -149,27 +164,41 @@ async function auditClient(
 	path: string,
 	userId: string,
 	clientId: string,
+	request: Request,
+	ipAddress?: string,
 ) {
 	await client.query(
 		`INSERT INTO "allauthAudit" (id,"actorId",action,"targetId","createdAt")
 		 VALUES ($1,$2,$3,$4,statement_timestamp())`,
 		[randomUUID(), userId, path, clientId],
 	);
+	await recordIssuerMutation(client, path, {
+		userId,
+		clientId,
+		targetId: clientId,
+		ipAddress,
+		userAgent: request.headers.get("user-agent") ?? undefined,
+	});
 }
 
 /** Keep project client details scoped to the authenticated realm and redact stored client secrets. */
 export function createOwnedProjectIssuerClients(options: {
-	store: ReturnType<typeof createProjectEngineStore>;
+	store: Pick<ReturnType<typeof createProjectEngineStore>, "transaction">;
 	signingSecret: string;
 	trustedOrigins: ReadonlySet<string>;
 	readBody(request: Request): Promise<unknown>;
+	trustedIP?(request: Request): string | null;
 	readManagementUser(
 		client: PoolClient,
 		request: Request,
 		write: boolean,
-	): Promise<ProjectUser | null>;
+	): Promise<Pick<
+		ProjectUser,
+		"id" | "role" | "emailVerified" | "banned"
+	> | null>;
 }) {
 	return async (path: string, request: Request) => {
+		const ipAddress = options.trustedIP?.(request) ?? undefined;
 		const get = request.method === "GET";
 		const post = request.method === "POST";
 		const list = get && path === "/oauth2/get-clients";
@@ -209,14 +238,44 @@ export function createOwnedProjectIssuerClients(options: {
 		const changes = update ? projectIssuerClientUpdate.safeParse(input) : null;
 		const parsed =
 			list || create ? null : (changes ?? clientInput.safeParse(input));
-		if (parsed && !parsed.success) return invalid();
+		const clientId =
+			input &&
+			typeof input === "object" &&
+			"client_id" in input &&
+			typeof input.client_id === "string"
+				? input.client_id
+				: undefined;
+		let actorId: string | undefined;
+		const failure = async (
+			client: PoolClient,
+			code: string,
+			response: Response,
+		) => {
+			if (write)
+				await recordIssuerMutation(client, path, {
+					userId: actorId,
+					clientId,
+					targetId: clientId,
+					ipAddress,
+					userAgent: request.headers.get("user-agent") ?? undefined,
+					errorCode: code,
+				});
+			return response;
+		};
+		if (parsed && !parsed.success)
+			return write
+				? options.store.transaction((client) =>
+						failure(client, "VALIDATION_ERROR", invalid()),
+					)
+				: invalid();
 		try {
 			return await options.store.transaction(async (client) => {
 				const user = prelogin
 					? null
 					: await options.readManagementUser(client, request, write);
+				actorId = user?.id;
 				if (!prelogin && (!user || (!publicRead && !isPlatformAdmin(user))))
-					return unauthorized();
+					return failure(client, "UNAUTHORIZED", unauthorized());
 				if (list) {
 					const { rows } = await client.query(
 						`SELECT ${privateSelect} FROM "oauthClient" WHERE "referenceId"=$1`,
@@ -233,7 +292,14 @@ export function createOwnedProjectIssuerClients(options: {
 					);
 					const row = await readClient(client, created.clientId);
 					if (!row) throw new Error("The project client was not registered.");
-					await auditClient(client, path, user.id, created.clientId);
+					await auditClient(
+						client,
+						path,
+						user.id,
+						created.clientId,
+						request,
+						ipAddress,
+					);
 					return issuerJSON(
 						{ ...clientResult(row), client_secret: created.secret },
 						201,
@@ -253,12 +319,13 @@ export function createOwnedProjectIssuerClients(options: {
 						: missing();
 				}
 				const row = await readClient(client, id, write);
-				if (!row) return missing();
+				if (!row) return failure(client, "CLIENT_NOT_FOUND", missing());
 				if (
 					row.userId ? row.userId !== user?.id : row.referenceId !== reference
 				)
-					return unauthorized();
+					return failure(client, "UNAUTHORIZED", unauthorized());
 				if (remove) {
+					await auditClient(client, path, user!.id, id, request, ipAddress);
 					await client.query('DELETE FROM "oauthClient" WHERE "clientId"=$1', [
 						id,
 					]);
@@ -273,15 +340,20 @@ export function createOwnedProjectIssuerClients(options: {
 							(method) => method === row.tokenEndpointAuthMethod,
 						)
 					)
-						return new ProjectOAuthError(
+						return failure(
+							client,
 							"invalid_client",
-							"secret rotation is only available for clients using client_secret authentication",
-						).response();
+							new ProjectOAuthError(
+								"invalid_client",
+								"secret rotation is only available for clients using client_secret authentication",
+							).response(),
+						);
 					const secret = projectIssuerClientCredential();
 					await client.query(
 						`UPDATE "oauthClient" SET "clientSecret"=$2,"updatedAt"=date_trunc('second',statement_timestamp()) WHERE "clientId"=$1`,
 						[id, issuerDigest(secret)],
 					);
+					await auditClient(client, path, user!.id, id, request, ipAddress);
 					return issuerJSON({ ...clientResult(row), client_secret: secret });
 				}
 				if (update && changes?.success && user) {
@@ -294,13 +366,18 @@ export function createOwnedProjectIssuerClients(options: {
 					);
 					const saved = await readClient(client, id);
 					if (!saved) throw new Error("The project client was not updated.");
-					await auditClient(client, path, user.id, id);
+					await auditClient(client, path, user.id, id, request, ipAddress);
 					return issuerJSON(clientResult(saved));
 				}
 				return issuerJSON(clientResult(row));
 			});
 		} catch (error) {
-			if (error instanceof ProjectOAuthError) return error.response();
+			if (error instanceof ProjectOAuthError)
+				return write
+					? options.store.transaction((client) =>
+							failure(client, error.code, error.response()),
+						)
+					: error.response();
 			throw error;
 		}
 	};

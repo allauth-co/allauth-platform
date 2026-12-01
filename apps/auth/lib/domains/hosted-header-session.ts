@@ -14,21 +14,21 @@ export function hostedImpersonatingActor(session: AllAuthSession | null) {
 }
 
 /** End an existing native hosted impersonation and verify the restored account. */
-export async function stopHostedImpersonation(actorId: string) {
-	const response = await fetch(
-		`${hostedSdkBasePath}/admin/stop-impersonating`,
-		{
-			method: "POST",
-			headers: {
-				accept: "application/json",
-				"content-type": "application/json",
-			},
-			body: "{}",
-			credentials: "same-origin",
-			cache: "no-store",
-			redirect: "error",
+export async function stopHostedImpersonation(
+	actorId: string,
+	basePath = hostedSdkBasePath,
+) {
+	const response = await fetch(`${basePath}/admin/stop-impersonating`, {
+		method: "POST",
+		headers: {
+			accept: "application/json",
+			"content-type": "application/json",
 		},
-	);
+		body: "{}",
+		credentials: "same-origin",
+		cache: "no-store",
+		redirect: "error",
+	});
 	const result: unknown = await response.json().catch(() => null);
 	if (!response.ok) throw new Error(authError(result));
 	if (

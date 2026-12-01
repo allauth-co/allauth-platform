@@ -1,21 +1,10 @@
-import { APIError } from "better-auth";
 import * as z from "zod";
-import type { createAuth } from "./auth";
-import { withAuth } from "./auth";
+import { getAuthEnvironment } from "./auth-environment";
 import { commercialLimitError } from "./billing/entitlements";
 import type { AuthEnvironment } from "./configuration";
-import { authOrigin, isPlatformAdmin, rolesInclude } from "./configuration";
+import { authOrigin } from "./configuration";
 import { ConsoleRequestError } from "./console/request-error";
-import {
-	projectInstance,
-	selectedProjectAdministrator,
-	withProjectAuth,
-} from "./projects/runtime";
-
-import { requireWorkspacePrincipal } from "./workspaces/authorization";
-
-export type AuthInstance = ReturnType<typeof createAuth>;
-
+import { httpError, isHttpError } from "./http-error";
 export function json(value: unknown, status = 200): Response {
 	return Response.json(value, {
 		status,
@@ -29,64 +18,9 @@ export function json(value: unknown, status = 200): Response {
 
 export function requireSameOrigin(request: Request, env: AuthEnvironment) {
 	if (request.headers.get("origin") !== authOrigin(env))
-		throw new APIError("FORBIDDEN", {
+		throw httpError("FORBIDDEN", {
 			message: "A same-origin request is required.",
 		});
-}
-
-export async function requireAdmin(
-	instance: AuthInstance,
-	headers: Headers,
-	env: AuthEnvironment,
-) {
-	const selected = projectInstance(instance);
-	if (selected) {
-		const principal = await selectedProjectAdministrator(
-			selected.project,
-			headers,
-			selected.platformEnv,
-		);
-		if (!principal) throw new APIError("FORBIDDEN");
-		return principal;
-	}
-	const session = await requireWorkspacePrincipal(headers, env);
-	if (
-		!session.user.emailVerified ||
-		!isPlatformAdmin(session.user, session.session)
-	)
-		throw new APIError("FORBIDDEN");
-	return session;
-}
-
-export async function requireDirectoryAdministrator(
-	instance: AuthInstance,
-	headers: Headers,
-	organizationId: string,
-) {
-	const selected = projectInstance(instance);
-	if (selected) {
-		const principal = await selectedProjectAdministrator(
-			selected.project,
-			headers,
-			selected.platformEnv,
-		);
-		if (principal) return principal;
-	}
-	const session = await instance.api.getSession({
-		headers,
-		query: { disableCookieCache: true },
-	});
-	if (!session) throw new APIError("UNAUTHORIZED");
-	if (session.session.impersonatedBy || !session.user.emailVerified)
-		throw new APIError("FORBIDDEN");
-	if (isPlatformAdmin(session.user, session.session)) return session;
-	const role = await instance.api.getActiveMemberRole({
-		headers,
-		query: { organizationId },
-	});
-	if (!rolesInclude(role.role, "owner") && !rolesInclude(role.role, "admin"))
-		throw new APIError("FORBIDDEN");
-	return session;
 }
 
 export async function apiResponse(
@@ -112,7 +46,7 @@ export async function apiResponse(
 				},
 				limit.statusCode,
 			);
-		if (error instanceof APIError || error instanceof ConsoleRequestError) {
+		if (isHttpError(error) || error instanceof ConsoleRequestError) {
 			const message =
 				error instanceof ConsoleRequestError
 					? error.message
@@ -143,21 +77,16 @@ export async function apiResponse(
 	}
 }
 
-export function apiRoute(
+/** Run a platform-only management operation without constructing a legacy auth instance. */
+export function platformApiRoute(
 	request: Request,
-	callback: (instance: AuthInstance, env: AuthEnvironment) => Promise<Response>,
-	options?: { platformOnly?: boolean },
+	callback: (env: AuthEnvironment) => Promise<Response>,
 ) {
-	return apiResponse(async (selectWorkspace) => {
-		const project = new URL(request.url).searchParams.get("project");
-		if (!project) return withAuth((instance, env) => callback(instance, env));
-		if (options?.platformOnly)
-			throw new APIError("BAD_REQUEST", {
+	return apiResponse(async () => {
+		if (new URL(request.url).searchParams.get("project"))
+			throw httpError("BAD_REQUEST", {
 				message: "This endpoint manages the AllAuth platform.",
 			});
-		return withProjectAuth(project, (instance, env, selected) => {
-			selectWorkspace(selected.workspaceId);
-			return callback(instance, env);
-		});
+		return callback(await getAuthEnvironment());
 	});
 }

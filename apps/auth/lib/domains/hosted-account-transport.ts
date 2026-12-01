@@ -22,10 +22,11 @@ export async function hostedAccountRequest(
 	body?: object,
 	signal?: AbortSignal,
 	query?: URLSearchParams,
+	basePath = hostedSdkBasePath,
 ): Promise<unknown> {
 	const headers = new Headers({ accept: "application/json" });
 	if (body) headers.set("content-type", "application/json");
-	const path = `${hostedSdkBasePath}/${endpoint}${query?.size ? `?${query}` : ""}`;
+	const path = `${basePath}/${endpoint}${query?.size ? `?${query}` : ""}`;
 	const response = await fetch(path, {
 		method: body ? "POST" : "GET",
 		headers,

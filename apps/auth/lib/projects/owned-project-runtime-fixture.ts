@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
-import { APIError } from "better-auth";
 import { GET as openid } from "../../app/.well-known/openid-configuration/route";
 import * as consoleApplicationDetail from "../../app/api/admin/applications/[clientId]/route";
 import * as consoleApplications from "../../app/api/admin/applications/route";
@@ -24,11 +23,12 @@ import * as projectAuth from "../../app/api/projects/[slug]/auth/[...all]/route"
 import { GET as brokerLogin } from "../../app/oauth/login/route";
 import { authOrigin } from "../configuration";
 import { resolveHostedBinding } from "../domains/hosting";
+import { isHttpError } from "../http-error";
 import { readProjectAppleProvider } from "../project-providers/apple";
-import { legacyProjectPlatformAuthority } from "./legacy-project-platform-authority";
 import { createOwnedProjectRuntimeCandidate } from "./owned-project-runtime-factory";
 import { runtimeProviderFixtureFetch } from "./owned-project-runtime-provider-fixture";
 import type { ProjectEncryptedSamlFixtureAdmission } from "./owned-project-sso-saml-fixture-admission";
+import { createProjectPlatformAuthority } from "./project-platform-authority";
 import { getProject, projectRegistryPool } from "./registry";
 import {
 	closeProjectInstances,
@@ -86,7 +86,8 @@ async function dispatch(request: Request) {
 	const path = new URL(request.url).pathname;
 	if (request.method === "GET" && path === "/.well-known/openid-configuration")
 		return openid(request);
-	if (request.method === "GET" && path === "/api/health") return health();
+	if (request.method === "GET" && path === "/api/health")
+		return health(request);
 	if (request.method === "GET" && path === "/api/config")
 		return config(request);
 	if (request.method === "GET" && path === "/oauth/login")
@@ -277,7 +278,7 @@ async function boot(selection: ProjectRuntimeFixtureBoot) {
 					project,
 					policy,
 					env,
-					platformAuthority: legacyProjectPlatformAuthority,
+					platformAuthority: createProjectPlatformAuthority(env),
 					transport:
 						basePath === "/api/auth"
 							? { kind: "hosted", origin: baseURL }
@@ -350,7 +351,7 @@ async function boot(selection: ProjectRuntimeFixtureBoot) {
 				Response.json(
 					{ error: "Fixture HTTP handler rejected the request." },
 					{
-						status: error instanceof APIError ? error.statusCode : 500,
+						status: isHttpError(error) ? error.statusCode : 500,
 					},
 				),
 			);
@@ -386,7 +387,7 @@ process.once("message", (message: ProjectRuntimeFixtureBoot) => {
 	void boot(message).catch((error: unknown) => {
 		const known =
 			error instanceof Error &&
-			/^(This development project|The development candidate|The selected development project|Invalid project hosted binding|Fixture project or hosted binding)\b/.test(
+			/^(This development project|The development candidate|The selected development project|Invalid project hosted binding|The project has invalid configured webhooks|Fixture project or hosted binding)\b/.test(
 				error.message,
 			);
 		console.error(

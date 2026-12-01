@@ -7,7 +7,6 @@ import { admin, anonymous } from "better-auth/plugins";
 import { getTestInstance } from "better-auth/test";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAuthOptions, postgresDatabase } from "../auth";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import { allauthControl } from "../control";
@@ -18,6 +17,7 @@ import {
 import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks } from "../control/webhooks";
 import { featureBoundaries } from "../features/server";
+import { createAuthOptions, postgresDatabase } from "../legacy-auth-fixture";
 import { productionTwoFactor } from "../mfa";
 import { virtualCredential } from "../testing/virtual-passkey";
 import { requireWorkspacePrincipal } from "../workspaces/authorization";

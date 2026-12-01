@@ -32,3 +32,10 @@ export function projectWriterLease(project: Project, env: AuthEnvironment) {
 		selectedProjectId: project.id,
 	});
 }
+
+/** Release the admission connections when shutting down project engines. */
+export async function closeProjectWriterPool() {
+	const pool = writerPool;
+	writerPool = undefined;
+	await pool?.end();
+}

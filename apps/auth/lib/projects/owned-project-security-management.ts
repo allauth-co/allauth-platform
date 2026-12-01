@@ -7,11 +7,12 @@ import {
 } from "../control/security-management";
 import { canonicalIP } from "../control/security-policy";
 import type { ControlEventInput, ControlPrincipal } from "../control/types";
+import type { ManagedRealm } from "./credential-realm";
+import { managementPath } from "./credential-realm";
 import { accountLinkJson } from "./owned-project-account-links";
 import { lockOwnedProjectWorkspaceAdministrator } from "./owned-project-admin-authority";
 import type { createProjectEngineStore } from "./owned-project-engine-store";
 import { admitOwnedProjectNativeRoute } from "./owned-project-native-admission";
-import type { Project } from "./registry";
 
 const reportPath = "/control/security";
 const mutations = {
@@ -27,7 +28,7 @@ const originRequired = "Security changes require a same-origin request.";
 /** Apply workspace-admin security policy and rule changes through the selected project store. */
 export function createOwnedProjectSecurityManagement(options: {
 	store: ReturnType<typeof createProjectEngineStore>;
-	project: Pick<Project, "id" | "slug" | "schemaName" | "workspaceId">;
+	project: ManagedRealm;
 	origin: string;
 	basePath: string;
 	platformOrigin: string;
@@ -37,7 +38,7 @@ export function createOwnedProjectSecurityManagement(options: {
 	newDeviceNotifications: boolean;
 }) {
 	const { store, project } = options;
-	const direct = `/api/projects/${project.slug}/auth`;
+	const direct = managementPath(project);
 	return async (request: Request, path: string) => {
 		const read = request.method === "GET" && path === reportPath;
 		const mutation =

@@ -8,11 +8,12 @@ import { HostedAccountHeader } from "@/components/hosted-account-header";
 import { HostedOrganizationProvider } from "@/components/hosted-organization-client";
 import { HostedPresentationGuard } from "@/components/hosted-presentation-guard";
 import { HostedProjectUnavailable } from "@/components/hosted-project-unavailable";
-import { LegacyAccountHeader } from "@/components/legacy-auth-ui";
 import Providers from "@/components/providers";
 import { portalBranding } from "@/lib/branding/portal";
 import { applicationMetadata } from "@/lib/branding/presentation";
+import { portalHeader } from "@/lib/domains/edge";
 import { hostedPresentation } from "@/lib/domains/hosted-organization-preview";
+import { hostedSdkBasePath } from "@/lib/domains/hosted-sdk-policy";
 import { isProjectWriterUnavailable } from "@/lib/projects/project-engine-unavailable";
 
 export async function generateMetadata() {
@@ -29,30 +30,30 @@ export default async function RootLayout({
 }: {
 	children: React.ReactNode;
 }) {
-	const mode = await hostedPresentation(await headers()).catch(
+	const requestHeaders = await headers();
+	const mode = await hostedPresentation(requestHeaders).catch(
 		(error: unknown) => {
 			if (!isProjectWriterUnavailable(error)) throw error;
 			return null;
 		},
 	);
-	const preview = mode === "allauth" || mode === "preview";
 	const frame = (
-		<SiteFrame
-			header={preview ? <HostedAccountHeader /> : <LegacyAccountHeader />}
-		>
-			{children}
-		</SiteFrame>
+		<SiteFrame header={<HostedAccountHeader />}>{children}</SiteFrame>
 	);
 	return (
 		<html lang="en" suppressHydrationWarning>
 			<body
 				className={`${GeistSans.variable} ${GeistMono.variable} font-sans min-h-screen bg-background`}
 			>
-				{mode === null ? (
+				{mode === null ||
+				(mode === undefined && requestHeaders.has(portalHeader)) ? (
 					<HostedProjectUnavailable />
 				) : (
-					<Providers hostedPreview={preview}>
-						<HostedOrganizationProvider enabled={preview}>
+					<Providers>
+						<HostedOrganizationProvider
+							enabled
+							basePath={mode ? hostedSdkBasePath : "/api/auth"}
+						>
 							{mode ? (
 								<HostedPresentationGuard mode={mode}>
 									{frame}

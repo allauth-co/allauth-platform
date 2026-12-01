@@ -1,20 +1,15 @@
-import { apiRoute } from "@/lib/api";
-import { dispatchPlatformAuth } from "@/lib/auth";
-import { completeBrokerTwoFactor } from "@/lib/broker-two-factor";
+import { platformApiRoute } from "@/lib/api";
 import { withPlatformIssuerRuntime } from "@/lib/platform-issuer-runtime";
 
 export async function GET(request: Request) {
-	const response = await apiRoute(
-		request,
-		(instance, env) =>
-			withPlatformIssuerRuntime(env, ({ candidate }) =>
-				candidate
-					? candidate.brokerMfa.complete(request)
-					: completeBrokerTwoFactor(instance, request, (input) =>
-							dispatchPlatformAuth(input, instance, env),
-						),
-			),
-		{ platformOnly: true },
+	const response = await platformApiRoute(request, (env) =>
+		withPlatformIssuerRuntime(env, async ({ candidate }) => {
+			if (candidate) return candidate.brokerMfa.complete(request);
+			return new Response("The platform issuer requires a writer migration.", {
+				status: 503,
+				headers: { "cache-control": "no-store" },
+			});
+		}),
 	);
 	response.headers.set("Referrer-Policy", "no-referrer");
 	return response;

@@ -122,39 +122,23 @@ describe("platform HTTP authority", () => {
 		expect(fixture.legacy).not.toHaveBeenCalled();
 	});
 
-	it("opens the fallback only for an unhandled request and passes the original ingress request under the same lease", async () => {
-		const request = new Request(
-			"https://ingress.example/api/auth/update-user?fixture=1",
-			{
-				method: "POST",
-				headers: { origin: "https://root.example" },
-				body: "legacy fixture",
-			},
+	it("returns a private 404 for an unknown endpoint", async () => {
+		const response = await dispatchPlatformRequest(
+			new Request("https://root.example/api/auth/unknown"),
+			env,
 		);
-		fixture.legacy.mockImplementation(async (original, environment, state) => {
-			expect(leaseOpen).toBe(true);
-			expect(original).toBe(request);
-			expect(environment).toBe(env);
-			expect(state).toBe(writer);
-			expect(await original.text()).toBe("legacy fixture");
-			return Response.json({ legacy: true });
-		});
-		const response = await dispatchPlatformRequest(request, env);
-		expect(await response.json()).toEqual({ legacy: true });
-		expect(fixture.legacyLoaded).toHaveBeenCalledOnce();
-		expect(fixture.legacy).toHaveBeenCalledOnce();
-		expect(leaseOpen).toBe(false);
+		expect(response.status).toBe(404);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(fixture.legacyLoaded).not.toHaveBeenCalled();
 	});
-
-	it("passes the registered legacy writer and revision to the tagged rollback handler", async () => {
+	it("refuses to serve credentials if the database writer has not migrated", async () => {
 		admit(rollback);
-		const request = new Request("https://root.example/api/auth/device/token", {
-			method: "POST",
-		});
-		fixture.legacy.mockResolvedValue(new Response(null, { status: 204 }));
-		expect((await dispatchPlatformRequest(request, env)).status).toBe(204);
-		expect(fixture.device).not.toHaveBeenCalled();
+		const response = await dispatchPlatformRequest(
+			new Request("https://root.example/api/auth/get-session"),
+			env,
+		);
+		expect(response.status).toBe(503);
 		expect(fixture.native).not.toHaveBeenCalled();
-		expect(fixture.legacy).toHaveBeenCalledWith(request, env, rollback);
+		expect(fixture.legacyLoaded).not.toHaveBeenCalled();
 	});
 });

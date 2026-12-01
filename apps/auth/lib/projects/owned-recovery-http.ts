@@ -12,6 +12,8 @@ import {
 import { authenticationEmail } from "../email/authentication";
 import type { EmailEnvironment } from "../email/send";
 import { emailConfigured, sendAuthEmail } from "../email/send";
+import type { CredentialRealm } from "./credential-realm";
+import { credentialNamespace, credentialRoute } from "./credential-realm";
 import type { CompleteOwnedEmailVerification } from "./owned-email-verification";
 import { createOwnedEmailVerification } from "./owned-email-verification";
 import {
@@ -19,19 +21,24 @@ import {
 	findOwnedPasswordResetUser,
 	isLegacyPasswordResetToken,
 } from "./owned-password-reset";
+import type {
+	OwnedProjectEmailAliases,
+	ProjectEmailIdentity,
+} from "./owned-project-email-aliases";
 import type { OwnedEmailCallbackPolicy } from "./owned-project-email-callback";
-import type { OwnedProjectEmailAliases, ProjectEmailIdentity } from "./owned-project-email-aliases";
 import { scheduleOwnedEmailDelivery } from "./owned-project-email-delivery";
 import type {
 	EmailOTPRecoveryIssueOperation,
 	EmailOTPRecoveryOperation,
 } from "./owned-project-email-otp-recovery";
 import { createOwnedEmailOTPRecovery } from "./owned-project-email-otp-recovery";
-import { readProjectEmailProofBody, readSharedProjectEmailOtpBody } from "./owned-project-email-proof-body";
+import {
+	readProjectEmailProofBody,
+	readSharedProjectEmailOtpBody,
+} from "./owned-project-email-proof-body";
 import { createProjectEngineStore } from "./owned-project-engine-store";
-import type { Project } from "./registry";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
-import { projectOrigin, projectSlug } from "./validation";
+import { projectOrigin } from "./validation";
 
 const alphabet =
 	"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -64,7 +71,7 @@ export type RecoveryOperation =
 export interface RecoveryHttpOptions {
 	database: Pool;
 	emailAliases?: OwnedProjectEmailAliases;
-	project: Pick<Project, "schemaName" | "slug">;
+	project: CredentialRealm;
 	policy: AuthPolicy;
 	signingSecret: string;
 	baseURL: string;
@@ -98,7 +105,9 @@ export interface RecoveryHttpOptions {
 			| EmailOTPRecoveryIssueOperation,
 	): void;
 	completeVerification?: CompleteOwnedEmailVerification;
-	prepareEmailOtpReset?: Parameters<typeof createOwnedEmailOTPRecovery>[0]["prepareEmailOtpReset"];
+	prepareEmailOtpReset?: Parameters<
+		typeof createOwnedEmailOTPRecovery
+	>[0]["prepareEmailOtpReset"];
 }
 
 function privateHeaders(headers = new Headers()) {
@@ -205,9 +214,8 @@ async function boundedJson(
 /** Isolated project handler for the existing email-link routes. No fallback on a handled request. */
 export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 	const origin = projectOrigin.parse(options.baseURL);
-	const slug = projectSlug.parse(options.project.slug);
-	if (!["/api/auth", `/api/projects/${slug}/auth`].includes(options.basePath))
-		throw new Error("Invalid owned recovery route.");
+	const schema = credentialRoute(options.project, options.basePath);
+	const namespace = credentialNamespace(options.project);
 	const origins = new Set([
 		origin,
 		...options.trustedOrigins.map((value) => projectOrigin.parse(value)),
@@ -236,22 +244,19 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 		linkBase.origin === origin &&
 		Boolean(options.callbackPolicy);
 	const policy = authPolicySchema.parse(options.policy);
-	const store = createProjectEngineStore(
-		options.database,
-		options.project.schemaName,
-	);
+	const store = createProjectEngineStore(options.database, schema);
 	const reset = createOwnedPasswordReset({
 		...options,
-		schemaName: options.project.schemaName,
+		schemaName: namespace,
 	});
 	const emailOTP = createOwnedEmailOTPRecovery({
 		...options,
-		schemaName: options.project.schemaName,
+		schemaName: namespace,
 		admit: admission,
 	});
 	const verification = createOwnedEmailVerification({
 		...options,
-		schemaName: options.project.schemaName,
+		schemaName: schema,
 	});
 	const brand = options.email.branding;
 	const appName = brand?.name || "AllAuth";
@@ -326,7 +331,12 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 					RETURNING value
 				)
 				SELECT recipient.* FROM recipient JOIN issued ON issued.value = recipient.id`,
-				[identity.email, randomUUID(), `reset-password:${token}`, identity.userId ?? null],
+				[
+					identity.email,
+					randomUUID(),
+					`reset-password:${token}`,
+					identity.userId ?? null,
+				],
 			);
 			await store.recordEvent(client, {
 				type: "user.password-reset-requested",
@@ -341,7 +351,7 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 			: null;
 	}
 
-	async function deliverVerification(
+	async function prepareVerification(
 		identity: ProjectEmailIdentity,
 		destination: URL | string,
 	) {
@@ -352,16 +362,17 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 			);
 			return result.rows[0];
 		});
-		if (!user) return;
+		if (!user) return null;
 		const token = await verification.issue(user);
 		const link = emailURL("/verify-email", destination, token);
-		await deliver("send-verification-email", {
-			user,
-			link:
-				link.length <= maximumHostedEmailURLLength
-					? link
-					: emailURL("/verify-email", verifyCallbacks[0], token),
-		});
+		return () =>
+			deliver("send-verification-email", {
+				user,
+				link:
+					link.length <= maximumHostedEmailURLLength
+						? link
+						: emailURL("/verify-email", verifyCallbacks[0], token),
+			});
 	}
 
 	function resendAfterPassword(
@@ -379,14 +390,19 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 			hostedPasswordSignInRequests.has(request),
 		);
 		const destination = selected
-			? (callbackURL === undefined ? "/" : selected.url)
+			? callbackURL === undefined
+				? "/"
+				: selected.url
 			: verifyCallbacks[0];
 		const onFailure = () =>
 			options.onDeliveryFailure?.("send-verification-email");
 		void scheduleOwnedEmailDelivery(
 			(work) => options.defer(work),
 			async () => () =>
-				deliverVerification({ email: user.email, userId: user.id }, destination),
+				prepareVerification(
+					{ email: user.email, userId: user.id },
+					destination,
+				).then((send) => send?.()),
 			onFailure,
 		).then((scheduled) => {
 			if (!scheduled) onFailure();
@@ -480,10 +496,16 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 		)
 			return forbidden();
 		const address = parsed.data.email.toLowerCase();
-		const identity = isReset && options.emailAliases
-			? await options.emailAliases.resolve(address)
-			: { email: address };
-		if (!identity) return failure(401, "INVALID_EMAIL_OR_PASSWORD", "Invalid email or password");
+		const identity =
+			isReset && options.emailAliases
+				? await options.emailAliases.resolve(address)
+				: { email: address };
+		if (!identity)
+			return failure(
+				401,
+				"INVALID_EMAIL_OR_PASSWORD",
+				"Invalid email or password",
+			);
 		const limited = await admission(request, operation, identity.email);
 		if (limited) return limited;
 		if (
@@ -499,7 +521,7 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 			(work) => options.defer(work),
 			async () => {
 				if (!isReset)
-					return () => deliverVerification({ email: address }, destination.url);
+					return prepareVerification({ email: address }, destination.url);
 				const message = await prepareReset(request, identity, destination.url);
 				return message ? () => deliver(operation, message) : null;
 			},
@@ -673,7 +695,7 @@ export function createOwnedRecoveryHttp(options: RecoveryHttpOptions) {
 			const user = isLegacyPasswordResetToken(resetToken)
 				? await findOwnedPasswordResetUser(
 						options.database,
-						options.project.schemaName,
+						namespace,
 						resetToken,
 					)
 				: null;

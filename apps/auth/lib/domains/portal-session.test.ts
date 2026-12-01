@@ -23,6 +23,9 @@ const fixture = vi.hoisted(() => ({
 	nativeInstance: vi.fn(),
 }));
 
+vi.mock("../auth-environment", () => ({
+	getAuthEnvironment: async () => fixture.env,
+}));
 vi.mock("../auth", () => ({
 	getAuthEnvironment: async () => fixture.env,
 	withAuth: fixture.nativeInstance,

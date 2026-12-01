@@ -1,9 +1,6 @@
-import { runWithAdapter } from "@better-auth/core/context";
-import { APIError } from "better-auth";
-import type { AuthInstance } from "../api";
-import { verifyBrokerTwoFactor } from "../broker-two-factor";
 import type { AuthEnvironment } from "../configuration";
 import { ConsoleRequestError } from "../console/request-error";
+import { httpError } from "../http-error";
 import { withPlatformIssuerRuntime } from "../platform-issuer-runtime";
 import type { ProjectBrokerFactor } from "./owned-project-broker-mfa";
 import { projectBrokerTwoFactorBody } from "./owned-project-broker-mfa";
@@ -15,11 +12,8 @@ export { projectBrokerTwoFactorBody } from "./owned-project-broker-mfa";
 export async function projectBrokerTwoFactor(
 	request: Request,
 	project: Project,
-	platform: AuthInstance,
-	platformOrigin: string,
+	env: AuthEnvironment,
 	parsedBody?: ProjectBrokerFactor,
-	dispatchFactor?: (request: Request) => Promise<Response>,
-	env?: AuthEnvironment,
 ): Promise<Response> {
 	const origin = request.headers.get("allauth-proxy-origin");
 	if (
@@ -29,7 +23,7 @@ export async function projectBrokerTwoFactor(
 		!project.origins.includes(origin) ||
 		request.headers.get("origin") !== origin
 	)
-		throw new APIError("FORBIDDEN");
+		throw httpError("FORBIDDEN");
 	const prefix = `allauth_project_${project.slug}.`;
 	const cookies = (request.headers.get("cookie") || "")
 		.split(";")
@@ -40,7 +34,7 @@ export async function projectBrokerTwoFactor(
 				pair.split("=", 1)[0]?.replace(/^__Secure-/, "") === `${prefix}${name}`,
 		);
 		if (found.length !== 1)
-			throw new APIError("UNAUTHORIZED", {
+			throw httpError("UNAUTHORIZED", {
 				message: "This sign-in has expired. Start again.",
 			});
 		return found[0]!.slice(found[0]!.indexOf("=") + 1);
@@ -58,32 +52,15 @@ export async function projectBrokerTwoFactor(
 		ticket: read("broker_mfa_ticket"),
 		binding: read("broker_mfa_binding"),
 	};
-	const legacy = async () =>
-		runWithAdapter((await platform.$context).adapter, () =>
-			verifyBrokerTwoFactor(
-				platform,
-				platformOrigin,
-				identity,
-				input,
-				request.headers,
-				dispatchFactor,
-			),
-		);
-	const result = env
-		? await withPlatformIssuerRuntime(env, ({ candidate }) =>
-				candidate
-					? candidate.brokerMfa
-							.verify(identity, input, request.headers)
-							.catch((error: unknown) => {
-								if (!(error instanceof ConsoleRequestError)) throw error;
-								throw APIError.fromStatus(
-									error.statusCode,
-									error.message ? { message: error.message } : undefined,
-								);
-							})
-					: legacy(),
-			)
-		: await legacy();
+	const result = await withPlatformIssuerRuntime(env, async ({ candidate }) => {
+		if (!candidate) throw httpError("SERVICE_UNAVAILABLE");
+		try {
+			return await candidate.brokerMfa.verify(identity, input, request.headers);
+		} catch (error) {
+			if (!(error instanceof ConsoleRequestError)) throw error;
+			throw httpError(error.statusCode, { message: error.message });
+		}
+	});
 	return Response.json(result, {
 		headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" },
 	});

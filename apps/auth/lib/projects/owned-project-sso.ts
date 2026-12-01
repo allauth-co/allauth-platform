@@ -153,7 +153,7 @@ function tokenExpiry(value: unknown) {
 		: undefined;
 }
 
-function allowedReturn(
+export function allowedSsoDestination(
 	value: string,
 	base: string,
 	origins: ReadonlySet<string>,
@@ -190,7 +190,11 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 		origin,
 		...options.trustedOrigins.map((item) => projectOrigin.parse(item)),
 	]);
-	const defaultError = allowedReturn(options.defaultErrorURL, origin, origins);
+	const defaultError = allowedSsoDestination(
+		options.defaultErrorURL,
+		origin,
+		origins,
+	);
 	if (
 		!defaultError ||
 		!["/api/auth", `/api/projects/${slug}/auth`].includes(options.basePath) ||
@@ -227,7 +231,7 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 				),
 			defaultError,
 			store,
-			allowedReturn: (value) => allowedReturn(value, origin, origins),
+			allowedReturn: (value) => allowedSsoDestination(value, origin, origins),
 			cleanupExpiredPrimary: options.cleanupExpiredPrimary,
 			complete: options.complete,
 			profilePolicy: options,
@@ -266,10 +270,11 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 	) {
 		const description = ssoPolicyErrorDescription(code);
 		const target =
-			(flow?.errorURL && allowedReturn(flow.errorURL, origin, origins)) ||
+			(flow?.errorURL &&
+				allowedSsoDestination(flow.errorURL, origin, origins)) ||
 			(!description &&
 				flow &&
-				allowedReturn(flow.callbackURL, origin, origins)) ||
+				allowedSsoDestination(flow.callbackURL, origin, origins)) ||
 			new URL(defaultError!.href);
 		target.searchParams.set("error", code);
 		if (description) target.searchParams.set("error_description", description);
@@ -351,7 +356,7 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 				},
 				501,
 			);
-		const destination = allowedReturn(
+		const destination = allowedSsoDestination(
 			body.callbackURL ?? origin,
 			caller,
 			origins,
@@ -359,11 +364,11 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 		const newUser =
 			body.newUserCallbackURL === undefined
 				? undefined
-				: allowedReturn(body.newUserCallbackURL, caller, origins);
+				: allowedSsoDestination(body.newUserCallbackURL, caller, origins);
 		const error =
 			body.errorCallbackURL === undefined
 				? undefined
-				: allowedReturn(body.errorCallbackURL, caller, origins);
+				: allowedSsoDestination(body.errorCallbackURL, caller, origins);
 		if (!destination || newUser === null || error === null)
 			return json(
 				{
@@ -612,7 +617,9 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 	}
 
 	async function callback(request: Request, providerId: string) {
-		const url = route(request, `/sso/callback/${providerId}`);
+		const url =
+			route(request, `/sso/callback/${providerId}`) ??
+			(platform ? route(request, "/sso/callback") : null);
 		if (
 			request.method !== "GET" ||
 			!url ||
@@ -643,11 +650,15 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 		try {
 			flow = await store.consume(state, providerId);
 			if (!flow) return failure("invalid_state", undefined, true);
-			const destination = allowedReturn(flow.callbackURL, origin, origins);
+			const destination = allowedSsoDestination(
+				flow.callbackURL,
+				origin,
+				origins,
+			);
 			const welcome =
 				flow.newUserURL === undefined
 					? undefined
-					: allowedReturn(flow.newUserURL, origin, origins);
+					: allowedSsoDestination(flow.newUserURL, origin, origins);
 			if (!destination || welcome === null)
 				return failure("invalid_state", flow, true);
 			const reference = flow.serverContext.ssoProviderReference;

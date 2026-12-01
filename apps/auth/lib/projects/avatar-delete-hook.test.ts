@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
 import { APIError } from "better-auth";
 import { getTestInstance } from "better-auth/test";
-import { createAuthOptions } from "../auth";
+import { describe, expect, it, vi } from "vitest";
 import { guardAvatarUserDeletion } from "../avatars/deletion";
+import { createAuthOptions } from "../legacy-auth-fixture";
+
 const origin = "http://localhost:3000";
 describe("owning-realm avatar pre-delete integration", () => {
 	it("the actual user-delete endpoint cannot report deletion while the realm cleanup hook is pending", async () => {

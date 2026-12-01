@@ -24,9 +24,10 @@ import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { createWorkspace } from "../workspaces/repository";
 import { projectManagement } from "./management-plugin";
 import { ownedClerkImportPath } from "./owned-project-clerk-import";
-import { legacyProjectPlatformAuthority } from "./legacy-project-platform-authority";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import { createOwnedProjectRuntimeCandidate } from "./owned-project-runtime-factory";
+import { projectEngineWriterConnectionOptions } from "./project-engine-writer-lease";
+import { createProjectPlatformAuthority } from "./project-platform-authority";
 import type { Project } from "./registry";
 import { projectRegistryPool, provisionProject } from "./registry";
 import { projectSecret } from "./runtime";
@@ -275,9 +276,10 @@ describe.skipIf(!existsSync(fixturePath))(
 			const scoped = new Pool({
 				connectionString: url.href,
 				max: 3,
-				options: `-c search_path=${project.schemaName}`,
+				options: `-c search_path=${project.schemaName} ${projectEngineWriterConnectionOptions(project.id, { writer: "allauth", revision: 1 })}`,
 			});
 			pools.push(scoped);
+			database = scoped;
 			const secret = projectSecret(env, project.id);
 			legacy = await nativeInstance(scoped, path, secret, project, readRoot);
 			owned = createOwnedProjectEngine({
@@ -460,7 +462,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					project,
 					env,
 					policy: defaultAuthPolicy,
-					platformAuthority: legacyProjectPlatformAuthority,
+					platformAuthority: createProjectPlatformAuthority(env),
 					transport: { kind: "direct" },
 					signingSecret: projectSecret(env, project.id),
 					credentialHashSecret: "disposable-clerk-fixture-scoped-scim-secret",

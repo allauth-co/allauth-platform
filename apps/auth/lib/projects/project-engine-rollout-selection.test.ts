@@ -9,8 +9,8 @@ import {
 	developmentEncryptedSamlApprovalsSetting,
 	developmentProjectEngineRevisionsSetting,
 	productionEncryptedSamlApprovalsSetting,
-	readProjectEngineRevisions,
 	readProjectEngineApprovalValue,
+	readProjectEngineRevisions,
 } from "../../scripts/project-engine-rollout-selection.mjs";
 import { platformWorkspaceId } from "../workspaces/types";
 import { projectSamlApprovalValue } from "./project-engine-binding";
@@ -22,6 +22,7 @@ import {
 	projectEnginePreparationRevision,
 	projectEnginePreparedForWriter,
 	projectEngineSelected,
+	projectIngressIP,
 } from "./project-engine-internal-selection";
 
 const firstId = "2462e18a-4970-4e12-821a-780814a5a0cf";
@@ -39,6 +40,108 @@ function binding(id: string) {
 }
 
 describe("project writer rollout selection", () => {
+	it("prepares multiple protected projects with independent revision and provider approvals", () => {
+		const alpha = {
+			...binding(firstId),
+			environment: "development" as const,
+			workspaceId: platformWorkspaceId,
+			projectEngineFenced: false,
+		};
+		const beta = {
+			...alpha,
+			id: secondId,
+			schemaName: binding(secondId).schemaName,
+		};
+		const env = {
+			ALLAUTH_PROJECT_ENGINE_PROTECTED_REVISIONS: JSON.stringify({
+				[firstId]: 0,
+				[secondId]: 4,
+			}),
+			ALLAUTH_PROJECT_ENGINE_PROTECTED_AGENT_BRIDGE_IDS: firstId,
+			ALLAUTH_PROJECT_ENGINE_PROTECTED_AGENT_REPLAY_APPROVALS: JSON.stringify({
+				[firstId]: { proof: "first" },
+			}),
+			ALLAUTH_PROJECT_ENGINE_PROTECTED_SAML_APPROVALS: JSON.stringify({
+				[secondId]: { proof: "second" },
+			}),
+		};
+		expect(projectEnginePreparationRevision(env, alpha)).toBe(0);
+		expect(projectEnginePreparationRevision(env, beta)).toBe(4);
+		expect(projectAgentReplayBridgeSelected(alpha, env)).toBe(true);
+		expect(projectAgentReplayBridgeSelected(beta, env)).toBe(false);
+		expect(projectAgentReplayApprovalValue(alpha, env)).toBe(
+			'{"proof":"first"}',
+		);
+		expect(projectAgentReplayApprovalValue(beta, env)).toBe("");
+		expect(projectSamlApprovalValue(alpha, env)).toBe("");
+		expect(projectSamlApprovalValue(beta, env)).toBe('{"proof":"second"}');
+		expect(
+			projectEnginePreparationRevision(env, { ...beta, workspaceId }),
+		).toBeUndefined();
+		const existingApproval = {
+			ALLAUTH_PROJECT_ENGINE_INTERNAL_ID: firstId,
+			ALLAUTH_PROJECT_ENGINE_AGENT_REPLAY_APPROVAL: '{"proof":"first"}',
+			ALLAUTH_PROJECT_ENGINE_ENCRYPTED_SAML_APPROVAL: '{"proof":"first"}',
+		};
+		const newProject = { ...beta, projectEngineNativeFromCreation: true };
+		expect(projectEnginePreparationRevision(existingApproval, newProject)).toBe(
+			0,
+		);
+		expect(projectAgentReplayApprovalValue(newProject, existingApproval)).toBe(
+			"",
+		);
+		expect(projectSamlApprovalValue(newProject, existingApproval)).toBe("");
+	});
+
+	it("admits a newly fenced realm at creation and requires explicit preparation after rollback", () => {
+		const project = {
+			...binding(firstId),
+			projectEngineNativeFromCreation: true,
+		};
+		for (const realm of [
+			project,
+			{ ...project, environment: "development" as const },
+			{
+				...project,
+				environment: "development" as const,
+				workspaceId: platformWorkspaceId,
+				projectEngineFenced: false,
+			},
+		]) {
+			expect(projectEngineSelected({}, realm)).toBe(true);
+			expect(
+				projectEnginePreparedForWriter({}, realm, {
+					revision: 1,
+					preparing: false,
+				}),
+			).toBe(true);
+			expect(
+				projectEnginePreparedForWriter({}, realm, {
+					revision: 2,
+					preparing: true,
+				}),
+			).toBe(false);
+		}
+		expect(projectEngineSelected({}, { ...project, schemaName: "wrong" })).toBe(
+			false,
+		);
+		expect(
+			projectEngineSelected({}, { ...project, projectEngineFenced: false }),
+		).toBe(false);
+		expect(projectEngineSelected({}, binding(firstId))).toBe(false);
+		expect(
+			projectEnginePreparedForWriter(
+				{
+					[productionProjectEngineRevisionsSetting]: JSON.stringify({
+						[firstId]: 2,
+					}),
+				},
+				project,
+				{ revision: 3, preparing: false },
+			),
+		).toBe(true);
+	});
+
 	it("reads only the exact production project approval from a valid map", () => {
 		const first = { projectId: firstId, revision: 0 };
 		const second = { projectId: secondId, revision: 2 };
@@ -218,4 +321,29 @@ describe("project writer rollout selection", () => {
 				"production project preparation revisions",
 			);
 	});
+});
+
+it("uses only the direct ingress address on project management and SCIM, leaving unsigned tenant routes untrusted", () => {
+	const base = "/api/projects/example/auth";
+	const test = (path: string, headers: Record<string, string>) =>
+		projectIngressIP(
+			new Request("https://auth.example" + base + path, { headers }),
+			base,
+		);
+	for (const path of [
+		"/project-admin/create-user",
+		"/scim/v2/Users",
+		"/control/security",
+	]) {
+		expect(
+			test(path, { "x-real-ip": "192.0.2.1", "x-forwarded-for": "192.0.2.2" }),
+		).toBe("192.0.2.1");
+		expect(
+			test(path, {
+				"x-forwarded-for": "192.0.2.2",
+				"allauth-proxy-ip": "192.0.2.3",
+			}),
+		).toBeNull();
+	}
+	expect(test("/sign-in/email", { "x-real-ip": "192.0.2.1" })).toBeNull();
 });

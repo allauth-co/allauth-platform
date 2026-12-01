@@ -13,7 +13,7 @@ import {
 	it,
 	vi,
 } from "vitest";
-import { createAuth } from "./auth";
+import { createAuth } from "./legacy-auth-fixture";
 import { readPlatformIssuerJwks } from "./platform-issuer-jwks";
 import { createPlatformIssuerSigner } from "./platform-issuer-signing";
 import { postgresDatabase } from "./postgres-database";

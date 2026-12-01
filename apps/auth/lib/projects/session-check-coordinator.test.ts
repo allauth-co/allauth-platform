@@ -1,5 +1,5 @@
-import { APIError } from "better-auth";
 import { describe, expect, it, vi } from "vitest";
+import { httpError } from "../http-error";
 import { createSessionCheckCoordinator } from "./session-check-coordinator";
 
 function deferred<T>() {
@@ -148,7 +148,7 @@ describe("bounded session-check admission cohorts", () => {
 		const coordinator = createSessionCheckCoordinator();
 		const session = vi
 			.fn<() => Promise<Response>>()
-			.mockRejectedValueOnce(new APIError("FORBIDDEN"))
+			.mockRejectedValueOnce(httpError("FORBIDDEN"))
 			.mockRejectedValueOnce(new Error("credential-bearing exception"))
 			.mockResolvedValueOnce(Response.json(null))
 			.mockImplementationOnce(success);

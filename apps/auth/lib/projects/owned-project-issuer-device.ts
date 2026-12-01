@@ -14,6 +14,7 @@ import {
 	createIssuerClientAuthenticator,
 	readIssuerClient,
 } from "./owned-project-issuer-client";
+import { recordIssuerMutation } from "./owned-project-issuer-events";
 import {
 	issuerForm,
 	issuerFormParameters,
@@ -532,6 +533,15 @@ export function createOwnedProjectIssuerDevice(
 				!freshFeatureSession({ user, session })
 			)
 				throw denied();
+			const auditDecision = (errorCode?: string, clientId?: string) =>
+				decision &&
+				recordIssuerMutation(database, "/device/" + decision, {
+					userId: user.id,
+					clientId,
+					errorCode,
+					userAgent: request.headers.get("user-agent") ?? undefined,
+					ipAddress: options.trustedIP(request) ?? undefined,
+				});
 			try {
 				const candidates = deviceUserCodeCandidates(userCode);
 				if (!candidates)
@@ -574,6 +584,7 @@ export function createOwnedProjectIssuerDevice(
 						'UPDATE "deviceCode" SET status=$1 WHERE id=$2',
 						[decision === "approve" ? "approved" : "denied", row.id],
 					);
+					await auditDecision(undefined, row.clientId ?? undefined);
 					return issuerJSON({ success: true });
 				}
 				if (!row.userId && row.status === "pending") {
@@ -597,7 +608,10 @@ export function createOwnedProjectIssuerDevice(
 					resource: resources.length > 1 ? resources : resources[0],
 				});
 			} catch (error) {
-				if (error instanceof ProjectOAuthError) return error.response();
+				if (error instanceof ProjectOAuthError) {
+					await auditDecision(error.code);
+					return error.response();
+				}
 				throw error;
 			}
 		});

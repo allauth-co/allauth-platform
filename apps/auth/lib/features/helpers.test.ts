@@ -182,20 +182,44 @@ describe("device review navigation", () => {
 });
 
 describe("honest public feature inventory", () => {
+	it("shows the management MCP device login and first-party capability inventory", () => {
+		const inventory = featureInventory({});
+		expect(inventory.find((feature) => feature.id === "mcp")).toMatchObject({
+			status: "enabled",
+			installed: true,
+			package: "AllAuth",
+		});
+		expect(
+			inventory.every((feature) => !feature.package.includes("better-auth")),
+		).toBe(true);
+	});
 	/** @see ../../PLUGINS.md */
 	it("reports the selected project's configured email transport without leaking its key", () => {
-		const inventory = featureInventory({
-			ALLAUTH_PROJECT_EXAMPLE_APP_EMAIL_PROVIDER: "resend",
-			ALLAUTH_PROJECT_EXAMPLE_APP_EMAIL_FROM: "security@example.test",
-			ALLAUTH_PROJECT_EXAMPLE_APP_RESEND_API_KEY: "re_private_fixture_key",
-		}, { project: true, projectSlug: "example-app" });
-		expect(inventory.find((row) => row.id === "magic-link")?.status).toBe("enabled");
-		expect(inventory.find((row) => row.id === "email-otp")?.status).toBe("enabled");
+		const inventory = featureInventory(
+			{
+				ALLAUTH_PROJECT_EXAMPLE_APP_EMAIL_PROVIDER: "resend",
+				ALLAUTH_PROJECT_EXAMPLE_APP_EMAIL_FROM: "security@example.test",
+				ALLAUTH_PROJECT_EXAMPLE_APP_RESEND_API_KEY: "re_private_fixture_key",
+			},
+			{ project: true, projectSlug: "example-app" },
+		);
+		expect(inventory.find((row) => row.id === "magic-link")?.status).toBe(
+			"enabled",
+		);
+		expect(inventory.find((row) => row.id === "email-otp")?.status).toBe(
+			"enabled",
+		);
 		expect(JSON.stringify(inventory)).not.toContain("re_private_fixture_key");
 	});
 	it("does not advertise invalid Cloudflare delivery credentials as ready", () => {
-		const inventory = featureInventory({ EMAIL_FROM: "security@example.test", CLOUDFLARE_ACCOUNT_ID: "invalid", CLOUDFLARE_EMAIL_API_TOKEN: "fixture" });
-		expect(inventory.find((row) => row.id === "email-otp")?.status).toBe("provider-required");
+		const inventory = featureInventory({
+			EMAIL_FROM: "security@example.test",
+			CLOUDFLARE_ACCOUNT_ID: "invalid",
+			CLOUDFLARE_EMAIL_API_TOKEN: "fixture",
+		});
+		expect(inventory.find((row) => row.id === "email-otp")?.status).toBe(
+			"provider-required",
+		);
 	});
 	it("reports inactive credential-based integrations without credential values", () => {
 		const inventory = featureInventory({
@@ -214,11 +238,8 @@ describe("honest public feature inventory", () => {
 			"incompatible",
 		);
 	});
-	it("distinguishes project-only guests, staged installed libraries and the broker", () => {
-		const inventory = featureInventory(
-			{},
-			{ project: true, providerLibrariesInstalled: true },
-		);
+	it("distinguishes project-only guests, optional libraries and the broker", () => {
+		const inventory = featureInventory({}, { project: true });
 		expect(inventory.find((row) => row.id === "anonymous")?.status).toBe(
 			"enabled",
 		);
@@ -228,7 +249,7 @@ describe("honest public feature inventory", () => {
 		expect(inventory.find((row) => row.id === "generic-oauth")?.status).toBe(
 			"enabled",
 		);
-		expect(inventory.find((row) => row.id === "stripe")?.installed).toBe(true);
+		expect(inventory.find((row) => row.id === "stripe")?.installed).toBe(false);
 		expect(inventory.find((row) => row.id === "stripe")?.status).toBe(
 			"provider-required",
 		);

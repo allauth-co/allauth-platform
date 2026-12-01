@@ -14,7 +14,7 @@ export async function readPlatformIssuerContext(
 	const serialized = new URL(request.url).searchParams.toString();
 	const { signingSecret } = readLegacyProjectKeyring(
 		setting(env, "ALLAUTH_AUTH_SECRET"),
-		setting(env, "BETTER_AUTH_SECRETS"),
+		setting(env, "ALLAUTH_AUTH_SECRETS"),
 	);
 	const signed = readSignedProjectIssuerQuery(serialized, signingSecret);
 	if (!signed)

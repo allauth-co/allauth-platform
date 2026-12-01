@@ -4,7 +4,6 @@ import { symmetricEncrypt } from "better-auth/crypto";
 import type { Kysely } from "kysely";
 import type { Pool } from "pg";
 import { expect } from "vitest";
-import { createAuthOptions } from "../auth";
 import type { AuthPolicy } from "../auth-policy/policy";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import {
@@ -13,6 +12,7 @@ import {
 } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhook-delivery";
 import { deliverPendingWebhooks } from "../control/webhook-delivery";
+import { createAuthOptions } from "../legacy-auth-fixture";
 
 type ScopedDatabase = Kysely<Record<string, Record<string, unknown>>>;
 type Dispatch = (request: Request) => Promise<Response>;

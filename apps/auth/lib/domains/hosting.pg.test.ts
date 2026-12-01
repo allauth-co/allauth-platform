@@ -1,8 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { AuthContext } from "@better-auth/core";
-import { runWithEndpointContext } from "@better-auth/core/context";
 import { hash } from "bcryptjs";
 import { admin } from "better-auth/plugins";
 import { getTestInstance } from "better-auth/test";
@@ -31,21 +29,21 @@ import {
 import { proxy } from "../../proxy";
 import { createAllAuthClient } from "../../sdk/client";
 import { createAllAuthProxy } from "../../sdk/next";
-import type { AuthInstance } from "../api";
-import { auth, withAuthEngine } from "../auth";
+import { withAuthEngine } from "../auth";
 import { portalBranding } from "../branding/portal";
 import { defaultApplicationBranding } from "../branding/validation";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import type { AuthEnvironment } from "../configuration";
-import { defaultSecurityPolicy } from "../control/security";
+import { defaultSecurityPolicy } from "../control/security-policy";
 import type { ControlDatabase } from "../control/types";
 import { discoveryDocument } from "../discovery";
-import { createPlatformIssuer } from "../platform-issuer";
 import { readPlatformIssuerContext } from "../platform-issuer-context";
 import { closePlatformIssuerRuntime } from "../platform-issuer-runtime";
 import { createPlatformIssuerSessionReader } from "../platform-issuer-session";
 import { openLegacyMfaRecord } from "../projects/legacy-mfa-record";
+import { readLegacyProjectKeyring } from "../projects/legacy-project-keyring";
 import { ownedProjectIssuerMetadata } from "../projects/owned-project-issuer-metadata";
+import { projectEngineWriterConnectionOptions } from "../projects/project-engine-writer-lease";
 import { projectProxySecret } from "../projects/proxy";
 import { consumeProjectRecoveryCode } from "../projects/recovery-code-store";
 import type { Project } from "../projects/registry";
@@ -53,8 +51,6 @@ import { projectRegistryPool, provisionProject } from "../projects/registry";
 import {
 	closeProjectInstances,
 	projectSecret,
-	withHostedProjectAuth,
-	withProjectAuth,
 	withProjectAuthEngine,
 } from "../projects/runtime";
 import { readProjectSessionPrincipal } from "../projects/session-principal";
@@ -73,8 +69,8 @@ import {
 	portalSession,
 	requestHostedBinding,
 	resolveHostedBinding,
-	withPortalHeaders,
-	withPortalRequest,
+	withPortalAuthEngine,
+	withPortalHeadersEngine,
 } from "./hosting";
 
 vi.mock("next/server", async (importOriginal) => ({
@@ -108,7 +104,19 @@ describe.skipIf(!existsSync(fixturePath))(
 		const databaseName = `allauth_hosted_${randomUUID().replaceAll("-", "")}`;
 		let operator: Pool | undefined;
 		let registry: Pool | undefined;
-		let platformDatabase: ControlDatabase | undefined;
+		const projectPools = new Map<string, Pool>();
+		function fixtureProjectPool(project: Project) {
+			let pool = projectPools.get(project.id);
+			if (!pool) {
+				pool = new Pool({
+					connectionString: String(env.DATABASE_URL),
+					max: 2,
+					options: `-c search_path=${project.schemaName} ${projectEngineWriterConnectionOptions(project.id, { writer: "allauth", revision: 1 })}`,
+				});
+				projectPools.set(project.id, pool);
+			}
+			return pool;
+		}
 		let env: AuthEnvironment;
 		let database: ControlDatabase;
 		let native: Awaited<ReturnType<typeof setupNative>>;
@@ -168,36 +176,65 @@ describe.skipIf(!existsSync(fixturePath))(
 			});
 		}
 		async function seed(
-			instance: AuthInstance,
+			project: Project,
 			name: string,
 			email = sharedEmail,
 			passwordHash?: string,
 		) {
-			const context = await instance.$context;
-			// Native Better Auth intentionally skips origin checks under NODE_ENV=test.
-			// Re-enable the production context defaults for this actual HTTP proof.
-			context.skipOriginCheck = false;
-			context.skipCSRFCheck = false;
-			return runWithEndpointContext(
-				{
-					context: context as unknown as AuthContext,
-					path: "/local-fixture-seed",
-					headers: new Headers(),
-				},
-				async () => {
-					const user = await context.internalAdapter.createUser(
-						{ email, name, emailVerified: true },
-						{ method: "admin" },
-					);
-					await context.internalAdapter.linkAccount({
-						providerId: "credential",
-						accountId: user.id,
-						userId: user.id,
-						password: passwordHash ?? (await context.password.hash(password)),
-					});
-					return user.id;
+			const id = randomUUID();
+			const pool = fixtureProjectPool(project);
+			await pool.query(
+				'INSERT INTO "user" (id,name,email,"emailVerified") VALUES ($1,$2,$3,true)',
+				[id, name, email],
+			);
+			await pool.query(
+				'INSERT INTO account (id,"accountId","userId","providerId",password,"updatedAt") VALUES ($1,$2,$2,\'credential\',$3,NOW())',
+				[
+					randomUUID(),
+					id,
+					passwordHash ?? (await clerkCompatiblePasswords.hash(password)),
+				],
+			);
+			return id;
+		}
+		async function appSignIn(project: Project, email: string, ip: string) {
+			const previous = globalThis.fetch;
+			const bff = createAllAuthProxy({
+				project: project.slug,
+				appOrigin: project.primaryOrigin,
+				allauthURL: platformOrigin,
+				proxySecret: projectProxySecret(project, env),
+				getClientIP: () => ip,
+			});
+			vi.stubGlobal(
+				"fetch",
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const request = new Request(input, init);
+					if (
+						request.url ===
+						`${platformOrigin}/api/projects/${project.slug}/auth/sign-in/email`
+					)
+						return projectPOST(request, {
+							params: Promise.resolve({ slug: project.slug }),
+						});
+					return previous(input, init);
 				},
 			);
+			try {
+				return await bff(
+					new Request(`${project.primaryOrigin}/api/allauth/sign-in/email`, {
+						method: "POST",
+						headers: {
+							origin: project.primaryOrigin,
+							"content-type": "application/json",
+						},
+						body: JSON.stringify({ email, password }),
+					}),
+					{ params: Promise.resolve({ all: ["sign-in", "email"] }) },
+				);
+			} finally {
+				vi.stubGlobal("fetch", previous);
+			}
 		}
 		async function login(project: Project, ip?: string) {
 			const response = await nativePOST(
@@ -299,14 +336,9 @@ describe.skipIf(!existsSync(fixturePath))(
 					);
 				},
 			);
-			const platformStorage = (await auth.$context).options.database;
-			if (
-				platformStorage &&
-				typeof platformStorage === "object" &&
-				"db" in platformStorage
-			) {
-				platformDatabase = platformStorage.db as ControlDatabase;
-			}
+			await registry.query(
+				"SELECT public.allauth_switch_platform_issuer_writer('legacy',0,'allauth')",
+			);
 			native = await setupNative();
 			const root = await native.auth.api.signUpEmail({
 				body: { email: sharedEmail, name: "Platform identity", password },
@@ -368,7 +400,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				{ workspaceId: workspace.id, principal },
 			);
 			for (const project of [alpha, beta]) {
-				await registry.query(
+				await fixtureProjectPool(project).query(
 					`INSERT INTO "${project.schemaName}"."allauthSecurityPolicy" (id,policy) VALUES ('default',$1::jsonb)`,
 					[
 						JSON.stringify({
@@ -377,12 +409,7 @@ describe.skipIf(!existsSync(fixturePath))(
 						}),
 					],
 				);
-				const id = await withHostedProjectAuth(
-					project,
-					host(project),
-					(instance) => seed(instance, project.name),
-					env,
-				);
+				const id = await seed(project, project.name);
 				if (project.id === alpha.id) alphaUserId = id;
 				else betaUserId = id;
 			}
@@ -392,7 +419,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				const results = await Promise.allSettled([
 					closePlatformIssuerRuntime(),
 					closeProjectInstances(),
-					platformDatabase?.destroy(),
+					...Array.from(projectPools.values(), (pool) => pool.end()),
 					database?.destroy(),
 					registry?.end(),
 				]);
@@ -529,27 +556,26 @@ describe.skipIf(!existsSync(fixturePath))(
 			);
 			expect(filtered.has("authorization")).toBe(false);
 			expect(filtered.get("x-real-ip")).toBe("192.0.2.84");
-			await withPortalRequest(
+			await withPortalAuthEngine(
 				await signedRequest(host(alpha), "/api/auth/get-session", {
 					headers: {
 						cookie: rootCookie,
 						authorization: "Bearer root-identity",
 					},
 				}),
-				async (instance, _env, request, selected) => {
+				async (engine, _env, request, selected) => {
 					expect(selected?.project.id).toBe(alpha.id);
 					expect(new URL(request.url).origin).toBe(`https://${host(alpha)}`);
 					expect(request.headers.has("cookie")).toBe(false);
 					expect(request.headers.has("authorization")).toBe(false);
-					expect((await instance.$context).baseURL).toBe(
-						`https://${host(alpha)}/api/auth`,
-					);
 					expect(
-						await instance.api.getSession({
-							headers: request.headers,
-							query: { disableCookieCache: true },
-						}),
-					).toBeNull();
+						(
+							(await (await engine.readIssuerMetadata("openid")).json()) as {
+								issuer: string;
+							}
+						).issuer,
+					).toBe(`https://${host(alpha)}/api/auth`);
+					expect(await engine.readPrincipal(request.headers)).toBeNull();
 				},
 			);
 		});
@@ -777,7 +803,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				});
 				expect(await read(foreign, db)).toBeNull();
 			} finally {
-				await db.query(
+				await fixtureProjectPool(alpha).query(
 					`DELETE FROM "${alpha.schemaName}"."session" WHERE id=$1`,
 					[projectPrincipal?.session.id],
 				);
@@ -844,7 +870,7 @@ describe.skipIf(!existsSync(fixturePath))(
 
 		it("exchanges an installed authorization code and rotates its grant across the shared issuer rollback", async () => {
 			const db = projectRegistryPool(env);
-			const candidate = createPlatformIssuer(db, env);
+			const candidate = await withAuthEngine(async (engine) => engine);
 			const clientId = randomUUID();
 			const callback = "https://shared-rollback.fixture.example/callback";
 			const verifier = "v".repeat(43);
@@ -1054,7 +1080,6 @@ describe.skipIf(!existsSync(fixturePath))(
 						}),
 					}),
 				);
-			let active = false;
 			try {
 				const original = await authorization(params, rootCookie);
 				const oldCode = new URL(
@@ -1062,10 +1087,6 @@ describe.skipIf(!existsSync(fixturePath))(
 					platformOrigin,
 				).searchParams.get("code");
 				expect(oldCode).toBeTruthy();
-				await db.query(
-					"SELECT * FROM public.allauth_switch_platform_issuer_writer('legacy',0,'allauth')",
-				);
-				active = true;
 				const consumed = await exchange(oldCode!);
 				expect(consumed.status, await consumed.clone().text()).toBe(200);
 				const initial = await authorization(params);
@@ -1110,17 +1131,11 @@ describe.skipIf(!existsSync(fixturePath))(
 				await db.query(
 					"SELECT * FROM public.allauth_switch_platform_issuer_writer('allauth',1,'legacy')",
 				);
-				active = false;
-				const restored = await exchange(newCode!);
-				expect(restored.status, await restored.clone().text()).toBe(200);
+				const stopped = await exchange(newCode!);
+				expect(stopped.status).toBe(503);
 			} finally {
-				if (active)
-					await db.query(
-						"SELECT * FROM public.allauth_switch_platform_issuer_writer('allauth',1,'legacy')",
-					);
-				// The entire database is synthetic. Restore its original revision for the other route fixtures.
 				await db.query(
-					`UPDATE public."allauthPlatformIssuerWriter" SET writer='legacy',revision=0 WHERE singleton`,
+					"SELECT public.allauth_switch_platform_issuer_writer('legacy',2,'allauth')",
 				);
 				await db.query(
 					`UPDATE public."account" SET password=$2 WHERE "userId"=$1 AND "providerId"='credential'`,
@@ -1138,7 +1153,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			const accessToken = "hosted-fixture-opaque-token";
 			const digest = (value: string) =>
 				createHash("sha256").update(value).digest("base64url");
-			const database = projectRegistryPool(env);
+			const database = fixtureProjectPool(alpha);
 			await database.query(
 				`INSERT INTO "${alpha.schemaName}"."oauthClient" (id,"clientId","clientSecret","redirectUris","tokenEndpointAuthMethod")
 			 VALUES ($1,$2,$3,'[]','client_secret_basic')`,
@@ -1201,21 +1216,22 @@ describe.skipIf(!existsSync(fixturePath))(
 				expect(response.status).toBe(200);
 				expect(await response.json()).toEqual(hostedDocument);
 			}
-			await withProjectAuth(
+			await withProjectAuthEngine(
 				alpha.slug,
-				async (instance) => {
-					const basePath = `/api/projects/${alpha.slug}/auth`;
-					const candidate = ownedProjectIssuerMetadata({
+				async ({ engine }) => {
+					const expected = ownedProjectIssuerMetadata({
 						origin: platformOrigin,
-						basePath,
+						basePath: `/api/projects/${alpha.slug}/auth`,
 						slug: alpha.slug,
 					});
-					expect(candidate).toEqual(
-						discoveryDocument(await instance.api.getOpenIdConfig()),
-					);
-					expect(candidate).toEqual(
-						discoveryDocument(await instance.api.getOAuthServerConfig()),
-					);
+					for (const kind of ["openid", "oauth"] as const)
+						expect(
+							discoveryDocument(
+								(await (
+									await engine.readIssuerMetadata(kind)
+								).json()) as Parameters<typeof discoveryDocument>[0],
+							),
+						).toEqual(expected);
 				},
 				env,
 			);
@@ -1311,32 +1327,22 @@ describe.skipIf(!existsSync(fixturePath))(
 					),
 			).toBe(true);
 			const identifier = `auth-state:${authorization.searchParams.get("state")}`;
-			await withHostedProjectAuth(
-				alpha,
-				host(alpha),
-				async (instance) => {
-					const state = await (
-						await instance.$context
-					).internalAdapter.findVerificationValue(identifier);
-					expect(Boolean(state)).toBe(true);
-					expect(
-						JSON.parse(state!.value) as { callbackURL: string },
-					).toMatchObject({ callbackURL: `https://${host(alpha)}/account` });
-				},
-				env,
+			const state = await fixtureProjectPool(alpha).query(
+				"SELECT value FROM verification WHERE identifier=$1",
+				[identifier],
 			);
-			await withHostedProjectAuth(
-				beta,
-				host(beta),
-				async (instance) => {
-					expect(
-						await (
-							await instance.$context
-						).internalAdapter.findVerificationValue(identifier),
-					).toBeNull();
-				},
-				env,
-			);
+			expect(JSON.parse(state.rows[0].value)).toMatchObject({
+				callbackURL: `https://${host(alpha)}/account`,
+			});
+			expect(
+				(
+					await fixtureProjectPool(beta).query(
+						"SELECT id FROM verification WHERE identifier=$1",
+						[identifier],
+					)
+				).rowCount,
+			).toBe(0);
+
 			expect(
 				await (
 					await native.auth.$context
@@ -1380,24 +1386,31 @@ describe.skipIf(!existsSync(fixturePath))(
 					new Headers({ cookie: rootCookie, [portalHeader]: proof }),
 				),
 			).toBeNull();
-			await withPortalHeaders(headers, async (instance, bound, selected) => {
-				expect(selected?.project.id).toBe(alpha.id);
-				const names = (bound.get("cookie") || "")
-					.split(";")
-					.map((value) => value.trim().split("=", 1)[0]);
-				expect(names).toContain(
-					`__Secure-allauth_project_${alpha.slug}.session_token`,
-				);
-				expect(
-					names.every((name) =>
-						name?.startsWith(`__Secure-allauth_project_${alpha.slug}.`),
-					),
-				).toBe(true);
-				expect(names).not.toContain("better-auth.last_used_login_method");
-				expect((await instance.$context).baseURL).toBe(
-					`https://${host(alpha)}/api/auth`,
-				);
-			});
+			await withPortalHeadersEngine(
+				headers,
+				async (engine, bound, selected) => {
+					expect(selected?.project.id).toBe(alpha.id);
+					const names = (bound.get("cookie") || "")
+						.split(";")
+						.map((value) => value.trim().split("=", 1)[0]);
+					expect(names).toContain(
+						`__Secure-allauth_project_${alpha.slug}.session_token`,
+					);
+					expect(
+						names.every((name) =>
+							name?.startsWith(`__Secure-allauth_project_${alpha.slug}.`),
+						),
+					).toBe(true);
+					expect(names).not.toContain("better-auth.last_used_login_method");
+					expect(
+						(
+							(await (await engine.readIssuerMetadata("openid")).json()) as {
+								issuer: string;
+							}
+						).issuer,
+					).toBe(`https://${host(alpha)}/api/auth`);
+				},
+			);
 			await expect(
 				portalSession(
 					new Headers({ cookie: alphaCookie, [portalHeader]: "forged" }),
@@ -1481,7 +1494,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			).toBe(401);
 		});
 
-		it("compares selected development sessions and preserves hosted organization invitation authority", async () => {
+		it("reads application and hosted sessions and preserves hosted organization invitation authority", async () => {
 			const workspacePrincipal = await requireWorkspacePrincipal(
 				new Headers({ cookie: rootCookie }),
 				env,
@@ -1515,12 +1528,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			const info = vi.spyOn(console, "info").mockImplementation(() => {});
 			const previousFetch = globalThis.fetch;
 			try {
-				const userId = await withHostedProjectAuth(
-					project,
-					host(project),
-					(instance) => seed(instance, project.name),
-					env,
-				);
+				const userId = await seed(project, project.name);
 				const hostedLogin = await nativePOST(
 					await signedRequest(host(project), "/api/auth/sign-in/email", {
 						method: "POST",
@@ -1543,21 +1551,10 @@ describe.skipIf(!existsSync(fixturePath))(
 				expect(await foreign.json()).toBeNull();
 
 				const base = `${platformOrigin}/api/projects/${project.slug}/auth`;
-				const directLogin = await withProjectAuth(
-					project.slug,
-					(instance) =>
-						instance.handler(
-							new Request(`${base}/sign-in/email`, {
-								method: "POST",
-								headers: {
-									"content-type": "application/json",
-									origin: platformOrigin,
-									"x-real-ip": "203.0.113.39",
-								},
-								body: JSON.stringify({ email: sharedEmail, password }),
-							}),
-						),
-					env,
+				const directLogin = await appSignIn(
+					project,
+					sharedEmail,
+					"203.0.113.39",
 				);
 				expect(directLogin.status).toBe(200);
 				const proxyCookie = cookies(directLogin);
@@ -1639,23 +1636,7 @@ describe.skipIf(!existsSync(fixturePath))(
 							),
 						)
 					).status,
-				).toBe(404);
-
-				const comparisons = info.mock.calls
-					.map(([message]) => message)
-					.filter(
-						(message): message is string =>
-							typeof message === "string" &&
-							message.includes("allauth.project_session_shadow"),
-					)
-					.map((message) => JSON.parse(message) as unknown);
-				expect(comparisons).toEqual(
-					Array.from({ length: 4 }, () => ({
-						event: "allauth.project_session_shadow",
-						projectId: project.id,
-						outcome: "match",
-					})),
-				);
+				).toBe(200);
 
 				const organizationUI = async (
 					endpoint: string,
@@ -1687,11 +1668,10 @@ describe.skipIf(!existsSync(fixturePath))(
 				).toMatchObject([{ id: organization.id }]);
 
 				const recipientEmail = "hosted-invitation-recipient@fixture.example";
-				const recipient = await withHostedProjectAuth(
+				const recipient = await seed(
 					project,
-					host(project),
-					(instance) => seed(instance, "Invitation recipient", recipientEmail),
-					env,
+					"Invitation recipient",
+					recipientEmail,
 				);
 				const recipientLogin = await nativePOST(
 					await signedRequest(host(project), "/api/auth/sign-in/email", {
@@ -1702,7 +1682,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				expect(recipientLogin.status).toBe(200);
 				const recipientCookie = cookies(recipientLogin);
 				const inviteId = randomUUID();
-				await projectRegistryPool(env).query(
+				await fixtureProjectPool(project).query(
 					`INSERT INTO "${project.schemaName}".invitation (id,"organizationId",email,role,status,"expiresAt","inviterId") VALUES ($1,$2,$3,'member','pending',now()+interval '1 hour',$4)`,
 					[inviteId, organization.id, recipientEmail, userId],
 				);
@@ -1861,12 +1841,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				}
 				return response;
 			};
-			const userId = await withHostedProjectAuth(
-				alpha,
-				host(alpha),
-				(instance) => seed(instance, "Recovery fixture", email),
-				env,
-			);
+			const userId = await seed(alpha, "Recovery fixture", email);
 			expect(
 				(await request("/sign-in/email", { email, password })).status,
 			).toBe(200);
@@ -1883,27 +1858,28 @@ describe.skipIf(!existsSync(fixturePath))(
 					[userId],
 				)
 			).rows[0]!;
-			const { keys, code } = await withHostedProjectAuth(
-				alpha,
-				host(alpha),
-				async (instance) => {
-					const { secretConfig } = await instance.$context;
-					const keys =
-						typeof secretConfig === "string"
-							? { secret: secretConfig }
-							: secretConfig;
-					const secret = openLegacyMfaRecord(factor.secret, keys);
-					const { code } = await instance.api.generateTOTP({
-						body: { secret },
-					});
-					return { keys, code };
-				},
-				env,
+			const { encryptionKeys: keys } = readLegacyProjectKeyring(
+				projectSecret(env, alpha.id),
+				undefined,
 			);
+			const secret = openLegacyMfaRecord(factor.secret, keys);
+			const counter = new Uint8Array(8);
+			new DataView(counter.buffer).setBigUint64(
+				0,
+				BigInt(Math.floor(Date.now() / 30_000)),
+			);
+			const digest = createHmac("sha1", secret).update(counter).digest();
+			const code = String(
+				(digest.readUInt32BE(digest[19]! & 15) & 0x7fff_ffff) % 1_000_000,
+			).padStart(6, "0");
 			expect((await request("/two-factor/verify-totp", { code })).status).toBe(
 				200,
 			);
 			const transactions = new Pool({
+				options: projectEngineWriterConnectionOptions(alpha.id, {
+					writer: "allauth",
+					revision: 1,
+				}),
 				connectionString: String(env.DATABASE_URL),
 				max: 2,
 			});
@@ -2086,29 +2062,10 @@ describe.skipIf(!existsSync(fixturePath))(
 		it("reads and revokes a legacy project session through the engine and isolates its admission store", async () => {
 			const email = "clerk-import@hosted.fixture.example";
 			const passwordHash = await hash(password, 4);
-			const userId = await withProjectAuth(
-				alpha.slug,
-				(instance) => seed(instance, "Imported fixture", email, passwordHash),
-				env,
-			);
+			const userId = await seed(alpha, "Imported fixture", email, passwordHash);
 			const base = `${platformOrigin}/api/projects/${alpha.slug}/auth`;
 			async function legacySessionHeaders() {
-				const legacyLogin = await withProjectAuth(
-					alpha.slug,
-					(instance) =>
-						instance.handler(
-							new Request(`${base}/sign-in/email`, {
-								method: "POST",
-								headers: {
-									"content-type": "application/json",
-									"x-real-ip": "203.0.113.32",
-									origin: platformOrigin,
-								},
-								body: JSON.stringify({ email, password }),
-							}),
-						),
-					env,
-				);
+				const legacyLogin = await appSignIn(alpha, email, "203.0.113.32");
 				expect(legacyLogin.status).toBe(200);
 				return new Headers({
 					cookie: cookies(legacyLogin),
@@ -2146,7 +2103,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					});
 					const expiring = await probe(alpha, expiredHeaders);
 					expect(expiring?.user.id).toBe(userId);
-					const expiredSession = await registry.query(
+					const expiredSession = await fixtureProjectPool(alpha).query(
 						`UPDATE "${alpha.schemaName}"."session" SET "expiresAt" = NOW() - INTERVAL '1 minute' WHERE id = $1`,
 						[expiring!.session.id],
 					);
