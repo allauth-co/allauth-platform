@@ -1,20 +1,17 @@
-import { APIError } from "better-auth";
 import * as z from "zod";
-import type { AuthInstance } from "../api";
-import { getAuthEnvironment, withAuth, withAuthEngine } from "../auth";
+import { withAuthEngine } from "../auth";
 import type { AuthEngine } from "../auth-engine";
+import { getAuthEnvironment } from "../auth-environment";
 import { authPolicyRepository } from "../auth-policy/storage";
 import type { AuthEnvironment } from "../configuration";
 import { setting } from "../configuration";
+import { httpError, isHttpError } from "../http-error";
 import { readPlatformIssuerMetadata } from "../issuer-metadata";
 import { readPlatformIssuerContext } from "../platform-issuer-context";
 import { createPlatformIssuerSessionReader } from "../platform-issuer-session";
 import type { Project } from "../projects/registry";
 import { getProject, projectRegistryPool } from "../projects/registry";
-import {
-	withHostedProjectAuth,
-	withHostedProjectAuthEngine,
-} from "../projects/runtime";
+import { withHostedProjectAuthEngine } from "../projects/runtime";
 import {
 	edgeHeaders,
 	portalHeader,
@@ -51,7 +48,7 @@ export async function resolveHostedBinding(
 				hostname,
 			};
 		} catch (error) {
-			if (error instanceof APIError) return null;
+			if (isHttpError(error)) return null;
 			throw error;
 		}
 	}
@@ -90,12 +87,12 @@ export async function requestHostedBinding(
 		setting(env, "ALLAUTH_EDGE_SECRET"),
 	);
 	if (!edge)
-		throw new APIError("FORBIDDEN", {
+		throw httpError("FORBIDDEN", {
 			message: "Invalid authentication gateway request.",
 		});
 	const binding = await resolveHostedBinding(edge.hostname, env);
 	if (!binding)
-		throw new APIError("NOT_FOUND", {
+		throw httpError("NOT_FOUND", {
 			message: "Authentication hostname is not active.",
 		});
 	return { binding, headers: hostedHeaders(request.headers, binding, edge.ip) };
@@ -158,28 +155,6 @@ async function bindPortalRequest(
 	return { env, request: bound, binding: hosted.binding };
 }
 
-export async function withPortalRequest<T>(
-	request: Request,
-	callback: (
-		instance: AuthInstance,
-		env: AuthEnvironment,
-		request: Request,
-		binding: HostedBinding | null,
-	) => Promise<T>,
-): Promise<T> {
-	const { env, request: bound, binding } = await bindPortalRequest(request);
-	if (!binding)
-		return withAuth((instance, environment) =>
-			callback(instance, environment, bound, null),
-		);
-	return withHostedProjectAuth(
-		binding.project,
-		binding.hostname,
-		(instance, environment) => callback(instance, environment, bound, binding),
-		env,
-	);
-}
-
 /** The engine is selected only after verifying the gateway envelope and hostname. */
 export async function withPortalAuthEngine<T>(
 	request: Request,
@@ -218,9 +193,15 @@ export async function withPortalAuthDispatch<T>(
 		binding: HostedBinding | null,
 	) => Promise<T>,
 ): Promise<T> {
-	const { env, request: bound, binding } = await bindPortalRequest(request, true);
+	const {
+		env,
+		request: bound,
+		binding,
+	} = await bindPortalRequest(request, true);
 	if (!binding) {
-		const { dispatchPlatformRequest } = await import("../platform-auth-dispatch");
+		const { dispatchPlatformRequest } = await import(
+			"../platform-auth-dispatch"
+		);
 		return callback(
 			(input) => dispatchPlatformRequest(input, env),
 			env,
@@ -269,7 +250,7 @@ async function bindPortalHeaders(headers: Headers) {
 	const proof = headers.get(portalHeader);
 	if (!proof) {
 		if (edgeHeaders.some((name) => headers.has(name)))
-			throw new APIError("FORBIDDEN");
+			throw httpError("FORBIDDEN");
 		return null;
 	}
 	const env = await getAuthEnvironment();
@@ -278,27 +259,8 @@ async function bindPortalHeaders(headers: Headers) {
 		setting(env, "ALLAUTH_EDGE_SECRET"),
 	);
 	const binding = hostname ? await resolveHostedBinding(hostname, env) : null;
-	if (!binding) throw new APIError("FORBIDDEN");
+	if (!binding) throw httpError("FORBIDDEN");
 	return { binding, env, headers: hostedHeaders(headers, binding) };
-}
-
-export async function withPortalHeaders<T>(
-	headers: Headers,
-	callback: (
-		instance: AuthInstance,
-		headers: Headers,
-		binding: HostedBinding | null,
-	) => Promise<T>,
-): Promise<T> {
-	const bound = await bindPortalHeaders(headers);
-	if (!bound) return withAuth((instance) => callback(instance, headers, null));
-	const { binding, env } = bound;
-	return withHostedProjectAuth(
-		binding.project,
-		binding.hostname,
-		(instance) => callback(instance, bound.headers, binding),
-		env,
-	);
 }
 
 export async function withPortalHeadersEngine<T>(

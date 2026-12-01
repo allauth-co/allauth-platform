@@ -1,28 +1,24 @@
-import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
-import { APIError } from "better-auth";
-import type { AuthInstance } from "./api";
 import type { AuthEnvironment } from "./configuration";
-import { authConfiguration, authOrigin } from "./configuration";
+import { authConfiguration, authOrigin, setting } from "./configuration";
+import { httpError } from "./http-error";
+import { readLegacyProjectKeyring } from "./projects/legacy-project-keyring";
+import { readSignedProjectIssuerQuery } from "./projects/owned-project-issuer-authorization-query";
 
 /** Validate the native authorization request before choosing a platform login strategy. */
 export async function brokerLogin(
 	request: Request,
-	instance: AuthInstance,
 	env: AuthEnvironment,
-	dispatch: (request: Request) => Promise<Response> = (input) =>
-		instance.handler(input),
+	clientExists: (clientId: string) => Promise<boolean>,
+	dispatch: (request: Request) => Promise<Response>,
 ): Promise<Response> {
 	const query = new URL(request.url).searchParams;
 	const serialized = query.toString();
-	if (
-		!(await verifyOAuthQueryParams(
-			serialized,
-			(
-				await instance.$context
-			).secret,
-		))
-	)
-		throw new APIError("BAD_REQUEST", {
+	const { signingSecret } = readLegacyProjectKeyring(
+		setting(env, "ALLAUTH_AUTH_SECRET"),
+		setting(env, "ALLAUTH_AUTH_SECRETS"),
+	);
+	if (!readSignedProjectIssuerQuery(serialized, signingSecret))
+		throw httpError("BAD_REQUEST", {
 			message: "The authorization request is invalid or expired.",
 		});
 	const clientId = query.get("client_id");
@@ -31,13 +27,13 @@ export async function brokerLogin(
 		query.getAll("client_id").length !== 1 ||
 		query.getAll("redirect_uri").length !== 1
 	)
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "The authorization request contains invalid client fields.",
 		});
-	await instance.api.getOAuthClientPublicPrelogin({
-		headers: request.headers,
-		body: { client_id: clientId, oauth_query: serialized },
-	});
+	if (!(await clientExists(clientId)))
+		throw httpError("NOT_FOUND", {
+			message: "The OAuth client is unavailable.",
+		});
 	const origin = authOrigin(env);
 	const hints = query.getAll("idp_hint");
 	const responseHeaders = new Headers({
@@ -55,11 +51,11 @@ export async function brokerLogin(
 		hints[0] !== "google" ||
 		!query.getAll("ba_param").includes("idp_hint")
 	)
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "The requested sign-in provider is invalid.",
 		});
 	if (!authConfiguration(env).google)
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "Google sign-in is not available.",
 		});
 	// This is a server-owned initiation after signed-request and native-client
@@ -88,7 +84,7 @@ export async function brokerLogin(
 	);
 	// Keep the native handler's rate-limit and security rejection authoritative.
 	if (!native.ok)
-		throw new APIError(
+		throw httpError(
 			native.status === 429 ? "TOO_MANY_REQUESTS" : "BAD_GATEWAY",
 			{ message: "Google sign-in could not be started. Please try again." },
 		);
@@ -99,7 +95,7 @@ export async function brokerLogin(
 		!("url" in result) ||
 		typeof result.url !== "string"
 	)
-		throw new APIError("BAD_GATEWAY", {
+		throw httpError("BAD_GATEWAY", {
 			message: "Google sign-in returned no authorization destination.",
 		});
 	const destination = new URL(result.url);
@@ -112,7 +108,7 @@ export async function brokerLogin(
 		destination.searchParams.get("redirect_uri") !==
 			`${origin}/api/auth/callback/google`
 	)
-		throw new APIError("BAD_GATEWAY", {
+		throw httpError("BAD_GATEWAY", {
 			message: "Google sign-in returned an invalid authorization destination.",
 		});
 	for (const cookie of native.headers.getSetCookie())

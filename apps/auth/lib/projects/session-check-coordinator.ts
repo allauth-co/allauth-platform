@@ -1,4 +1,4 @@
-import { APIError } from "better-auth";
+import { isHttpError } from "../http-error";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
 
 interface Snapshot {
@@ -223,7 +223,7 @@ export function createSessionCheckCoordinator(
 						} catch (error) {
 							try {
 								const failure =
-									error instanceof APIError && error.statusCode < 500
+									isHttpError(error) && error.statusCode < 500
 										? normalizedFailure(
 												Response.json(
 													error.body ?? {

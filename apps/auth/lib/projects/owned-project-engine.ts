@@ -27,6 +27,12 @@ import { oauthBrowserReturnPath } from "../oauth-browser";
 import type { ProjectEmailAliasMap } from "../project-email-alias-config";
 import { reservedProjectEmailError } from "../project-email-alias-config";
 import type { NativePasskeyCapability } from "../project-native-passkeys";
+import {
+	credentialCookiePrefix,
+	credentialNamespace,
+	credentialRoute,
+	platformCredentialRealm,
+} from "./credential-realm";
 import type { LegacyMfaKeys } from "./legacy-mfa-record";
 import {
 	readLegacyServerSessionBearer,
@@ -35,19 +41,17 @@ import {
 import { createOwnedProjectMfa } from "./owned-mfa";
 import { createOwnedMfaEnrollment } from "./owned-mfa-enrollment";
 import { createOwnedProjectPasskeyHttp } from "./owned-passkey-http";
-import { ownedCallbackFailureCode } from "./owned-project-callback-failure";
 import type { OwnedProjectAccountDeletionOptions } from "./owned-project-account-deletion";
 import { createOwnedProjectAccountDeletion } from "./owned-project-account-deletion";
 import type { ProjectAccountLinkOptions } from "./owned-project-account-links";
 import type { OwnedProjectAdminDeletionOptions } from "./owned-project-admin-deletion";
 import { createOwnedProjectAdminDeletion } from "./owned-project-admin-deletion";
 import { createOwnedProjectAdminUsers } from "./owned-project-admin-users";
+import { createOwnedProjectAgentHosts } from "./owned-project-agent-hosts";
 import {
 	createOwnedProjectAnalytics,
 	isOwnedProjectActivityMutation,
 } from "./owned-project-analytics";
-import { createOwnedProjectControl } from "./owned-project-control";
-import { createOwnedProjectAgentHosts } from "./owned-project-agent-hosts";
 import type { ProjectBackchannelTarget } from "./owned-project-backchannel-logout";
 import { createOwnedProjectBackchannelLogout } from "./owned-project-backchannel-logout";
 import type { AuthorizeProjectBrokerMfa } from "./owned-project-broker-mfa";
@@ -56,7 +60,9 @@ import {
 	admitOwnedProjectBrokerMfa,
 	projectBrokerMfaPath,
 } from "./owned-project-broker-mfa-admission";
+import { ownedCallbackFailureCode } from "./owned-project-callback-failure";
 import { createOwnedProjectClerkImport } from "./owned-project-clerk-import";
+import { createOwnedProjectControl } from "./owned-project-control";
 import { createOwnedProjectEmailAliases } from "./owned-project-email-aliases";
 import { createOwnedProjectEmailChange } from "./owned-project-email-change";
 import { createOwnedProjectEmailOtpVerification } from "./owned-project-email-otp-verification";
@@ -92,23 +98,23 @@ import {
 	maximumProjectOAuthReturnLength,
 	standardProjectOAuthReturnLength,
 } from "./owned-project-oauth-store";
+import { createOwnedProjectOneTimeToken } from "./owned-project-one-time-token";
 import {
 	ownedProjectOpenApi,
 	projectOpenApiPath,
 } from "./owned-project-openapi";
 import type { OwnedProjectOrganizationOptions } from "./owned-project-organization";
 import { createOwnedProjectOrganizationHttp } from "./owned-project-organization";
-import { createOwnedProjectOneTimeToken } from "./owned-project-one-time-token";
 import type { OwnedProjectPasswordChangeOptions } from "./owned-project-password-change";
 import { createOwnedProjectPasswordChange } from "./owned-project-password-change";
 import { createOwnedProjectPersonalKeys } from "./owned-project-personal-keys";
-import { createOwnedProjectRealmAdminMutations } from "./owned-project-realm-admin-mutations";
-import { createOwnedProjectRealmAdminRead } from "./owned-project-realm-admin-read";
-import { createOwnedProjectRealmImpersonation } from "./owned-project-realm-impersonation";
 import {
 	createOwnedProjectProfile,
 	ownedProjectProfileBody,
 } from "./owned-project-profile";
+import { createOwnedProjectRealmAdminMutations } from "./owned-project-realm-admin-mutations";
+import { createOwnedProjectRealmAdminRead } from "./owned-project-realm-admin-read";
+import { createOwnedProjectRealmImpersonation } from "./owned-project-realm-impersonation";
 import {
 	createOwnedProjectSCIMDiscovery,
 	ownedSCIMError,
@@ -202,6 +208,7 @@ interface OwnedProjectEngineOptions {
 		"publicLinkBaseURL" | "defer" | "deliver" | "onDeliveryFailure"
 	> & {
 		emailChange?: boolean;
+		deliverAccountDeletion?: boolean;
 		beforeDelete?: OwnedProjectAccountDeletionOptions["beforeDelete"];
 	};
 	adminDeletion?: Pick<
@@ -264,8 +271,14 @@ interface OwnedProjectEngineOptions {
 		| "otherLinkedSignIn"
 		| "readGuestUserId"
 		| "denyProviderProfile"
-	| "prepareProviderSignup"
+		| "prepareProviderSignup"
 		| "complete"
+	>;
+	platformBeforeDelete?: OwnedProjectAccountDeletionOptions["beforeDelete"];
+	platformDeviceNotifications?: boolean;
+	platformOAuth?: Pick<
+		OwnedProjectOAuthOptions,
+		"google" | "github" | "microsoft" | "tokenKeys" | "defaultErrorURL"
 	>;
 	sso?: Omit<
 		OwnedProjectSsoOptions,
@@ -300,6 +313,9 @@ interface OwnedProjectEngineOptions {
 		OwnedProjectOrganizationOptions,
 		"membershipLimit" | "invitationEmail"
 	>;
+	deliverBackchannel?: (
+		targets: readonly ProjectBackchannelTarget[],
+	) => Promise<void>;
 	backchannelLogout?: Pick<
 		Parameters<typeof createOwnedProjectBackchannelLogout>[0],
 		"post" | "defer" | "observe"
@@ -369,7 +385,11 @@ function unsupported() {
 }
 
 function securityBlocked() {
-	return failure(429, projectSecurityBlockedCode, projectSecurityBlockedMessage);
+	return failure(
+		429,
+		projectSecurityBlockedCode,
+		projectSecurityBlockedMessage,
+	);
 }
 
 function forbidden() {
@@ -419,11 +439,22 @@ async function requestBody(
 /** This deliberately limited candidate is exercised only by isolated fixtures. */
 export function createOwnedProjectEngine(
 	options: OwnedProjectEngineOptions,
+	platformAuthority?: typeof platformCredentialRealm,
 ): AuthEngine {
 	const policy = authPolicySchema.parse(options.policy);
 	const missingSupportAdapter =
 		policy.supportAccess?.enabled && !options.support;
-	const slug = projectSlug.parse(options.project.slug);
+	const realm = platformAuthority ?? options.project;
+	if (
+		platformAuthority &&
+		(options.project.schemaName !== "public" ||
+			options.project.slug !== "platform")
+	)
+		throw new Error("Invalid platform management binding.");
+	credentialRoute(realm, options.basePath);
+	const slug = platformAuthority
+		? "platform"
+		: projectSlug.parse(options.project.slug);
 	const origin = projectOrigin.parse(options.baseURL);
 	const secure = origin.startsWith("https://");
 	const securitySecret = options.security?.secret ?? options.signingSecret;
@@ -443,20 +474,23 @@ export function createOwnedProjectEngine(
 	);
 
 	const emailAliases = createOwnedProjectEmailAliases(
-		options.database, options.project.schemaName, options.emailAliases,
+		options.database,
+		credentialNamespace(realm),
+		options.emailAliases,
 	);
 
 	const backchannel =
-		options.backchannelLogout &&
-		createOwnedProjectBackchannelLogout({
-			...options.backchannelLogout,
-			database: options.database,
-			schemaName: options.project.schemaName,
-			issuer: `${origin}${options.basePath}`,
-			keys: options.oauth?.tokenKeys ??
-				options.mfaKeys ?? { secret: options.signingSecret },
-		});
-	const prefix = `${secure ? "__Secure-" : ""}allauth_project_${slug}.`;
+		options.deliverBackchannel ??
+		(options.backchannelLogout &&
+			createOwnedProjectBackchannelLogout({
+				...options.backchannelLogout,
+				database: options.database,
+				schemaName: options.project.schemaName,
+				issuer: `${origin}${options.basePath}`,
+				keys: options.oauth?.tokenKeys ??
+					options.mfaKeys ?? { secret: options.signingSecret },
+			}));
+	const prefix = `${secure ? "__Secure-" : ""}${credentialCookiePrefix(realm)}.`;
 	const sessionCookie = `${prefix}session_token`;
 	const issuer =
 		options.issuer &&
@@ -557,7 +591,7 @@ export function createOwnedProjectEngine(
 	const revocationOrigins = new Set([origin]);
 	const mfa = createOwnedProjectMfa({
 		database: options.database,
-		project: options.project,
+		project: realm,
 		signingSecret: options.signingSecret,
 		secureCookies: secure,
 		keys: options.mfaKeys,
@@ -1053,9 +1087,10 @@ export function createOwnedProjectEngine(
 				rememberMe,
 				auditPath,
 			);
-			const discarded = await client.query('DELETE FROM "session" WHERE id=$1', [
-				pending.id,
-			]);
+			const discarded = await client.query(
+				'DELETE FROM "session" WHERE id=$1',
+				[pending.id],
+			);
 			if (discarded.rowCount !== 1)
 				throw new Error("The temporary MFA session was not removed.");
 			const actorId =
@@ -1122,8 +1157,7 @@ export function createOwnedProjectEngine(
 				afterOwnedProjectCommit(client, () =>
 					completedGuestUpgrades.set(request, {
 						proof,
-						path:
-							path === "/sign-in/email" ? path : "/guest/account-upgraded",
+						path: path === "/sign-in/email" ? path : "/guest/account-upgraded",
 					}),
 				);
 		}
@@ -1199,7 +1233,7 @@ export function createOwnedProjectEngine(
 
 	const mfaEnrollment = createOwnedMfaEnrollment({
 		database: options.database,
-		project: options.project,
+		project: realm,
 		keys: options.mfaKeys ?? { secret: options.signingSecret },
 		issuer: options.appName ?? options.passkeys?.name ?? "AllAuth",
 		secureCookies: secure,
@@ -1257,7 +1291,10 @@ export function createOwnedProjectEngine(
 		operation: "enable" | "disable" | "get-totp-uri" | "generate-backup-codes",
 	) {
 		if (!trustedRequest(request.headers, true)) return forbidden();
-		const refused = await admitTwoFactorRoute(request, `/two-factor/${operation}`);
+		const refused = await admitTwoFactorRoute(
+			request,
+			`/two-factor/${operation}`,
+		);
 		if (refused) return refused;
 		const token = tokenFrom(request.headers);
 		const session = token ? await store.session(token, refreshWindow) : null;
@@ -1280,7 +1317,9 @@ export function createOwnedProjectEngine(
 					`/two-factor/${operation}`,
 				);
 			const message = input.error.issues
-				.map((issue) => `[${["body", ...issue.path].join(".")}] ${issue.message}`)
+				.map(
+					(issue) => `[${["body", ...issue.path].join(".")}] ${issue.message}`,
+				)
 				.join("; ");
 			return failure(400, "VALIDATION_ERROR", message);
 		}
@@ -1409,8 +1448,7 @@ export function createOwnedProjectEngine(
 				...result.setCookies,
 			]);
 			headers.delete("Set-Cookie");
-			for (const cookie of cookies)
-				headers.append("Set-Cookie", cookie);
+			for (const cookie of cookies) headers.append("Set-Cookie", cookie);
 			return json({ session, user }, 200, headers);
 		} catch (error) {
 			if (error !== deniedMfa && error !== changedMfaOwner) throw error;
@@ -1515,11 +1553,7 @@ export function createOwnedProjectEngine(
 					)
 				: regular;
 		const invalidBody = () =>
-			failure(
-				400,
-				"INVALID_BODY",
-				"Supply a valid identifier and password.",
-			);
+			failure(400, "INVALID_BODY", "Supply a valid identifier and password.");
 		if (!body.success) return invalidBody();
 		const callback = callbackURL(body.data.callbackURL, request);
 		if (callback === null) return forbidden();
@@ -1542,9 +1576,11 @@ export function createOwnedProjectEngine(
 		const login = (
 			"email" in body.data ? body.data.email : body.data.username
 		).toLowerCase();
-		const address = field === "email" ? await emailAliases.resolve(login) : { email: login };
+		const address =
+			field === "email" ? await emailAliases.resolve(login) : { email: login };
 		if (!address) return failure(401, invalidCode, invalidMessage);
-		const identity = field === "email" ? { email: address.email } : { username: login };
+		const identity =
+			field === "email" ? { email: address.email } : { username: login };
 		const recordFailure = (client: PoolClient) =>
 			recordPrimaryFailure(client, request, path, invalidCode);
 		if (
@@ -1593,8 +1629,12 @@ export function createOwnedProjectEngine(
 		}
 
 		return store.transaction(async (client) => {
-			const bound = address.userId ? await emailAliases.resolve(login, client) : address;
-			const current = bound ? await store.credential(bound.email, client, field) : null;
+			const bound = address.userId
+				? await emailAliases.resolve(login, client)
+				: address;
+			const current = bound
+				? await store.credential(bound.email, client, field)
+				: null;
 			if (
 				!current ||
 				(address.userId && bound?.userId !== address.userId) ||
@@ -2107,7 +2147,12 @@ export function createOwnedProjectEngine(
 			if (
 				!observed ||
 				!(await store.lockUser(client, observed.user.id)) ||
-				!(await store.lockSession(client, observed.token, observed.user.id, false))
+				!(await store.lockSession(
+					client,
+					observed.token,
+					observed.user.id,
+					false,
+				))
 			)
 				return new Response(null, { status: 401, headers });
 			const current = await currentSession(request.headers, client);
@@ -2198,7 +2243,9 @@ export function createOwnedProjectEngine(
 		if (!token) return unauthorized();
 		return store.transaction(async (client) => {
 			let observed: Awaited<ReturnType<typeof store.session>> | null =
-				await store.session(token, refreshWindow, client, { includeExpired: true });
+				await store.session(token, refreshWindow, client, {
+					includeExpired: true,
+				});
 			if (observed?.expired)
 				observed = await cleanupExpiredSession(client, request, token, path);
 			if (!observed) {
@@ -2231,14 +2278,26 @@ export function createOwnedProjectEngine(
 					(!user.emailVerified || !user.twoFactorEnabled)
 				)
 					return json(
-						{ message: "This application requires an already verified account enrolled in MFA." },
+						{
+							message:
+								"This application requires an already verified account enrolled in MFA.",
+						},
 						403,
 						headers,
 					);
 			}
 			if (Date.now() - Date.parse(session.createdAt) >= 86_400_000)
-				return failure(403, "SESSION_NOT_FRESH", "Session is not fresh", headers);
-			return json(await store.listNativeSessions(user.id, client), 200, headers);
+				return failure(
+					403,
+					"SESSION_NOT_FRESH",
+					"Session is not fresh",
+					headers,
+				);
+			return json(
+				await store.listNativeSessions(user.id, client),
+				200,
+				headers,
+			);
 		});
 	}
 
@@ -2277,7 +2336,10 @@ export function createOwnedProjectEngine(
 				(!user.emailVerified || !user.twoFactorEnabled)
 			)
 				return json(
-					{ message: "This application requires an already verified account enrolled in MFA." },
+					{
+						message:
+							"This application requires an already verified account enrolled in MFA.",
+					},
 					403,
 					headers,
 				);
@@ -2298,13 +2360,15 @@ export function createOwnedProjectEngine(
 			const sessions = await store.list(user.id, client);
 			return json(
 				{
-					sessions: sessions.map(({ id, createdAt, expiresAt, ipAddress, userAgent }) => ({
-						id,
-						createdAt,
-						expiresAt,
-						...(ipAddress ? { ipAddress } : {}),
-						...(userAgent ? { userAgent } : {}),
-					})),
+					sessions: sessions.map(
+						({ id, createdAt, expiresAt, ipAddress, userAgent }) => ({
+							id,
+							createdAt,
+							expiresAt,
+							...(ipAddress ? { ipAddress } : {}),
+							...(userAgent ? { userAgent } : {}),
+						}),
+					),
 					currentSessionId: session.id,
 				},
 				200,
@@ -2444,7 +2508,8 @@ export function createOwnedProjectEngine(
 					userId: current.user.id,
 					email: current.user.email,
 					fresh:
-						Date.now() - new Date(current.session.createdAt).getTime() < 86_400_000,
+						Date.now() - new Date(current.session.createdAt).getTime() <
+						86_400_000,
 				};
 			},
 			async withSession(request, userId, fresh, work) {
@@ -2499,8 +2564,7 @@ export function createOwnedProjectEngine(
 			async completeSignIn(request, userId, record) {
 				return store.transaction(async (client) => {
 					const user = await store.lockUser(client, userId);
-					if (!passkeyOwner(user) || user.directoryManaged)
-						return null;
+					if (!passkeyOwner(user) || user.directoryManaged) return null;
 					if (
 						user.isAnonymous &&
 						user.twoFactorEnabled &&
@@ -2535,7 +2599,7 @@ export function createOwnedProjectEngine(
 			...signUp,
 			emailAliases,
 			database: options.database,
-			project: options.project,
+			project: realm,
 			policy,
 			baseURL: origin,
 			basePath: options.basePath,
@@ -2557,7 +2621,7 @@ export function createOwnedProjectEngine(
 			...emailSignIn,
 			emailAliases,
 			database: options.database,
-			project: options.project,
+			project: realm,
 			policy,
 			baseURL: origin,
 			basePath: options.basePath,
@@ -2596,7 +2660,7 @@ export function createOwnedProjectEngine(
 		emailSignIn &&
 		createOwnedProjectEmailOtpVerification({
 			database: options.database,
-			project: options.project,
+			project: realm,
 			baseURL: origin,
 			basePath: options.basePath,
 			trustedOrigins: options.trustedOrigins,
@@ -2730,36 +2794,50 @@ export function createOwnedProjectEngine(
 			...recoveryOptions,
 			emailAliases,
 			database: options.database,
-			project: options.project,
+			project: realm,
 			policy,
 			signingSecret: options.signingSecret,
 			baseURL: origin,
 			basePath: options.basePath,
 			trustedOrigins: options.trustedOrigins,
 			auditContext: browserEventContext,
-			prepareEmailOtpReset: policy.mfaMode === "required"
-				? async (request) => {
-						const token = tokenFrom(request.headers);
-						if (!token) return;
-						const current = await store.transaction(async (client) => {
-							const observed = await store.session(token, refreshWindow, client, {
-								includeExpired: true,
+			prepareEmailOtpReset:
+				policy.mfaMode === "required"
+					? async (request) => {
+							const token = tokenFrom(request.headers);
+							if (!token) return;
+							const current = await store.transaction(async (client) => {
+								const observed = await store.session(
+									token,
+									refreshWindow,
+									client,
+									{
+										includeExpired: true,
+									},
+								);
+								return observed?.expired
+									? cleanupExpiredSession(
+											client,
+											request,
+											token,
+											"/email-otp/reset-password",
+										)
+									: observed;
 							});
-							return observed?.expired
-								? cleanupExpiredSession(client, request, token, "/email-otp/reset-password")
-								: observed;
-						});
-						if (!current) return;
-						const { user, session } = current;
-						if (!session.impersonatedBy && (!user.emailVerified || !user.twoFactorEnabled))
-							return failure(
-								403,
-								"FORBIDDEN",
-								"This application requires an already verified account enrolled in MFA.",
-							);
-						return user.id;
-					}
-				: undefined,
+							if (!current) return;
+							const { user, session } = current;
+							if (
+								!session.impersonatedBy &&
+								(!user.emailVerified || !user.twoFactorEnabled)
+							)
+								return failure(
+									403,
+									"FORBIDDEN",
+									"This application requires an already verified account enrolled in MFA.",
+								);
+							return user.id;
+						}
+					: undefined,
 			verifyHostedVerificationContinuation: issuer
 				? (target) =>
 						verifiedHostedOAuthContinuation(
@@ -2813,30 +2891,33 @@ export function createOwnedProjectEngine(
 			},
 		});
 
-	const accountLinks = options.accountLinks && {
-		...options.accountLinks,
-		database: options.database,
-		project: options.project,
-		baseURL: origin,
-		basePath: options.basePath,
-		trustedOrigins: options.trustedOrigins,
-		async authority(client: PoolClient, request: Request) {
-			const token = tokenFrom(request.headers);
-			if (!token) return null;
-			const found = await store.session(token, refreshWindow, client);
-			return (
-				found && {
-					userId: found.user.id,
-					sessionId: found.session.id,
-					token,
-					impersonatedBy: found.session.impersonatedBy,
-					eligible:
-						policy.mfaMode !== "required" ||
-						(found.user.emailVerified && found.user.twoFactorEnabled === true),
-				}
-			);
-		},
-	};
+	const accountLinks =
+		options.accountLinks &&
+		({
+			...options.accountLinks,
+			database: options.database,
+			project: realm,
+			baseURL: origin,
+			basePath: options.basePath,
+			trustedOrigins: options.trustedOrigins,
+			async authority(client: PoolClient, request: Request) {
+				const token = tokenFrom(request.headers);
+				if (!token) return null;
+				const found = await store.session(token, refreshWindow, client);
+				return (
+					found && {
+						userId: found.user.id,
+						sessionId: found.session.id,
+						token,
+						impersonatedBy: found.session.impersonatedBy,
+						eligible:
+							policy.mfaMode !== "required" ||
+							(found.user.emailVerified &&
+								found.user.twoFactorEnabled === true),
+					}
+				);
+			},
+		} as const);
 	const emailChange =
 		accountLinks?.emailChange &&
 		createOwnedProjectEmailChange({
@@ -2878,6 +2959,7 @@ export function createOwnedProjectEngine(
 			},
 		});
 	const accountDeletion =
+		accountLinks?.deliverAccountDeletion !== false &&
 		accountLinks?.beforeDelete &&
 		createOwnedProjectAccountDeletion({
 			...accountLinks,
@@ -2944,13 +3026,44 @@ export function createOwnedProjectEngine(
 		schemaName: options.project.schemaName,
 		slug: options.project.slug,
 	};
+	const adminScope = platformAuthority
+		? ({
+				project: platformCredentialRealm,
+				platformOrigin: origin,
+				async readWorkspacePrincipal(headers: Headers) {
+					const current = await currentSession(headers);
+					if (!current) return null;
+					const { session, user } = current;
+					return {
+						session: {
+							id: session.id,
+							userId: user.id,
+							impersonatedBy: session.impersonatedBy ?? undefined,
+						},
+						user: {
+							id: user.id,
+							email: user.email,
+							name: user.name,
+							emailVerified: user.emailVerified,
+							role: user.role ?? undefined,
+							banned: user.banned ?? undefined,
+						},
+					};
+				},
+			} as const)
+		: adminProject &&
+			options.adminDeletion && {
+				...options.adminDeletion,
+				project: adminProject,
+			};
+	const beforeAdminDelete = platformAuthority
+		? options.platformBeforeDelete
+		: accountLinks?.beforeDelete;
 	const adminDeletion =
-		options.adminDeletion &&
-		adminProject &&
-		accountLinks?.beforeDelete &&
+		adminScope &&
+		beforeAdminDelete &&
 		createOwnedProjectAdminDeletion({
-			...options.adminDeletion,
-			project: adminProject,
+			...adminScope,
 			database: options.database,
 			baseURL: origin,
 			basePath: options.basePath,
@@ -2962,7 +3075,7 @@ export function createOwnedProjectEngine(
 				const current = token ? await store.session(token, 0, client) : null;
 				return token && current ? { token, ...current } : null;
 			},
-			beforeDelete: accountLinks.beforeDelete,
+			beforeDelete: beforeAdminDelete,
 			async revokeSessions(client, request, userId, path, actorId) {
 				const removed = await store.revoke(
 					{ userId },
@@ -3015,11 +3128,11 @@ export function createOwnedProjectEngine(
 			basePath: options.basePath,
 			readBody: (request) => requestBody(request, 1024 * 1024),
 		});
-	const projectControl = options.adminDeletion && adminProject &&
+	const projectControl =
+		adminScope &&
 		createOwnedProjectControl({
-			...options.adminDeletion,
+			...adminScope,
 			database: options.database,
-			project: adminProject,
 			origin,
 			basePath: options.basePath,
 			trustedIP: options.trustedIP,
@@ -3028,17 +3141,17 @@ export function createOwnedProjectEngine(
 			async readProjectSession(headers) {
 				if (!trustedRequest(headers, false)) return null;
 				const current = await currentSession(headers);
-				return current ? { id: current.session.id, userId: current.user.id } : null;
+				return current
+					? { id: current.session.id, userId: current.user.id }
+					: null;
 			},
 		});
 	const webhookManagement =
 		options.webhookManagement &&
-		options.adminDeletion &&
-		adminProject &&
+		adminScope &&
 		createOwnedProjectWebhookManagement({
 			...options.webhookManagement,
-			...options.adminDeletion,
-			project: adminProject,
+			...adminScope,
 			store,
 			origin,
 			basePath: options.basePath,
@@ -3047,27 +3160,25 @@ export function createOwnedProjectEngine(
 		});
 	const securityManagement =
 		options.security?.management &&
-		options.adminDeletion &&
-		adminProject &&
+		adminScope &&
 		createOwnedProjectSecurityManagement({
-			...options.adminDeletion,
-			project: adminProject,
+			...adminScope,
 			store,
 			origin,
 			basePath: options.basePath,
 			trustedIP: options.trustedIP,
 			readBody: requestBody,
-			newDeviceNotifications: Boolean(options.security.newDevice),
+			newDeviceNotifications: Boolean(
+				options.security.newDevice ||
+					(platformAuthority && options.platformDeviceNotifications),
+			),
 		});
 	const analytics =
 		options.analytics &&
 		createOwnedProjectAnalytics({
 			database: options.database,
-			project: options.project,
-			workspace:
-				options.adminDeletion && adminProject
-					? { ...options.adminDeletion, project: adminProject }
-					: undefined,
+			project: realm,
+			workspace: adminScope,
 			origin,
 			basePath: options.basePath,
 			trustedIP: options.trustedIP,
@@ -3187,7 +3298,13 @@ export function createOwnedProjectEngine(
 					reservedProjectEmailError.code,
 					reservedProjectEmailError.message,
 				);
-			const signedIn = await createSession(client, guestAccount.user, request, true, path);
+			const signedIn = await createSession(
+				client,
+				guestAccount.user,
+				request,
+				true,
+				path,
+			);
 			return json(
 				{ token: signedIn.token, user: signedIn.user },
 				200,
@@ -3220,7 +3337,10 @@ export function createOwnedProjectEngine(
 					: null;
 			},
 			async recordFailure(client, request, email, response) {
-				const body: unknown = await response.clone().json().catch(() => null);
+				const body: unknown = await response
+					.clone()
+					.json()
+					.catch(() => null);
 				const code =
 					body &&
 					typeof body === "object" &&
@@ -3249,13 +3369,18 @@ export function createOwnedProjectEngine(
 			},
 		});
 
+	const providerOptions = platformAuthority
+		? options.platformOAuth && {
+				...options.platformOAuth,
+				project: { schemaName: "public", slug: "platform" } as const,
+			}
+		: options.oauth && { ...options.oauth, project: options.project };
 	const oauth =
-		options.oauth &&
+		providerOptions &&
 		createOwnedProjectOAuth({
-			...options.oauth,
+			...providerOptions,
 			reservedEmail: emailAliases.reserved,
 			database: options.database,
-			project: options.project,
 			baseURL: origin,
 			basePath: options.basePath,
 			trustedOrigins: options.trustedOrigins,
@@ -3373,7 +3498,7 @@ export function createOwnedProjectEngine(
 		passwordSafety &&
 		createOwnedProjectPasswordChange({
 			database: options.database,
-			project: options.project,
+			project: realm,
 			policy,
 			checkPasswordSafety: passwordSafety,
 			auditContext: browserEventContext,
@@ -3441,7 +3566,9 @@ export function createOwnedProjectEngine(
 			prepareProviderSignup: security.prepareProviderSignup,
 			encryptedSamlApproval: options.sso?.encryptedSamlApproval,
 			cleanupExpiredPrimary:
-				policy.mfaMode === "required" ? cleanupExpiredBrowserSession : undefined,
+				policy.mfaMode === "required"
+					? cleanupExpiredBrowserSession
+					: undefined,
 			async complete(
 				client,
 				{ user, request, providerId, destination, managed, protocol },
@@ -3480,13 +3607,15 @@ export function createOwnedProjectEngine(
 	const scimDiscovery =
 		options.scim &&
 		createOwnedProjectSCIMDiscovery(`${origin}${options.basePath}`);
-	const scimAuthority = options.scim && {
-		database: options.database,
-		schemaName: options.project.schemaName,
-		baseURL: `${origin}${options.basePath}`,
-		credentialHashSecret: options.scim.credentialHashSecret,
-		manageCredentialUsage: true,
-	};
+	const scimAuthority =
+		options.scim &&
+		({
+			database: options.database,
+			schemaName: credentialNamespace(realm),
+			baseURL: `${origin}${options.basePath}`,
+			credentialHashSecret: options.scim.credentialHashSecret,
+			manageCredentialUsage: true,
+		} as const);
 	const scimResources =
 		scimAuthority && createOwnedProjectSCIMResources(scimAuthority);
 	const scimGroupWrites =
@@ -3598,7 +3727,9 @@ export function createOwnedProjectEngine(
 			}
 			const token =
 				serverSessionBearer(request.headers) ?? tokenFrom(request.headers);
-			const raw = token ? await store.session(token, refreshWindow, client) : null;
+			const raw = token
+				? await store.session(token, refreshWindow, client)
+				: null;
 			if (request.method === "POST" && raw?.session.impersonatedBy)
 				return failure(
 					403,
@@ -3654,10 +3785,11 @@ export function createOwnedProjectEngine(
 		trustedRequest,
 		readBody: requestBody,
 		auditContext: browserEventContext,
-		collectActivity: analytics !== false && analytics !== undefined
-			? (session, organizationId) =>
-					analytics.session(session, 4, organizationId, true)
-			: undefined,
+		collectActivity:
+			analytics !== false && analytics !== undefined
+				? (session, organizationId) =>
+						analytics.session(session, 4, organizationId, true)
+				: undefined,
 		membershipLimit: options.organization?.membershipLimit,
 		invitationEmail: options.organization?.invitationEmail,
 		async renewInvitationSession(request, client, principal) {
@@ -3735,7 +3867,10 @@ export function createOwnedProjectEngine(
 			return forbidden();
 		const path = url.pathname.slice(options.basePath.length);
 		// These management methods are internal calls on the shared platform broker.
-		if (path === "/admin/oauth2/create-client" || path === "/admin/oauth2/update-client")
+		if (
+			path === "/admin/oauth2/create-client" ||
+			path === "/admin/oauth2/update-client"
+		)
 			return new Response(null, { status: 404 });
 		if (
 			options.openApi &&
@@ -3977,7 +4112,8 @@ export function createOwnedProjectEngine(
 		if (
 			emailOtpVerification &&
 			request.method === "POST" &&
-			(path === "/email-otp/request-email-change" || path === "/email-otp/change-email")
+			(path === "/email-otp/request-email-change" ||
+				path === "/email-otp/change-email")
 		) {
 			if (!trustedRequest(request.headers, true)) return forbidden();
 			if (!(await currentSession(request.headers)))
@@ -4156,7 +4292,8 @@ export function createOwnedProjectEngine(
 			const token = authorization
 				? providerSessionBearer(request)
 				: tokenFrom(request.headers);
-			const serverTokenResponse = direct && isServerTokenRequest(request.headers);
+			const serverTokenResponse =
+				direct && isServerTokenRequest(request.headers);
 			const limited = await store.transaction((client) =>
 				admitOwnedProjectNativeRoute(client, options.trustedIP(request), path, {
 					max: 100,
@@ -4361,8 +4498,12 @@ export function createOwnedProjectEngine(
 		readOAuthContext: async (request) =>
 			issuer ? issuer.readContext(request) : unsupported(),
 		issueOneTimeToken: oneTimeToken.issue,
-		verifyApiKey: options.sdk?.personalApiKeys ? personalKeys.verifyApiKey : undefined,
-		deleteAllExpiredApiKeys: options.sdk?.personalApiKeys ? personalKeys.deleteAllExpiredApiKeys : undefined,
+		verifyApiKey: options.sdk?.personalApiKeys
+			? personalKeys.verifyApiKey
+			: undefined,
+		deleteAllExpiredApiKeys: options.sdk?.personalApiKeys
+			? personalKeys.deleteAllExpiredApiKeys
+			: undefined,
 		manageSCIMConsole: options.manageSCIMConsole,
 		manageOrganizationConsole: options.manageOrganizationConsole,
 		manageUserConsole: options.manageUserConsole,

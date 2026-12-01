@@ -3,8 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AllAuthClient, AllAuthOrganization } from "@/sdk/client";
 import { authError } from "@/sdk/helpers";
@@ -43,7 +43,7 @@ export function HostedOrganizationDetail({
 	children,
 	view = "settings",
 }: {
-	children: ReactNode;
+	children?: ReactNode;
 	view?: DetailView;
 }) {
 	const client = useHostedOrganizationClient();

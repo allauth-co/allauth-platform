@@ -5,6 +5,8 @@ import type { ControlEventInput } from "../control/types";
 import { authenticationEmail } from "../email/authentication";
 import type { EmailEnvironment } from "../email/send";
 import { emailConfigured, sendAuthEmail } from "../email/send";
+import type { CredentialRealm } from "./credential-realm";
+import { credentialNamespace, credentialRoute } from "./credential-realm";
 import {
 	accountLinkError,
 	accountLinkHeaders,
@@ -26,9 +28,8 @@ import {
 	createProjectEngineStore,
 	projectUserResponse,
 } from "./owned-project-engine-store";
-import type { Project } from "./registry";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
-import { projectOrigin, projectSlug } from "./validation";
+import { projectOrigin } from "./validation";
 
 const sendPath = "email-otp/send-verification-otp";
 const checkPath = "email-otp/check-verification-otp";
@@ -58,7 +59,7 @@ export type ProjectEmailOtpVerificationOperation =
 
 export interface OwnedProjectEmailOtpVerificationOptions {
 	database: Pool;
-	project: Pick<Project, "schemaName" | "slug">;
+	project: CredentialRealm;
 	baseURL: string;
 	basePath: string;
 	trustedOrigins: readonly string[];
@@ -132,18 +133,15 @@ export function createOwnedProjectEmailOtpVerification(
 	options: OwnedProjectEmailOtpVerificationOptions,
 ) {
 	const origin = projectOrigin.parse(options.baseURL);
-	const slug = projectSlug.parse(options.project.slug);
-	if (!["/api/auth", `/api/projects/${slug}/auth`].includes(options.basePath))
-		throw new Error("Invalid project email OTP verification route.");
+	const schema = credentialRoute(options.project, options.basePath);
 	const origins = new Set([
 		origin,
 		...options.trustedOrigins.map((value) => projectOrigin.parse(value)),
 	]);
-	const store = createProjectEngineStore(
-		options.database,
-		options.project.schemaName,
+	const store = createProjectEngineStore(options.database, schema);
+	const proofs = createOwnedProjectEmailOtpProof(
+		credentialNamespace(options.project),
 	);
-	const proofs = createOwnedProjectEmailOtpProof(options.project.schemaName);
 	const branding = options.email.branding;
 	const appName = branding?.name || "AllAuth";
 

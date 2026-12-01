@@ -3,6 +3,43 @@ import type { PoolClient } from "pg";
 import { canonicalIP } from "./control/security-policy";
 import { recordOwnedProjectEvent } from "./projects/owned-project-engine-store";
 
+import {
+	readProviderProjectIssuerQuery,
+	readSignedProjectIssuerQuery,
+	signProjectIssuerQuery,
+} from "./projects/owned-project-issuer-authorization-query";
+
+/** Preserve the platform browser return path through the authenticator challenge. */
+export function platformMfaDestination(
+	callback: URL,
+	issuer: string,
+	secret: string,
+	providerRoundTrip = false,
+) {
+	const target = new URL("/two-factor", issuer);
+	if (callback.origin !== issuer || callback.username || callback.password)
+		return target;
+	if (callback.pathname === "/oauth2/continue") {
+		const serialized = callback.searchParams.toString();
+		const valid = readSignedProjectIssuerQuery(serialized, secret);
+		if (valid && !valid.consentSessionId) target.search = serialized;
+		else if (providerRoundTrip) {
+			const prior = readProviderProjectIssuerQuery(serialized, secret);
+			if (prior)
+				target.search = signProjectIssuerQuery(prior.params, secret).toString();
+		}
+	} else if (
+		/^\/(account|organizations|accept-invitation|device)(\/|$)/.test(
+			callback.pathname,
+		) ||
+		(["/console", "/admin/workspaces"].includes(callback.pathname) &&
+			!callback.hash)
+	) {
+		target.searchParams.set("callbackUrl", callback.pathname + callback.search);
+	}
+	return target;
+}
+
 /** Use the installed platform session record and cookie contract across credential handlers. */
 export function createPlatformSessionIssuer(options: {
 	issuer: string;

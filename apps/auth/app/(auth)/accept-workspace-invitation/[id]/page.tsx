@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { withAuth } from "@/lib/auth";
+import { getAuthEnvironment } from "@/lib/auth-environment";
 import {
 	requireWorkspacePrincipal,
 	storedWorkspacePrincipal,
@@ -17,15 +17,13 @@ export default async function Page({
 }) {
 	const { id } = await params;
 	const requestHeaders = await headers();
-	const signedIn = await withAuth(async (_instance, env) => {
-		try {
-			const principal = await requireWorkspacePrincipal(requestHeaders, env);
+	const env = await getAuthEnvironment();
+	const signedIn = await requireWorkspacePrincipal(requestHeaders, env)
+		.then(async (principal) => {
 			await storedWorkspacePrincipal(principal, env);
 			return true;
-		} catch {
-			return false;
-		}
-	});
+		})
+		.catch(() => false);
 	redirect(
 		signedIn
 			? workspaceInvitationConsoleHref(id)

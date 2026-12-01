@@ -11,7 +11,6 @@ import {
 	hostedSdkFailure,
 	hostedSdkResponse,
 } from "@/lib/domains/hosted-sdk-response";
-import { hostedSdkTransportEnabled } from "@/lib/domains/hosted-sdk-selection";
 import { withPortalAuthEngine } from "@/lib/domains/hosting";
 import { isProjectWriterUnavailable } from "@/lib/projects/project-engine-unavailable";
 import { scimConsoleRoute } from "@/lib/scim-management";
@@ -30,10 +29,7 @@ async function handle(request: Request) {
 		return hostedSdkFailure(404, "Authentication route is unavailable.");
 
 	return withPortalAuthEngine(request, async (engine, env, bound, binding) => {
-		if (
-			!binding ||
-			!hostedSdkTransportEnabled(env, binding.project, binding.kind)
-		)
+		if (!binding)
 			return hostedSdkFailure(404, "Authentication route is unavailable.");
 		const url = new URL(bound.url);
 		const requestOrigin = bound.headers.get("origin");
@@ -75,6 +71,11 @@ async function handle(request: Request) {
 		if (endpoint.startsWith("sso/") && request.headers.has("authorization"))
 			return hostedSdkFailure(403, "A browser session is required.");
 		if (endpoint.startsWith("scim/")) {
+			if (binding.kind !== "accounts")
+				return hostedSdkFailure(
+					404,
+					"Directory management is available on the hosted accounts domain.",
+				);
 			if (request.headers.has("authorization"))
 				return hostedSdkFailure(403, "A browser session is required.");
 			const operation = hostedScimConsoleRequest(

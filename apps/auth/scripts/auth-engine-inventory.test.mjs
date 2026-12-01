@@ -117,3 +117,37 @@ test("rejects an absent or impossible platform writer", async () => {
 		/platform issuer writer state/,
 	);
 });
+
+test("recognizes the first native writer on a project provisioned without deployment settings", async () => {
+	const created = {
+		...realm(development, "development", "allauth", 1),
+		nativeFromCreation: true,
+	};
+	assert.equal((await inventory([created], {})).allWritersOnAllAuth, true);
+	assert.equal(
+		(await inventory([{ ...created, revision: 3 }], {})).allWritersOnAllAuth,
+		false,
+	);
+	assert.equal(
+		(await inventory([{ ...created, scope: null, fenced: true }], {}))
+			.allWritersOnAllAuth,
+		false,
+	);
+});
+
+test("accounts for every protected realm at its exact prepared revision", async () => {
+	const result = await inventory(
+		[
+			realm(internal, "internal", "allauth", 1),
+			realm(development, "internal", "allauth", 3),
+		],
+		{
+			ALLAUTH_PROJECT_ENGINE_PROTECTED_REVISIONS: JSON.stringify({
+				[internal]: 0,
+				[development]: 2,
+			}),
+		},
+	);
+	assert.equal(result.allWritersOnAllAuth, true);
+	assert.deepEqual(result.unmatchedSelections, []);
+});

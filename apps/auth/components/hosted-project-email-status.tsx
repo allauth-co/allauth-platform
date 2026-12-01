@@ -1,15 +1,16 @@
 "use client";
 
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { appCallback, authError } from "@/sdk/helpers";
 import { useAllAuth, withAuthReturnTo } from "@/sdk/react";
 import { HostedProjectCard } from "./hosted-project-forms";
 
 const resendCooldownSeconds = 60;
 const emailKeys = {
-	verifyEmail: "better-auth-ui.verify-email",
-	resetLinkSent: "better-auth-ui.reset-link-sent",
-	magicLinkSent: "better-auth-ui.magic-link-sent",
+	verifyEmail: "allauth.verify-email",
+	resetLinkSent: "allauth.reset-link-sent",
+	magicLinkSent: "allauth.magic-link-sent",
 } as const;
 type EmailStatusView = keyof typeof emailKeys;
 
@@ -154,12 +155,11 @@ function VerificationResend({
 export function HostedProjectEmailStatus({
 	view,
 	destination,
-	legacyPath,
+
 	showEmail,
 }: {
 	view: EmailStatusView;
 	destination: string;
-	legacyPath: string;
 	showEmail: boolean;
 }) {
 	const { capabilities, configError, reloadConfig } = useAllAuth();
@@ -167,7 +167,12 @@ export function HostedProjectEmailStatus({
 	useEffect(() => {
 		let remembered = "";
 		try {
-			remembered = window.sessionStorage.getItem(emailKeys[view]) ?? "";
+			remembered =
+				window.sessionStorage.getItem(emailKeys[view]) ??
+				window.sessionStorage.getItem(
+					emailKeys[view].replace("allauth.", "better-auth-ui."),
+				) ??
+				"";
 		} catch {
 			// Verification can use a typed address when browser storage is disabled.
 		}
@@ -195,7 +200,6 @@ export function HostedProjectEmailStatus({
 								Create an account
 							</a>
 						)}
-					<a href={legacyPath}>Open standard form</a>
 				</div>
 			}
 		>

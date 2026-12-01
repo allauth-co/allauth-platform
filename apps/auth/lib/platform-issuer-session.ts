@@ -27,7 +27,7 @@ export function createPlatformIssuerSessionReader(env: AuthEnvironment) {
 	const cookie = `${origin.startsWith("https:") ? "__Secure-" : ""}better-auth.session_token`;
 	const { signingSecret } = readLegacyProjectKeyring(
 		setting(env, "ALLAUTH_AUTH_SECRET"),
-		setting(env, "BETTER_AUTH_SECRETS"),
+		setting(env, "ALLAUTH_AUTH_SECRETS"),
 	);
 	if (signingSecret.length < 32)
 		throw new Error("A platform session signing key is required.");

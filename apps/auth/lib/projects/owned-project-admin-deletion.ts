@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import * as z from "zod";
 import type { ControlPrincipal } from "../control/types";
+import type { ManagedRealm } from "./credential-realm";
+import { managementPath, platformCredentialRealm } from "./credential-realm";
 import type { OwnedProjectAccountDeletionOptions } from "./owned-project-account-deletion";
 import {
 	claimProjectUserDeletion,
@@ -23,8 +25,7 @@ import {
 	realmAdministratorRequestGuard,
 	recordOwnedRealmAdminEvent,
 } from "./owned-project-realm-admin-audit";
-import type { Project } from "./registry";
-import { projectOrigin, projectSlug } from "./validation";
+import { projectOrigin } from "./validation";
 
 const workspacePath = "/project-admin/remove-user";
 const realmPath = "/admin/remove-user";
@@ -38,7 +39,7 @@ export type ProjectAdministratorDeletionPath =
 
 export interface OwnedProjectAdminDeletionOptions {
 	database: Pool;
-	project: Pick<Project, "id" | "schemaName" | "slug" | "workspaceId">;
+	project: ManagedRealm;
 	baseURL: string;
 	basePath: string;
 	platformOrigin: string;
@@ -103,14 +104,17 @@ export function createOwnedProjectAdminDeletion(
 	const { project } = options;
 	const origin = projectOrigin.parse(options.baseURL);
 	const platformOrigin = projectOrigin.parse(options.platformOrigin);
-	const directPath = `/api/projects/${projectSlug.parse(project.slug)}/auth`;
+	const directPath = managementPath(project);
 	const origins = new Set([
 		origin,
 		...options.trustedOrigins.map((value) => projectOrigin.parse(value)),
 	]);
 	if (options.basePath !== directPath && options.basePath !== "/api/auth")
 		throw new Error("Invalid project administrator route binding.");
-	const store = createProjectEngineStore(options.database, project.schemaName);
+	const store = createProjectEngineStore(
+		options.database,
+		project === platformCredentialRealm ? "public" : project.schemaName,
+	);
 
 	function realmAdmin(user: ProjectUser | null): user is ProjectUser {
 		return Boolean(
@@ -238,6 +242,7 @@ export function createOwnedProjectAdminDeletion(
 		const isWorkspace = path === workspacePath;
 		if (
 			request.method !== "POST" ||
+			(isWorkspace && project === platformCredentialRealm) ||
 			url.origin !== origin ||
 			url.pathname !== `${options.basePath}${path}` ||
 			request.headers.has("authorization") ||

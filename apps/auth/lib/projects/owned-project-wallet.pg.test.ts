@@ -10,7 +10,6 @@ import { verifyMessage } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage, parseSiweMessage } from "viem/siwe";
 import { describe, expect, it } from "vitest";
-import { createAuthOptions } from "../auth";
 import type { AuthPolicy } from "../auth-policy/policy";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
@@ -22,6 +21,7 @@ import {
 import { newWebhookSigningSecret } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhook-delivery";
 import { deliverPendingWebhooks, webhookSignature } from "../control/webhooks";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import { projectEmailAliases } from "../project-email-aliases";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { sealLegacyMfaRecord } from "./legacy-mfa-record";

@@ -1,6 +1,6 @@
-import { fileURLToPath } from "node:url";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export function bundledNotices(chunks, outDir) {
 	const packages = new Map();
@@ -32,21 +32,13 @@ export function bundledNotices(chunks, outDir) {
 							)
 								license = section;
 						}
-						const fallback =
-							manifest.name.startsWith("@better-auth/") ||
-							manifest.name === "better-auth";
-						if (!license && !fallback)
-							throw Error(
-								"A bundled cleanup dependency has no license notice.",
+						if (/^(?:better-auth$|@better-auth(?:-ui)?\/)/.test(manifest.name))
+							throw new Error(
+								"The operator bundle contains a retired authentication package.",
 							);
-						packages.set(
-							`${manifest.name}@${manifest.version}`,
-							license ||
-								readFileSync(
-									new URL("./avatar-cleanup.LICENSE.md", import.meta.url),
-									"utf8",
-								),
-						);
+						if (!license)
+							throw new Error(`Missing license notice for ${manifest.name}.`);
+						packages.set(`${manifest.name}@${manifest.version}`, license);
 						break;
 					}
 				}
@@ -63,7 +55,6 @@ export function bundledNotices(chunks, outDir) {
 	);
 }
 
-// tsdown 0.21.10 is already pinned by the official Better Auth build workspace.
 // Bundle runtime dependencies so the scheduled command needs only Node 22.
 export default {
 	entry: {

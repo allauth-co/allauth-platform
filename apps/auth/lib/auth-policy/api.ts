@@ -1,7 +1,8 @@
 // cspell:words authorisation
-import { APIError } from "better-auth";
+
 import { isPlatformAdmin } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
+import { httpError } from "../http-error";
 import type { AuthPolicy, StoredAuthPolicy } from "./policy";
 import { authPolicyUpdateSchema } from "./policy";
 
@@ -54,9 +55,9 @@ export interface ConfigurationDependencies {
 async function boundedBody(request: Request) {
 	const declared = request.headers.get("content-length");
 	if (declared && (!/^\d+$/.test(declared) || Number(declared) > 4096))
-		throw new APIError("PAYLOAD_TOO_LARGE");
+		throw httpError("PAYLOAD_TOO_LARGE");
 	const reader = request.body?.getReader();
-	if (!reader) throw new APIError("BAD_REQUEST");
+	if (!reader) throw httpError("BAD_REQUEST");
 	const chunks: Uint8Array[] = [];
 	let length = 0;
 	try {
@@ -66,7 +67,7 @@ async function boundedBody(request: Request) {
 			length += result.value.byteLength;
 			if (length > 4096) {
 				void reader.cancel().catch(() => {});
-				throw new APIError("PAYLOAD_TOO_LARGE");
+				throw httpError("PAYLOAD_TOO_LARGE");
 			}
 			chunks.push(result.value);
 		}
@@ -82,7 +83,7 @@ async function boundedBody(request: Request) {
 	try {
 		return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 	} catch {
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "Provide a valid settings document.",
 		});
 	}
@@ -104,7 +105,7 @@ async function configurationResponse(
 					new URL(input.policy.supportAccess.callbackUrl).origin,
 				))
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message:
 					"Connected support requires a callback on one of this application's registered origins.",
 			});
@@ -119,7 +120,7 @@ async function configurationResponse(
 					new URL(scope.primaryOrigin!).hostname ||
 				(application.enabled && !support!.enabled))
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message:
 					"Application support requires the fixed primary-app authorisation and return URLs and a separate registered support hostname.",
 			});
@@ -130,7 +131,7 @@ async function configurationResponse(
 			!providers.github &&
 			!providers.microsoft
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message: "Keep at least one configured sign-in method enabled.",
 			});
 		if (
@@ -141,7 +142,7 @@ async function configurationResponse(
 				providers,
 			))
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message:
 					"Keep a configured sign-in method linked to your administrator account.",
 			});
@@ -149,7 +150,7 @@ async function configurationResponse(
 			input.policy.mfaMode === "required" &&
 			(await dependencies.unenrolledUsers(scope)) > 0
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message:
 					"Enroll every active account in MFA before requiring it. New public sign-ups must remain disabled.",
 			});
@@ -160,9 +161,8 @@ async function configurationResponse(
 			owner.user.id,
 			scope,
 		);
-	} else if (method === "GET")
-		stored = await dependencies.read(scope.id);
-	else throw new APIError("METHOD_NOT_ALLOWED");
+	} else if (method === "GET") stored = await dependencies.read(scope.id);
+	else throw httpError("METHOD_NOT_ALLOWED");
 	const { schemaName: _schemaName, origins: _origins, ...publicScope } = scope;
 	return Response.json(
 		{
@@ -190,32 +190,38 @@ async function configurationResponse(
 /** Root cookie authority is freshly checked against the selected workspace; platform settings additionally require a platform administrator. */
 export function configurationHandler(dependencies: ConfigurationDependencies) {
 	return async (request: Request): Promise<Response> => {
-		if (request.headers.has("authorization")) throw new APIError("FORBIDDEN");
+		if (request.headers.has("authorization")) throw httpError("FORBIDDEN");
 		const scope = await dependencies.resolveScope(
 			new URL(request.url).searchParams.get("project") || undefined,
 		);
 		const owner = await dependencies.authorize(request.headers, scope);
-		if (!owner) throw new APIError("UNAUTHORIZED");
+		if (!owner) throw httpError("UNAUTHORIZED");
 		if (
 			!owner.user.emailVerified ||
 			owner.user.banned ||
 			owner.session.impersonatedBy ||
 			(scope.type === "platform" && !isPlatformAdmin(owner.user, owner.session))
 		)
-			throw new APIError("FORBIDDEN");
+			throw httpError("FORBIDDEN");
 		if (request.method !== "PATCH")
 			return configurationResponse(request.method, scope, owner, dependencies);
 		if (
 			request.headers.get("origin") !== dependencies.origin ||
 			request.headers.get("sec-fetch-site") === "cross-site"
 		)
-			throw new APIError("FORBIDDEN");
+			throw httpError("FORBIDDEN");
 		// Finish parsing before taking either the project writer lease or the settings lock.
 		const input = authPolicyUpdateSchema.parse(await boundedBody(request));
 		return dependencies.serializeWrite
 			? dependencies.serializeWrite(scope, owner, (locked) =>
 					configurationResponse(request.method, scope, owner, locked, input),
 				)
-			: configurationResponse(request.method, scope, owner, dependencies, input);
+			: configurationResponse(
+					request.method,
+					scope,
+					owner,
+					dependencies,
+					input,
+				);
 	};
 }

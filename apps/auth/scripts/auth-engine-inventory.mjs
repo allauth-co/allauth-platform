@@ -5,13 +5,14 @@ import {
 	developmentProjectEngineRevisionsSetting,
 	productionProjectEngineRevisionsSetting,
 	projectEngineIdPattern,
+	protectedProjectEngineRevisionsSetting,
 	readProjectEngineRevisions,
 } from "./project-engine-rollout-selection.mjs";
 
 // Match the deployment selector and take all writer states from one snapshot.
 const inventoryQuery = `
 	WITH projects AS (
-		SELECT p.id, p.environment, p."projectEngineFenced" AS fenced,
+		SELECT p.id, p.environment, p."projectEngineFenced" AS fenced, p."projectEngineNativeFromCreation" AS "nativeFromCreation",
 			CASE
 				WHEN NOT public.allauth_project_engine_binding_allowed(p.id,p."schemaName") THEN NULL
 				WHEN p."projectEngineFenced" THEN p.environment
@@ -39,7 +40,13 @@ function deploymentSelection(env) {
 	)
 		throw new Error("The internal project selection is invalid.");
 	return {
-		internal: new Map(internal ? [[internal, Number(revision)]] : []),
+		internal: new Map([
+			...(internal ? [[internal, Number(revision)]] : []),
+			...readProjectEngineRevisions(
+				env[protectedProjectEngineRevisionsSetting],
+				"protected",
+			),
+		]),
 		production: readProjectEngineRevisions(
 			env[productionProjectEngineRevisionsSetting],
 			"production",
@@ -71,12 +78,23 @@ export async function readAuthEngineInventory(database, env) {
 	if (!validWriter(platform))
 		throw new Error("The platform issuer writer state is unavailable.");
 	const inventory = projects.map(
-		({ id, environment, fenced, scope, writer, revision }) => {
+		({
+			id,
+			environment,
+			fenced,
+			nativeFromCreation,
+			scope,
+			writer,
+			revision,
+		}) => {
 			if (!validWriter({ writer, revision }))
 				throw new Error("A project writer state is unavailable.");
 			const requiredPreparationRevision =
 				revision - Number(writer === "allauth");
-			const selected = scope ? selection[scope].get(id) : undefined;
+			const selected = scope
+				? (selection[scope].get(id) ??
+					(nativeFromCreation === true ? 0 : undefined))
+				: undefined;
 			if (scope) selection[scope].delete(id);
 			const prepared = selected === requiredPreparationRevision;
 			let effectiveWriter = writer;

@@ -9,16 +9,16 @@ import {
 } from "./owned-project-agent-device-code";
 import {
 	agentHostCapabilities,
-	agentHostJSON as json,
 	invalidAgentBody,
+	agentHostJSON as json,
 	readOwnedAgentPublicKey,
 } from "./owned-project-agent-enrollment";
 import {
 	agentMachineAudience,
-	agentMachineProblem as problem,
 	consumeAgentMachineReplay,
 	decodeAgentMachineJWT,
 	invalidAgentJWT,
+	agentMachineProblem as problem,
 	readAgentMachineHost,
 	validAgentIdentifier,
 	verifyAgentMachineJWT,
@@ -73,6 +73,66 @@ function dynamicRegistrationDisabled() {
 		403,
 		"dynamic_host_registration_disabled",
 		"Dynamic host registration is disabled. Enable it by passing `allowDynamicHostRegistration: true` to `agentAuth({...})`, or pre-enroll your host via `POST /host/create` + `POST /host/enroll`. See https://agent-auth-protocol.com/docs/host#enrollment",
+	);
+}
+
+const claimInput = z.object({
+	agent_id: z.string(),
+	preferred_method: z.string().optional(),
+	login_hint: z.string().optional(),
+	binding_message: z.string().optional(),
+});
+
+/** Claims use the registered host's signed proof. Only delegated agents can be created in this realm. */
+export async function claimOwnedProjectAgent(
+	client: PoolClient,
+	request: Request,
+	body: unknown,
+) {
+	const decoded = decodeAgentMachineJWT(request);
+	if (
+		hasRemoteAgentKeys(body) ||
+		(decoded && hasRemoteAgentKeys(decoded.claims))
+	)
+		return json({ message: "Remote key discovery is not active." }, 400);
+	const target = claimInput.safeParse(body);
+	if (!target.success) return invalidAgentBody(target.error);
+	if (!decoded || decoded.typ !== "host+jwt") return invalidAgentJWT();
+	if (!validAgentIdentifier(decoded.claims.iss))
+		return dynamicRegistrationDisabled();
+	const host = await readAgentMachineHost(client, decoded.claims.iss, "share");
+	if (!host) return dynamicRegistrationDisabled();
+	if (host.status === "revoked")
+		return problem(403, "host_revoked", "Host has been revoked");
+	const proof = await verifyAgentMachineJWT(
+		decoded.token,
+		host,
+		agentMachineAudience(new URL(request.url), "/agent/claim"),
+	);
+	if (proof instanceof Response) return proof;
+	if (!validAgentIdentifier(proof.jti)) return invalidAgentJWT();
+	if (
+		!(await consumeAgentMachineReplay(
+			client,
+			"host-registration",
+			host.id,
+			proof.jti,
+		))
+	)
+		return problem(401, "jti_replay", "JWT has already been used");
+	const {
+		rows: [agent],
+	} = await client.query<{ mode: string }>(
+		'SELECT mode FROM "agent" WHERE id=$1 FOR SHARE',
+		[target.data.agent_id],
+	);
+	if (!agent) return problem(404, "agent_not_found", "Agent not found");
+	return problem(
+		400,
+		"unsupported_mode",
+		agent.mode === "autonomous"
+			? "Autonomous agents are disabled for this server."
+			: "Only autonomous agents can be claimed.",
 	);
 }
 

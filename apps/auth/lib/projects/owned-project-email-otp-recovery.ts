@@ -57,9 +57,12 @@ const otpErrors = {
 	attempts: [403, "TOO_MANY_ATTEMPTS", "Too many attempts"],
 } as const;
 
+import type { CredentialNamespace } from "./credential-realm";
+import { credentialSchema } from "./credential-realm";
+
 interface Options {
 	database: Pool;
-	schemaName: string;
+	schemaName: CredentialNamespace;
 	policy: AuthPolicy;
 	emailAliases?: OwnedProjectEmailAliases;
 	email: { environment: EmailEnvironment; branding?: ApplicationBranding };
@@ -101,7 +104,10 @@ function unavailable() {
 
 /** The caller supplies verified browser transport, bounded input and realm admission. */
 export function createOwnedEmailOTPRecovery(options: Options) {
-	const store = createProjectEngineStore(options.database, options.schemaName);
+	const store = createProjectEngineStore(
+		options.database,
+		credentialSchema(options.schemaName),
+	);
 	const proof = createOwnedProjectEmailOtpProof(options.schemaName);
 	const policy = authPolicySchema.parse(options.policy);
 	const branding = options.email.branding;

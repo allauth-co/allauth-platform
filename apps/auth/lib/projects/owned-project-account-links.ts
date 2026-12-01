@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
-import type { Project } from "./registry";
-import { projectOrigin, projectSlug } from "./validation";
+import type { CredentialRealm } from "./credential-realm";
+import { credentialRoute, platformCredentialRealm } from "./credential-realm";
+import { projectOrigin } from "./validation";
 
 export type ProjectAccountAuthority = {
 	userId: string;
@@ -12,7 +13,7 @@ export type ProjectAccountAuthority = {
 
 export interface ProjectAccountLinkOptions {
 	database: Pool;
-	project: Pick<Project, "schemaName" | "slug">;
+	project: CredentialRealm;
 	baseURL: string;
 	basePath: string;
 	publicLinkBaseURL: string;
@@ -76,23 +77,23 @@ export function accountLinkRedirect(url: URL, headers = new Headers()) {
 
 export function createProjectAccountLinks(options: ProjectAccountLinkOptions) {
 	const origin = projectOrigin.parse(options.baseURL);
-	const slug = projectSlug.parse(options.project.slug);
+	credentialRoute(options.project, options.basePath);
+	const linkPaths = ["/api/auth", "/api/allauth"];
+	if (options.project !== platformCredentialRealm)
+		linkPaths.push(`/api/projects/${options.project.slug}/auth`);
 	const origins = new Set([
 		origin,
 		...options.trustedOrigins.map((value) => projectOrigin.parse(value)),
 	]);
 	const publicLink = new URL(options.publicLinkBaseURL);
 	if (
-		![`/api/projects/${slug}/auth`, "/api/auth"].includes(options.basePath) ||
 		!safeURL(options.publicLinkBaseURL) ||
 		!origins.has(publicLink.origin) ||
 		publicLink.username ||
 		publicLink.password ||
 		publicLink.search ||
 		publicLink.hash ||
-		![`/api/projects/${slug}/auth`, "/api/auth", "/api/allauth"].includes(
-			publicLink.pathname,
-		)
+		!linkPaths.includes(publicLink.pathname)
 	)
 		throw new Error("Invalid project account link configuration.");
 

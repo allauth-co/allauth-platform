@@ -4,7 +4,6 @@ import { setting } from "../configuration";
 import { resolveHostedBinding } from "../domains/hosting";
 import { listStoredActiveProjectHostnames } from "../domains/repository";
 import { domainDefaults } from "../domains/validation";
-import { projectEngineEnrollment } from "./project-engine-binding";
 import { projectEngineSelected } from "./project-engine-internal-selection";
 import { projectWriterLease } from "./project-engine-internal-writer";
 import type { Project } from "./registry";
@@ -12,10 +11,13 @@ import { getProject } from "./registry";
 import { confirmProjectEngine } from "./runtime";
 
 function sameProject(expected: Project, current: Project) {
-	return expected.id === current.id && expected.slug === current.slug &&
+	return (
+		expected.id === current.id &&
+		expected.slug === current.slug &&
 		expected.environment === current.environment &&
 		expected.workspaceId === current.workspaceId &&
-		expected.schemaName === current.schemaName;
+		expected.schemaName === current.schemaName
+	);
 }
 
 /** Resolve the selected direct and active hosted transports under one writer lease. */
@@ -48,12 +50,8 @@ async function verifyProjectTransports(
 	if (!lease) throw new Error("The project writer is unavailable.");
 	await lease.withCurrent(async () => {
 		const managed = domainDefaults(project.slug, env);
-		const custom = await listStoredActiveProjectHostnames(
-			project.id,
-			database,
-		);
+		const custom = await listStoredActiveProjectHostnames(project.id, database);
 		const directOnly =
-			projectEngineEnrollment(project) === "development" &&
 			setting(env, "ALLAUTH_DEPLOYMENT_MODE") === "self-hosted" &&
 			setting(env, "CLOUDFLARE_SAAS_READY") !== "true" &&
 			custom.length === 0;
@@ -61,7 +59,10 @@ async function verifyProjectTransports(
 			? []
 			: [
 					{ kind: "accounts", hostname: new URL(managed.accounts).hostname },
-					{ kind: "frontend-api", hostname: new URL(managed.frontendApi).hostname },
+					{
+						kind: "frontend-api",
+						hostname: new URL(managed.frontendApi).hostname,
+					},
 					...custom,
 				];
 		const bindings = await Promise.all(
@@ -82,10 +83,11 @@ async function verifyProjectTransports(
 		for (const binding of bindings)
 			await confirmProjectEngine(binding.project, env, binding.hostname);
 		const currentProject = await getProject(project.slug, env);
-		if (!sameProject(project, currentProject) || !projectEngineSelected(env, currentProject))
-			throw new Error(
-				"The project selection changed during readiness.",
-			);
+		if (
+			!sameProject(project, currentProject) ||
+			!projectEngineSelected(env, currentProject)
+		)
+			throw new Error("The project selection changed during readiness.");
 		const current = await listStoredActiveProjectHostnames(
 			project.id,
 			database,

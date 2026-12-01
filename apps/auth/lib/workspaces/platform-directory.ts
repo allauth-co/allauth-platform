@@ -1,5 +1,5 @@
-import { APIError } from "better-auth";
 import * as z from "zod";
+import { httpError } from "../http-error";
 import type { WorkspaceDatabase } from "./authorization";
 import type { WorkspaceRole } from "./types";
 
@@ -23,20 +23,40 @@ export interface PlatformWorkspaceDirectoryPage {
 	limit: number;
 }
 
-const integerParam = z.string().regex(/^\d{1,6}$/).transform(Number);
+const integerParam = z
+	.string()
+	.regex(/^\d{1,6}$/)
+	.transform(Number);
 const workspaceDirectoryQuery = z.strictObject({
-	search: z.string().trim().max(128).refine((value) => !value.includes("\0")).default(""),
+	search: z
+		.string()
+		.trim()
+		.max(128)
+		.refine((value) => !value.includes("\0"))
+		.default(""),
 	offset: integerParam.pipe(z.number().min(0).max(100_000)).default(0),
 	limit: integerParam.pipe(z.number().min(1).max(100)).default(25),
-	accountId: z.string().min(1).max(160).refine((value) => value.trim().length > 0 && !value.includes("\0")).optional(),
+	accountId: z
+		.string()
+		.min(1)
+		.max(160)
+		.refine((value) => value.trim().length > 0 && !value.includes("\0"))
+		.optional(),
 });
 
 /** Accept only singleton directory filters, including when a scope hint is empty. */
-export function parsePlatformWorkspaceDirectoryQuery(parameters: URLSearchParams) {
+export function parsePlatformWorkspaceDirectoryQuery(
+	parameters: URLSearchParams,
+) {
 	const values: Record<string, string> = {};
 	for (const [name, value] of parameters) {
-		if (!Object.hasOwn(workspaceDirectoryQuery.shape, name) || Object.hasOwn(values, name)) {
-			throw new APIError("BAD_REQUEST", { message: "The request contains invalid fields." });
+		if (
+			!Object.hasOwn(workspaceDirectoryQuery.shape, name) ||
+			Object.hasOwn(values, name)
+		) {
+			throw httpError("BAD_REQUEST", {
+				message: "The request contains invalid fields.",
+			});
 		}
 		values[name] = value;
 	}
@@ -44,10 +64,20 @@ export function parsePlatformWorkspaceDirectoryQuery(parameters: URLSearchParams
 }
 
 /** Read one page of control-plane workspaces and its total in a single database snapshot. */
-export async function listPlatformWorkspaces(database: WorkspaceDatabase, query: z.infer<typeof workspaceDirectoryQuery>): Promise<PlatformWorkspaceDirectoryPage> {
+export async function listPlatformWorkspaces(
+	database: WorkspaceDatabase,
+	query: z.infer<typeof workspaceDirectoryQuery>,
+): Promise<PlatformWorkspaceDirectoryPage> {
 	const { accountId, search, limit, offset } = query;
-	const pattern = search ? `%${search.replace(/[!%_]/g, (character) => `!${character}`)}%` : null;
-	const { rows: [result] } = await database.query<Pick<PlatformWorkspaceDirectoryPage, "total" | "workspaces">>(`
+	const pattern = search
+		? `%${search.replace(/[!%_]/g, (character) => `!${character}`)}%`
+		: null;
+	const {
+		rows: [result],
+	} = await database.query<
+		Pick<PlatformWorkspaceDirectoryPage, "total" | "workspaces">
+	>(
+		`
 		WITH matches AS (
 			SELECT w.id, w.name, w.slug, w.protected, w."createdAt", selected.role AS "membershipRole"
 			FROM public."allauthWorkspace" AS w
@@ -84,9 +114,14 @@ export async function listPlatformWorkspaces(database: WorkspaceDatabase, query:
 				WHERE p."workspaceId" = page.id
 			) AS projects
 		) AS workspace
-	`, [accountId ?? null, pattern, limit, offset]);
+	`,
+		[accountId ?? null, pattern, limit, offset],
+	);
 	return {
-		workspaces: result!.workspaces.map((row) => ({ ...row, createdAt: new Date(row.createdAt).toISOString() })),
+		workspaces: result!.workspaces.map((row) => ({
+			...row,
+			createdAt: new Date(row.createdAt).toISOString(),
+		})),
 		total: result!.total,
 		offset,
 		limit,

@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import * as z from "zod";
 import { localNavigation } from "@/lib/auth-navigation";
 import { useConfiguration } from "@/lib/configuration-client";
-import { oauthBrowserQuery } from "@/lib/oauth-browser";
+import { oauthBrowserQuery, platformSignInQuery } from "@/lib/oauth-browser";
 import {
 	authenticationCallback,
 	completeAuthentication,
@@ -56,7 +56,7 @@ async function startEnterpriseSignIn(email: string, callbackURL: string) {
 }
 
 export function PlatformSignIn() {
-	const params = useSearchParams();
+	const params = platformSignInQuery(useSearchParams());
 	const { data: configuration, error: configurationError } = useConfiguration();
 	const passwordEnabled = configuration?.emailPassword !== false;
 	const canUseEmail = configuration?.email === true;

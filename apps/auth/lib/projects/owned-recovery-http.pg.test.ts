@@ -9,7 +9,6 @@ import { SignJWT } from "jose";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAuthOptions } from "../auth";
 import { localNavigation } from "../auth-navigation";
 import type { AuthPolicy } from "../auth-policy/policy";
 import { defaultAuthPolicy } from "../auth-policy/policy";
@@ -19,6 +18,7 @@ import { newWebhookSigningSecret } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks } from "../control/webhooks";
 import type { EmailEnvironment } from "../email/send";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import type { CompleteOwnedEmailVerification } from "./owned-email-verification";
 import { createOwnedEmailVerification } from "./owned-email-verification";
@@ -197,7 +197,9 @@ describe.skipIf(!existsSync(fixturePath))(
 			} = {},
 		) {
 			const browserOrigin = options.hosted ? origin : appOrigin;
-			const linkBase = options.hosted ? `${origin}/api/auth` : `${appOrigin}/api/allauth`;
+			const linkBase = options.hosted
+				? `${origin}/api/auth`
+				: `${appOrigin}/api/allauth`;
 			const deliveries: { to: string; html: string }[] = [];
 			const queued: (() => Promise<void>)[] = [];
 			const handler = createOwnedRecoveryHttp({
@@ -378,24 +380,37 @@ describe.skipIf(!existsSync(fixturePath))(
 			const email = "alias-reset-primary@recovery-fixture.example";
 			const alias = "alias-reset-legacy@recovery-fixture.example";
 			const user = await seed(email);
-			await database.query(`UPDATE "${schema}"."user" SET "emailVerified"=TRUE WHERE id=$1`, [user.id]);
+			await database.query(
+				`UPDATE "${schema}"."user" SET "emailVerified"=TRUE WHERE id=$1`,
+				[user.id],
+			);
 			const recovery = fixture({
-				emailAliases: createOwnedProjectEmailAliases(database, schema, { [alias]: user.id }),
+				emailAliases: createOwnedProjectEmailAliases(database, schema, {
+					[alias]: user.id,
+				}),
 			});
-			const response = await recovery.handler(post("/request-password-reset", {
-				email: ` ${alias.toUpperCase()} `, redirectTo: resetCallback,
-			}));
+			const response = await recovery.handler(
+				post("/request-password-reset", {
+					email: ` ${alias.toUpperCase()} `,
+					redirectTo: resetCallback,
+				}),
+			);
 			expect(response?.status).toBe(200);
 			await recovery.flush();
 			expect(recovery.deliveries.map((item) => item.to)).toEqual([email]);
 			const link = mailedLink(recovery.deliveries[0].html);
 			const token = link.pathname.split("/").at(-1)!;
-			const reset = await native.auth.handler(post("/reset-password", { token, newPassword }));
+			const reset = await native.auth.handler(
+				post("/reset-password", { token, newPassword }),
+			);
 			expect(reset.status).toBe(200);
-			await expect(native.auth.api.signInEmail({ body: { email, password: newPassword } }))
-				.resolves.toMatchObject({ user: { id: user.id, email } });
+			await expect(
+				native.auth.api.signInEmail({ body: { email, password: newPassword } }),
+			).resolves.toMatchObject({ user: { id: user.id, email } });
 
-			const verification = await recovery.handler(post("/send-verification-email", { email: alias }));
+			const verification = await recovery.handler(
+				post("/send-verification-email", { email: alias }),
+			);
 			expect(verification?.status).toBe(200);
 			await recovery.flush();
 			expect(recovery.deliveries.map((item) => item.to)).toEqual([email]);
@@ -603,8 +618,17 @@ describe.skipIf(!existsSync(fixturePath))(
 			const email = "long-hosted-reset@recovery-fixture.example";
 			const user = await seed(email);
 			const links: string[] = [];
-			const hostedNative = await legacyFixture(nativeDatabase!, [], links, true, "/api/auth");
-			const hosted = fixture({ hosted: true, preserveBrowserContinuation: true });
+			const hostedNative = await legacyFixture(
+				nativeDatabase!,
+				[],
+				links,
+				true,
+				"/api/auth",
+			);
+			const hosted = fixture({
+				hosted: true,
+				preserveBrowserContinuation: true,
+			});
 			const send = (path: string, body: unknown) =>
 				new Request(`${origin}/api/auth${path}`, {
 					method: "POST",
@@ -618,7 +642,10 @@ describe.skipIf(!existsSync(fixturePath))(
 			expect(signIn.status).toBe(200);
 			const headers = new Headers({
 				origin,
-				cookie: signIn.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; "),
+				cookie: signIn.headers
+					.getSetCookie()
+					.map((value) => value.split(";", 1)[0])
+					.join("; "),
 			});
 			const redirectURI = `${appOrigin}/oauth-return`;
 			const client = await hostedNative.auth.api.adminCreateOAuthClient({
@@ -649,11 +676,18 @@ describe.skipIf(!existsSync(fixturePath))(
 			expect(signed.pathname).toBe("/sign-in");
 			expect(signed.searchParams.has("sig")).toBe(true);
 			const legacyTarget = new URL(
-				localNavigation("/reset-password?interface=legacy", origin, signed.searchParams)!,
+				localNavigation(
+					"/reset-password?interface=legacy",
+					origin,
+					signed.searchParams,
+				)!,
 				origin,
 			);
 			const issued = await hostedNative.auth.handler(
-				send("/request-password-reset", { email, redirectTo: legacyTarget.href }),
+				send("/request-password-reset", {
+					email,
+					redirectTo: legacyTarget.href,
+				}),
 			);
 			expect(issued.status).toBe(200);
 			const pending = new URL(links.at(-1)!);
@@ -664,7 +698,9 @@ describe.skipIf(!existsSync(fixturePath))(
 				const delayed = await hosted.handler(new Request(pending));
 				expect(delayed?.status).toBe(302);
 				const fallback = new URL(delayed!.headers.get("location")!);
-				expect(fallback.origin + fallback.pathname).toBe(`${origin}/reset-password`);
+				expect(fallback.origin + fallback.pathname).toBe(
+					`${origin}/reset-password`,
+				);
 				expect(fallback.searchParams.get("returnTo")).toBe("/account");
 				expect(fallback.searchParams.get("token")).toBeTruthy();
 				expect(fallback.searchParams.has("sig")).toBe(false);
@@ -678,17 +714,30 @@ describe.skipIf(!existsSync(fixturePath))(
 			expect(token).toBeTruthy();
 			target.searchParams.delete("token");
 			expect(target.href).toBe(legacyTarget.href);
-			expect((await hosted.handler(send("/reset-password", { token, newPassword })))?.status).toBe(200);
-			await expect(hostedNative.auth.api.getSession({ headers })).resolves.toBeNull();
+			expect(
+				(await hosted.handler(send("/reset-password", { token, newPassword })))
+					?.status,
+			).toBe(200);
+			await expect(
+				hostedNative.auth.api.getSession({ headers }),
+			).resolves.toBeNull();
 
 			const nested = new URL("/reset-password", origin);
-			nested.searchParams.set("returnTo", `/oauth2/continue?${signed.searchParams}`);
+			nested.searchParams.set(
+				"returnTo",
+				`/oauth2/continue?${signed.searchParams}`,
+			);
 			const body = { email, redirectTo: nested.href };
 			expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(8192);
 			const direct = fixture({ preserveBrowserContinuation: true });
-			expect((await direct.handler(post("/request-password-reset", body)))?.status).toBe(400);
+			expect(
+				(await direct.handler(post("/request-password-reset", body)))?.status,
+			).toBe(400);
 			const changed = new URL(nested.searchParams.get("returnTo")!, origin);
-			changed.searchParams.set("state", authorization.get("state")! + "-changed");
+			changed.searchParams.set(
+				"state",
+				authorization.get("state")! + "-changed",
+			);
 			const tampered = new URL(nested);
 			tampered.searchParams.set("returnTo", changed.pathname + changed.search);
 			const refused = await hosted.handler(
@@ -705,9 +754,14 @@ describe.skipIf(!existsSync(fixturePath))(
 			const wideSigned = new URL(wideLogin.headers.get("location")!, origin);
 			expect(wideSigned.searchParams.has("sig")).toBe(true);
 			const wideTarget = new URL("/reset-password", origin);
-			wideTarget.searchParams.set("returnTo", `/oauth2/continue?${wideSigned.searchParams}`);
+			wideTarget.searchParams.set(
+				"returnTo",
+				`/oauth2/continue?${wideSigned.searchParams}`,
+			);
 			expect(wideTarget.href.length).toBeLessThan(16_384);
-			const wideLink = new URL(`${origin}/api/auth/reset-password/${"a".repeat(24)}`);
+			const wideLink = new URL(
+				`${origin}/api/auth/reset-password/${"a".repeat(24)}`,
+			);
 			wideLink.searchParams.set("callbackURL", wideTarget.href);
 			expect(wideLink.href.length).toBeGreaterThan(16_384);
 			const tooWide = await hosted.handler(
@@ -716,7 +770,9 @@ describe.skipIf(!existsSync(fixturePath))(
 			expect(tooWide?.status).toBe(403);
 			expect(hosted.queued).toHaveLength(0);
 
-			const requested = await hosted.handler(send("/request-password-reset", body));
+			const requested = await hosted.handler(
+				send("/request-password-reset", body),
+			);
 			expect(requested?.status).toBe(200);
 			await hosted.flush();
 			const ownedLink = mailedLink(hosted.deliveries.at(-1)!.html);
@@ -727,11 +783,21 @@ describe.skipIf(!existsSync(fixturePath))(
 			expect(ownedToken).toBeTruthy();
 			rolledBack.searchParams.delete("token");
 			expect(rolledBack.href).toBe(nested.href);
-			expect((await hostedNative.auth.handler(
-				send("/reset-password", { token: ownedToken, newPassword: oldPassword }),
-			)).status).toBe(200);
-			await expect(hostedNative.auth.api.signInEmail({ body: { email, password: oldPassword } }))
-				.resolves.toMatchObject({ user: { id: user.id } });
+			expect(
+				(
+					await hostedNative.auth.handler(
+						send("/reset-password", {
+							token: ownedToken,
+							newPassword: oldPassword,
+						}),
+					)
+				).status,
+			).toBe(200);
+			await expect(
+				hostedNative.auth.api.signInEmail({
+					body: { email, password: oldPassword },
+				}),
+			).resolves.toMatchObject({ user: { id: user.id } });
 		});
 
 		it("records uniform native password request audit outcomes for known and unknown addresses", async () => {
@@ -1258,7 +1324,8 @@ describe.skipIf(!existsSync(fixturePath))(
 						.getSetCookie()
 						.find(
 							(value) =>
-								value.includes(".session_token=") && !value.includes("Max-Age=0"),
+								value.includes(".session_token=") &&
+								!value.includes("Max-Age=0"),
 						)
 						?.split(";", 1)[0];
 					expect(primary).toBeTruthy();

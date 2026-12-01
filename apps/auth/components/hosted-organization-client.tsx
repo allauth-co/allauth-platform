@@ -1,28 +1,59 @@
 "use client";
 
-import { createContext, useContext, useMemo } from "react";
 import type { ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
+import { hostedAccountRequest } from "@/lib/domains/hosted-account-transport";
 import { hostedSdkBasePath } from "@/lib/domains/hosted-sdk-policy";
-import { createAllAuthClient } from "@/sdk/client";
 import type { AllAuthClient } from "@/sdk/client";
+import { createAllAuthClient } from "@/sdk/client";
+
+export const platformBrowserClient = createAllAuthClient("/api/auth", () => {
+	window.location.assign(`/two-factor${window.location.search}`);
+});
+
+const AccountTransportContext = createContext<string>(hostedSdkBasePath);
+
+export function useAccountBasePath() {
+	return useContext(AccountTransportContext);
+}
+
+/** Bind account mutations to the same origin and realm as the current session. */
+export function useAccountRequest() {
+	const basePath = useAccountBasePath();
+	return useCallback(
+		(
+			endpoint: Parameters<typeof hostedAccountRequest>[0],
+			body?: object,
+			signal?: AbortSignal,
+			query?: URLSearchParams,
+		) => hostedAccountRequest(endpoint, body, signal, query, basePath),
+		[basePath],
+	);
+}
 
 const HostedOrganizationContext = createContext<AllAuthClient | null>(null);
 
 export function HostedOrganizationProvider({
 	enabled,
+	basePath = hostedSdkBasePath,
 	children,
 }: {
 	enabled: boolean;
+	basePath?: string;
 	children: ReactNode;
 }) {
-	const client = useMemo(
-		() => (enabled ? createAllAuthClient(hostedSdkBasePath, () => {}) : null),
-		[enabled],
-	);
+	const client = useMemo(() => {
+		if (!enabled) return null;
+		return basePath === "/api/auth"
+			? platformBrowserClient
+			: createAllAuthClient(basePath, () => {});
+	}, [enabled, basePath]);
 	return (
-		<HostedOrganizationContext.Provider value={client}>
-			{children}
-		</HostedOrganizationContext.Provider>
+		<AccountTransportContext.Provider value={basePath}>
+			<HostedOrganizationContext.Provider value={client}>
+				{children}
+			</HostedOrganizationContext.Provider>
+		</AccountTransportContext.Provider>
 	);
 }
 

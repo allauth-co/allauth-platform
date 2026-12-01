@@ -11,6 +11,8 @@ import {
 	productionAgentReplayApprovalValue,
 	productionAgentReplayBridgeIdsSetting,
 	projectAgentReplayBridgeIdSelected,
+	protectedAgentReplayApprovalsSetting,
+	protectedAgentReplayBridgeIdsSetting,
 	verifyAgentReplayDrainEvidence,
 } from "./project-agent-replay-evidence.mjs";
 import { assertStoredProjectAgentAdmission } from "./project-agent-stored-admission.mjs";
@@ -19,10 +21,11 @@ import {
 	developmentProjectEngineRevisionsSetting,
 	productionProjectEngineRevisionsSetting,
 	projectEngineIdPattern,
+	protectedProjectEngineRevisionsSetting,
 	readProjectEngineRevisions,
 } from "./project-engine-rollout-selection.mjs";
 import { verifyEncryptedSamlActivation } from "./project-engine-saml-approval.mjs";
-import { verifyProjectWebhookActivation } from "./project-engine-webhook-admission.mjs";
+import { assertOwnedProjectWebhookAdmission } from "./project-engine-webhook-admission.mjs";
 
 if (existsSync(".env.local")) loadEnvFile(".env.local");
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
@@ -35,8 +38,9 @@ async function projectEngine(args) {
 			: args[0] === "--development"
 				? "development"
 				: "protected";
+	const scoped = scope !== "protected" || args[0] === "--protected";
 	const enrolled = scope !== "protected";
-	const [operation, previous, revision, next, ...rest] = enrolled
+	const [operation, previous, revision, next, ...rest] = scoped
 		? args.slice(2)
 		: args;
 	const registering =
@@ -47,7 +51,7 @@ async function projectEngine(args) {
 				: undefined;
 	if (
 		registering &&
-		(enrolled ||
+		(scoped ||
 			args.length !== 3 ||
 			!projectEngineIdPattern.test(previous) ||
 			!projectEngineIdPattern.test(revision))
@@ -67,8 +71,17 @@ async function projectEngine(args) {
 		next === undefined;
 	let id = selectedId;
 	if (registering) id = previous;
-	else if (enrolled) id = args[1];
+	else if (scoped) id = args[1];
 	else if (issuingAgentEvidence) id = bridgeId;
+	if (
+		args[0] === "--protected" &&
+		operation !== "status" &&
+		next !== "legacy" &&
+		mappedProtected(id, scope) === undefined
+	)
+		throw new Error(
+			"The protected project requires an exact preparation revision.",
+		);
 	if (!projectEngineIdPattern.test(id)) {
 		if (enrolled) throw new Error(`The exact ${scope} project ID is required.`);
 		if (issuingAgentEvidence)
@@ -77,12 +90,7 @@ async function projectEngine(args) {
 			);
 		throw new Error("The exact protected internal project ID is required.");
 	}
-	if (
-		!enrolled &&
-		issuingAgentEvidence &&
-		selectedId &&
-		selectedId !== bridgeId
-	)
+	if (!scoped && issuingAgentEvidence && selectedId && selectedId !== bridgeId)
 		throw new Error(
 			"The protected project Agent replay bridge is unavailable.",
 		);
@@ -100,19 +108,23 @@ async function projectEngine(args) {
 	)
 		throw new Error("Supply the expected writer, revision and next writer.");
 	if (operation === "switch" && previous === "legacy" && next === "allauth") {
-		const prepared = enrolled
-			? readProjectEngineRevisions(
-					process.env[
-						scope === "production"
-							? productionProjectEngineRevisionsSetting
-							: developmentProjectEngineRevisionsSetting
-					],
-					scope,
-				)
-					.get(id)
-					?.toString()
-			: process.env.ALLAUTH_PROJECT_ENGINE_INTERNAL_PREPARE_REVISION?.trim() ||
-				"0";
+		const mapped = mappedProtected(id, scope);
+		const prepared =
+			mapped !== undefined
+				? String(mapped)
+				: enrolled
+					? readProjectEngineRevisions(
+							process.env[
+								scope === "production"
+									? productionProjectEngineRevisionsSetting
+									: developmentProjectEngineRevisionsSetting
+							],
+							scope,
+						)
+							.get(id)
+							?.toString()
+					: process.env.ALLAUTH_PROJECT_ENGINE_INTERNAL_PREPARE_REVISION?.trim() ||
+						"0";
 		if (revision !== prepared)
 			throw new Error(
 				"Deploy and verify readiness for the exact legacy revision before activating AllAuth.",
@@ -208,7 +220,10 @@ function agentReplaySecret() {
 
 async function issueAgentEvidence(pool, { id, scope, deployment, drainedAt }) {
 	const enrolled = scope !== "protected";
-	if (enrolled && !enrolledAgentBridgeConfigured(id, scope))
+	if (
+		(enrolled || mappedProtected(id, scope) !== undefined) &&
+		!enrolledAgentBridgeConfigured(id, scope)
+	)
 		throw new Error(
 			`The registered ${scope} project Agent replay bridge is unavailable.`,
 		);
@@ -226,7 +241,7 @@ async function issueAgentEvidence(pool, { id, scope, deployment, drainedAt }) {
 					? `Agent drain evidence requires the registered ${scope} legacy writer.`
 					: "Agent drain evidence requires the protected legacy writer.",
 			);
-		if (enrolled)
+		if (enrolled || mappedProtected(id, scope) !== undefined)
 			await assertStoredProjectAgentAdmission(
 				client,
 				`allauth_project_${id.replaceAll("-", "")}`,
@@ -268,7 +283,7 @@ async function switchProject(pool, options) {
 		if (previous !== next) await verifyAgentSwitch(client, schema, options);
 		if (previous === "legacy" && next === "allauth") {
 			await assertProjectOAuthGrantAdmission(client, schema);
-			await verifyProjectWebhookActivation(client, id, schema);
+			await assertOwnedProjectWebhookAdmission(client, schema);
 			await verifyEncryptedSamlActivation(
 				client,
 				id,
@@ -309,22 +324,32 @@ async function verifyAgentSwitch(
 		  WHERE "expiresAt" > statement_timestamp() AND identifier LIKE ANY
 		   (ARRAY['agent-status-jti:%','host-registration-jti:%','host-agent-key-rotation-jti:%'])) AS agent`,
 	);
-	const raw = enrolled
+	const mapped = mappedProtected(id, scope) !== undefined;
+	const raw = mapped
 		? productionAgentReplayApprovalValue(
-				process.env[
-					scope === "production"
-						? productionAgentReplayApprovalsSetting
-						: developmentAgentReplayApprovalsSetting
-				],
+				process.env[protectedAgentReplayApprovalsSetting],
 				id,
 			)
-		: process.env[agentReplayApprovalSetting]?.trim() || "";
+		: enrolled
+			? productionAgentReplayApprovalValue(
+					process.env[
+						scope === "production"
+							? productionAgentReplayApprovalsSetting
+							: developmentAgentReplayApprovalsSetting
+					],
+					id,
+				)
+			: process.env[agentReplayApprovalSetting]?.trim() || "";
 	if (!stored.agent && !raw) return;
 	if (enrolled && next === "allauth" && !raw)
 		throw new Error(
 			`Stored Agent state requires ${scope} replay approval before activation.`,
 		);
-	if (enrolled ? !enrolledAgentBridgeConfigured(id, scope) : bridgeId !== id)
+	if (
+		enrolled || mapped
+			? !enrolledAgentBridgeConfigured(id, scope)
+			: bridgeId !== id
+	)
 		throw new Error(
 			enrolled
 				? `The registered ${scope} project Agent replay bridge is unavailable.`
@@ -336,7 +361,22 @@ async function verifyAgentSwitch(
 	}
 }
 
+function mappedProtected(id, scope) {
+	if (scope === "protected")
+		return readProjectEngineRevisions(
+			process.env[protectedProjectEngineRevisionsSetting],
+			"protected",
+		).get(id);
+}
+
 function enrolledAgentBridgeConfigured(id, scope) {
+	if (scope === "protected")
+		return projectAgentReplayBridgeIdSelected(
+			process.env[protectedAgentReplayBridgeIdsSetting],
+			id,
+			scope,
+		);
+
 	return projectAgentReplayBridgeIdSelected(
 		process.env[
 			scope === "production"

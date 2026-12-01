@@ -2,12 +2,12 @@ import type { Pool, PoolClient } from "pg";
 import * as z from "zod";
 import type { AuthPolicy } from "../auth-policy/policy";
 import { isPlatformAdmin } from "../configuration";
-import { mutationEventType } from "../control/event-contract";
-import type { ControlEventInput } from "../control/types";
 import {
 	activityOrganizationTarget,
 	isControlActivityMutation,
 } from "../control/analytics-activity";
+import { mutationEventType } from "../control/event-contract";
+import type { ControlEventInput } from "../control/types";
 import type { ProjectSession, ProjectUser } from "./owned-project-engine-store";
 import { createProjectEngineStore } from "./owned-project-engine-store";
 import {
@@ -30,10 +30,10 @@ import {
 	organizationMembersQuery,
 } from "./owned-project-organization-members";
 import {
-	organizationAuditErrorCode,
 	organizationFailure as failure,
-	organizationJson as json,
 	organizationValidationFailure as invalidBody,
+	organizationJson as json,
+	organizationAuditErrorCode,
 } from "./owned-project-organization-response";
 import {
 	handleProjectOrganizationRole,
@@ -137,6 +137,7 @@ const routeMethods = {
 	"/organization/create": "POST",
 	"/organization/list": "GET",
 	"/organization/list-members": "GET",
+	"/organization/get-organization": "GET",
 	"/organization/get-full-organization": "GET",
 	"/organization/get-active-member": "GET",
 	"/organization/get-active-member-role": "GET",
@@ -152,7 +153,7 @@ const routeMethods = {
 } as const;
 
 type RoutePath = keyof typeof routeMethods;
-function isOrganizationRoute(path: string): path is RoutePath {
+export function isOrganizationRoute(path: string): path is RoutePath {
 	return Object.hasOwn(routeMethods, path);
 }
 
@@ -560,7 +561,8 @@ export function createOwnedProjectOrganizationHttp(
 					(mutation &&
 						path !== "/organization/check-slug" &&
 						path !== "/organization/has-permission") ||
-					path === "/organization/get-full-organization"
+					path === "/organization/get-full-organization" ||
+					path === "/organization/get-organization"
 						? await lockPrincipal(client, request, observed)
 						: observed;
 				if (!principal) return unauthorized();
@@ -656,6 +658,7 @@ export function createOwnedProjectOrganizationHttp(
 							members: [created.owner],
 						});
 					}
+					case "/organization/get-organization":
 					case "/organization/get-full-organization": {
 						const query = fullQuery.safeParse(input);
 						if (!query.success) return invalidBody();
@@ -673,6 +676,8 @@ export function createOwnedProjectOrganizationHttp(
 							await realm.updateActive(session.id, user.id, null);
 							return membershipRequired();
 						}
+						if (path === "/organization/get-organization")
+							return json(organization);
 						return json(
 							await realm.full(organization, query.data.membersLimit || 100),
 						);

@@ -1,14 +1,18 @@
 import { headers } from "next/headers";
-import { ControlSessions } from "@/components/control/sessions";
-import { projectFromSearch } from "@/components/control/helpers";
 import type { ControlPageProps } from "@/components/control/helpers";
-import { auth } from "@/lib/auth";
+import { projectFromSearch } from "@/components/control/helpers";
+import { ControlSessions } from "@/components/control/sessions";
+import { getAuthEnvironment } from "@/lib/auth-environment";
+import { requireWorkspacePrincipal } from "@/lib/workspaces/authorization";
 
 export default async function SessionsPage({ searchParams }: ControlPageProps) {
 	const project = projectFromSearch((await searchParams).project);
 	const session =
 		project === undefined
-			? await auth.api.getSession({ headers: await headers() })
+			? await requireWorkspacePrincipal(
+					await headers(),
+					await getAuthEnvironment(),
+				)
 			: null;
 	return (
 		<ControlSessions

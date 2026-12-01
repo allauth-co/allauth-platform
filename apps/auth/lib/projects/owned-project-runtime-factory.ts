@@ -21,6 +21,7 @@ import {
 	setting,
 } from "../configuration";
 import { canonicalIP } from "../control/security-policy";
+import { webhookEventTypes } from "../control/webhook-contract";
 import { authenticationEmail } from "../email/authentication";
 import { emailConfigured, sendAuthEmail } from "../email/send";
 import {
@@ -53,11 +54,11 @@ import {
 import { projectAdministrator } from "../workspaces/authorization";
 import { backendCredentialRepository } from "./backend-credentials";
 import { readLegacyProjectKeyring } from "./legacy-project-keyring";
-import { assertOwnedProjectAgentAdmission } from "./owned-project-agent-admission";
 import { createOwnedEmailVerification } from "./owned-email-verification";
+import { assertOwnedProjectAgentAdmission } from "./owned-project-agent-admission";
 import { createOwnedProjectAppleDeletion } from "./owned-project-apple-deletion";
-import type { ProjectBrokerFactor } from "./owned-project-broker-mfa";
 import { createOwnedProjectApplicationConsole } from "./owned-project-application-console";
+import type { ProjectBrokerFactor } from "./owned-project-broker-mfa";
 import { createOwnedProjectEmailCallbackPolicy } from "./owned-project-email-callback";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import { createProjectEngineStore } from "./owned-project-engine-store";
@@ -78,12 +79,12 @@ import { projectSamlAcs } from "./owned-project-sso-saml-management";
 import { createProjectCustomSamlTransport } from "./owned-project-sso-saml-transport";
 import { ssoProviderId } from "./owned-project-sso-store";
 import { createOwnedProjectUserConsole } from "./owned-project-user-console";
-import {
-	assertOwnedProjectWebhookAdmission,
-	ownedWebhookSelectors,
-} from "./owned-project-webhook-admission";
+import { assertOwnedProjectWebhookAdmission } from "./owned-project-webhook-admission";
 import type { ProjectAvatarStorage } from "./project-avatar-upload";
-import { projectAgentReplayBridgeSelected, projectEngineSelected } from "./project-engine-internal-selection";
+import {
+	projectAgentReplayBridgeSelected,
+	projectEngineSelected,
+} from "./project-engine-internal-selection";
 import { verifiedProjectRequest } from "./proxy";
 import type { Project } from "./registry";
 import {
@@ -126,6 +127,8 @@ type Options = {
 		EngineOptions["backchannelLogout"]
 	>["post"];
 	agentReplayApproved?: boolean;
+	/** The database admitted this writer revision with no previous Agent state. */
+	nativeAgentHosts?: boolean;
 };
 
 const authAdmission = {
@@ -244,14 +247,20 @@ async function readSupportedProviders(
 	customSamlTransport: ProjectCustomSamlTransport,
 ) {
 	const { database, project, env } = options;
-	const agentHosts = options.agentReplayApproved === true && projectAgentReplayBridgeSelected(project, env);
+	const agentHosts =
+		options.nativeAgentHosts === true ||
+		(options.agentReplayApproved === true &&
+			projectAgentReplayBridgeSelected(project, env));
 	const admission = options.encryptedSamlFixture;
 	if (admission && options.encryptedSamlApproval)
-		throw new Error("The isolated SAML fixture cannot use a deployment approval.");
-	if (admission)
-		verifyLocalRuntimeFixture(options, admission);
+		throw new Error(
+			"The isolated SAML fixture cannot use a deployment approval.",
+		);
+	if (admission) verifyLocalRuntimeFixture(options, admission);
 	if (
-		((project.environment !== "development" || project.projectEngineFenced === true) && !projectEngineSelected(env, project)) ||
+		((project.environment !== "development" ||
+			project.projectEngineFenced === true) &&
+			!projectEngineSelected(env, project)) ||
 		!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(project.id) ||
 		project.schemaName !== `allauth_project_${project.id.replaceAll("-", "")}`
 	)
@@ -264,8 +273,12 @@ async function readSupportedProviders(
 		registered.schemaName !== project.schemaName ||
 		registered.workspaceId !== project.workspaceId ||
 		registered.environment !== project.environment ||
-		(registered.projectEngineFenced === true && !projectEngineSelected(env, registered)) ||
-		Boolean(registered.projectEngineFenced) !== Boolean(project.projectEngineFenced)
+		(registered.projectEngineFenced === true &&
+			!projectEngineSelected(env, registered)) ||
+		Boolean(registered.projectEngineNativeFromCreation) !==
+			Boolean(project.projectEngineNativeFromCreation) ||
+		Boolean(registered.projectEngineFenced) !==
+			Boolean(project.projectEngineFenced)
 	)
 		throw new Error(
 			"The selected project does not match its registry binding.",
@@ -388,7 +401,7 @@ async function readSupportedProviders(
 		);
 	await assertProjectOAuthGrantAdmission(database, schema);
 	if (agentHosts) await assertOwnedProjectAgentAdmission(database, schema);
-	await assertOwnedProjectWebhookAdmission(database, schema, options.policy);
+	await assertOwnedProjectWebhookAdmission(database, schema);
 	return { google, microsoft, apple, agentHosts };
 }
 
@@ -458,7 +471,7 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 	);
 	const { signingSecret, encryptionKeys } = readLegacyProjectKeyring(
 		options.signingSecret,
-		process.env.BETTER_AUTH_SECRETS,
+		setting(env, "ALLAUTH_AUTH_SECRETS"),
 	);
 	const platform = authOrigin(env);
 	const transport = options.transport;
@@ -480,10 +493,7 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 	);
 	const linkBase = hosted ? `${origin}${basePath}` : `${app}/api/allauth`;
 	const mailEnvironment = projectEmailEnvironment(env, project.slug);
-	if (!emailConfigured(mailEnvironment))
-		throw new Error(
-			"The development candidate requires an approved project mail transport.",
-		);
+	const hasEmail = emailConfigured(mailEnvironment);
 	const { google, microsoft, apple, agentHosts } = await readSupportedProviders(
 		options,
 		`${origin}${basePath}`,
@@ -668,7 +678,7 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 		webhookManagement: {
 			encryptionSecret: options.signingSecret,
 			resolver: options.webhookResolver,
-			supportedEventTypes: ownedWebhookSelectors(policy),
+			supportedEventTypes: webhookEventTypes,
 		},
 		sdk: {
 			avatar: avatarStorage,
@@ -735,7 +745,10 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 				request: verified,
 				verify: (factor) =>
 					options.platformAuthority.verifyBrokerFactor(
-						verified, current, platform, factor,
+						verified,
+						current,
+						platform,
+						factor,
 					),
 			};
 		},
@@ -744,42 +757,46 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 			secret: options.signingSecret,
 			requireTrustedIP: true,
 			management: true,
-			newDevice: {
-				defer,
-				async notify(user, device) {
-					await send({
-						to: user.email,
-						subject: `New sign-in to ${brand}`,
-						title: "New device signed in",
-						description: `Hello ${user.name}, a new device signed in to ${brand}.${device.ipAddress ? ` IP address: ${device.ipAddress}.` : ""} If this was unexpected, review your sessions and change your password.`,
-						url: accountURL,
-						actionLabel: "Review account security",
-					});
-				},
-			},
+			newDevice: hasEmail
+				? {
+						defer,
+						async notify(user, device) {
+							await send({
+								to: user.email,
+								subject: `New sign-in to ${brand}`,
+								title: "New device signed in",
+								description: `Hello ${user.name}, a new device signed in to ${brand}.${device.ipAddress ? ` IP address: ${device.ipAddress}.` : ""} If this was unexpected, review your sessions and change your password.`,
+								url: accountURL,
+								actionLabel: "Review account security",
+							});
+						},
+					}
+				: undefined,
 		},
 		signUp: {
 			checkPasswordSafety,
 			admit,
-			verification: {
-				callbackURLs,
-				callbackPolicy,
-				defer,
-				onFailure: mailFailure,
-				async send(user, callbackURL) {
-					const link = new URL(`${linkBase}/verify-email`);
-					link.searchParams.set("token", await verification.issue(user));
-					link.searchParams.set("callbackURL", callbackURL);
-					await send({
-						to: user.email,
-						subject: `Verify your ${brand} email`,
-						title: "Verify your email",
-						description: `Hello ${user.name}, confirm your email address for ${brand}.`,
-						url: link.href,
-						actionLabel: "Verify email",
-					});
-				},
-			},
+			verification: hasEmail
+				? {
+						callbackURLs,
+						callbackPolicy,
+						defer,
+						onFailure: mailFailure,
+						async send(user, callbackURL) {
+							const link = new URL(`${linkBase}/verify-email`);
+							link.searchParams.set("token", await verification.issue(user));
+							link.searchParams.set("callbackURL", callbackURL);
+							await send({
+								to: user.email,
+								subject: `Verify your ${brand} email`,
+								title: "Verify your email",
+								description: `Hello ${user.name}, confirm your email address for ${brand}.`,
+								url: link.href,
+								actionLabel: "Verify email",
+							});
+						},
+					}
+				: undefined,
 		},
 		passwordChange: { checkPasswordSafety },
 		recovery: {
@@ -805,7 +822,8 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 		accountLinks: {
 			publicLinkBaseURL: linkBase,
 			defer,
-			emailChange: true,
+			emailChange: hasEmail,
+			deliverAccountDeletion: hasEmail,
 			onDeliveryFailure: mailFailure,
 			async deliver({ kind, user, url }) {
 				const deletion = kind === "delete-account";

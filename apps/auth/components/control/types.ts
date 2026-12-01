@@ -1,10 +1,11 @@
-import type { SecurityPolicy, SecurityRule } from "@/lib/control/security";
+import type { SecurityRule } from "@/lib/control/security-management";
+import type { SecurityPolicy } from "@/lib/control/security-policy";
 
 export type {
-	ControlOutcome,
 	ControlEvent,
-	ControlOverview,
 	ControlEventsResponse,
+	ControlOutcome,
+	ControlOverview,
 	ControlSession,
 	ControlSessionsResponse,
 } from "@/lib/control/types";

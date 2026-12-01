@@ -7,31 +7,31 @@ export const organizationPermissionRequest = z.record(
 type Permissions = z.infer<typeof organizationPermissionRequest>;
 
 type RoleRecord = { role: string; permission: string };
-const allStatements = {
+export const organizationPermissionResources = {
 	organization: ["update", "delete"],
 	member: ["create", "update", "delete"],
 	invitation: ["create", "cancel"],
 	team: ["create", "update", "delete"],
 	ac: ["create", "read", "update", "delete"],
 } as const;
-const builtInRoles = new Map<
-	string,
-	Readonly<Record<string, readonly string[]>>
->([
-	["owner", allStatements],
-	["admin", { ...allStatements, organization: ["update"] }],
-	[
-		"member",
-		{ organization: [], member: [], invitation: [], team: [], ac: ["read"] },
-	],
-]);
+export const organizationBuiltInPermissions = {
+	admin: { ...organizationPermissionResources, organization: ["update"] },
+	owner: organizationPermissionResources,
+	member: {
+		organization: [],
+		member: [],
+		invitation: [],
+		team: [],
+		ac: ["read"],
+	},
+} as const;
 
 export function isBuiltInOrganizationRole(role: string) {
-	return builtInRoles.has(role);
+	return Object.hasOwn(organizationBuiltInPermissions, role);
 }
 
 export function isOrganizationPermissionResource(resource: string) {
-	return Object.hasOwn(allStatements, resource);
+	return Object.hasOwn(organizationPermissionResources, resource);
 }
 
 type RolePermissions = Map<string, Map<string, Set<string>>>;
@@ -41,7 +41,9 @@ export function organizationRolePermissions(
 	rows: RoleRecord[],
 ): RolePermissions | null {
 	const roles: RolePermissions = new Map();
-	for (const [role, permissions] of builtInRoles) {
+	for (const [role, permissions] of Object.entries(
+		organizationBuiltInPermissions,
+	)) {
 		roles.set(
 			role,
 			new Map(

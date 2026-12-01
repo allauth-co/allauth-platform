@@ -10,15 +10,15 @@ import { getTestInstance } from "better-auth/test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAllAuthProxy } from "../sdk/next";
-import type { AuthInstance } from "./api";
 import { brokerLogin } from "./broker-login";
 import {
 	completeBrokerTwoFactor,
 	verifyBrokerTwoFactor,
 } from "./broker-two-factor";
 import type { AuthEnvironment } from "./configuration";
+import type { AuthInstance } from "./legacy-auth-fixture";
 import { productionTwoFactor } from "./mfa";
-import { projectBrokerTwoFactor } from "./projects/broker-two-factor";
+import { projectBrokerTwoFactor } from "./projects/legacy-project-broker-factor-fixture";
 import type { ProjectBrokerFactor } from "./projects/owned-project-broker-mfa";
 import { verifyOwnedProjectBrokerMfa } from "./projects/owned-project-broker-mfa";
 import { projectProxySecret, verifiedProjectRequest } from "./projects/proxy";
@@ -29,6 +29,7 @@ const callback = "https://onsavii.fixture.example/api/allauth/callback/allauth";
 const secret = "fixture-broker-login-secret-longer-than-thirty-two";
 const env: AuthEnvironment = {
 	BETTER_AUTH_URL: platform,
+	ALLAUTH_AUTH_SECRET: secret,
 	GOOGLE_CLIENT_ID: "fixture-google-client",
 	GOOGLE_CLIENT_SECRET: "fixture-google-secret",
 };
@@ -152,8 +153,17 @@ async function fixture(
 	) =>
 		brokerLogin(
 			new Request(`${platform}/oauth/login?${query}`, { headers }),
-			native.auth as unknown as AuthInstance,
 			environment,
+			async (id) => {
+				const client = await (await native.auth.$context).adapter.findOne<{
+					disabled?: boolean;
+				}>({
+					model: "oauthClient",
+					where: [{ field: "clientId", value: id }],
+				});
+				return Boolean(client && !client.disabled);
+			},
+			(request) => native.auth.handler(request),
 		);
 	const request = (path: string, cookie = "", body?: unknown) =>
 		native.auth.handler(

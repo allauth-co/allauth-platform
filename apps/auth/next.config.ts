@@ -8,9 +8,10 @@ const appDirectory = path.dirname(fileURLToPath(import.meta.url));
 
 const nextConfig: NextConfig = {
 	output: "standalone",
+	typescript: { tsconfigPath: "tsconfig.service.json" },
 	// The hosted gateway signs the original path and query, including Next's RSC query.
 	skipProxyUrlNormalize: true,
-	// Include the official repository packages linked by this production service.
+	// Keep the standalone server at apps/auth so Railway and self-hosted images share one layout.
 	outputFileTracingRoot: path.resolve(appDirectory, "../.."),
 	outputFileTracingIncludes: {
 		"/api/health": ["./migrations/*.sql"],

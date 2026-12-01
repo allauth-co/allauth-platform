@@ -27,6 +27,7 @@ import {
 } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks } from "../control/webhooks";
+import { isHttpError } from "../http-error";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { sealLegacyMfaRecord } from "./legacy-mfa-record";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
@@ -156,7 +157,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			try {
 				await verifiedProjectRequest(request, project, environment);
 			} catch (error) {
-				if (error instanceof APIError) return null;
+				if (isHttpError(error)) return null;
 				throw error;
 			}
 			return {

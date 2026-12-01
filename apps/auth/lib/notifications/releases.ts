@@ -21,49 +21,53 @@ export type {
 /** Active and retained SDK releases. Customers control the package version they install. */
 export const sdkReleases: readonly [AnnouncedSdkRelease, ...SdkRelease[]] = [
 	{
-		"kind": "sdk",
-		"id": "sdk-2.0.0",
-		"slug": "sdk-2-0-0",
-		"version": "2.0.0",
-		"title": "AllAuth React SDK 2.0.0",
-		"summary": "The AllAuth React SDK now provides its own authentication client and components. It continues to use the existing signed proxy and authentication service.",
-		"notes": [
+		kind: "sdk",
+		id: "sdk-2.0.0",
+		slug: "sdk-2-0-0",
+		version: "2.0.0",
+		title: "AllAuth React SDK 2.0.0",
+		summary:
+			"The AllAuth React SDK now provides its own authentication client and components. It continues to use the existing signed proxy and authentication service.",
+		notes: [
 			"Existing portable components keep their import paths and same-origin proxy configuration.",
 			"Replace the v1 registry provider with the first-party AllAuthProvider and components. Custom forms should use the documented AllAuth client methods.",
 			"The optional passkey sign-in button uses existing credentials and keeps the native MFA continuation.",
-			"Upgrade when your application is ready. The v1 archives remain available and this SDK release requires no platform database migration."
+			"Upgrade when your application is ready. The v1 archives remain available and this SDK release requires no platform database migration.",
 		],
-		"sourceUrl": "https://github.com/allauth-co/allauth-sdk/tree/v2.0.0/packages/react",
-		"provenance": [
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/v2.0.0/packages/react",
+		provenance: [
 			{
-				"kind": "release",
-				"details": "GitHub published the immutable SDK v2.0.0 release on 2026-11-12T03:18:10Z from source 6bb0264f6c239270704b4ec828a6285325e6b0e8. The published archive and checksum match the reviewed package and tagged source.",
-				"files": [
+				kind: "release",
+				details:
+					"GitHub published the immutable SDK v2.0.0 release on 2026-11-12T03:18:10Z from source 6bb0264f6c239270704b4ec828a6285325e6b0e8. The published archive and checksum match the reviewed package and tagged source.",
+				files: [
 					"client.ts",
 					"client-passkeys.ts",
 					"client-query.ts",
 					"next.ts",
 					"react.tsx",
 					"ui.tsx",
-					"UI_UPGRADE.md"
-				]
-			}
+					"UI_UPGRADE.md",
+				],
+			},
 		],
-		"sha256": "53618c4834c622ec489435ae80f0dc113f415600894edd86db38660075f2a4da",
-		"upgradeUrl": "https://allauth.co/sdk/quickstart#upgrade",
-		"changelogUrl": "https://allauth.co/releases/sdk-2-0-0",
-		"downloadUrl": "https://allauth.co/sdk/allauth-react-2.0.0.tgz",
-		"announce": true,
-		"dateConfidence": "known",
-		"compatibility": "migration-required",
-		"publishedAt": "2026-11-12T03:18:10Z"
+		sha256: "53618c4834c622ec489435ae80f0dc113f415600894edd86db38660075f2a4da",
+		upgradeUrl: "https://allauth.co/sdk/quickstart#upgrade",
+		changelogUrl: "https://allauth.co/releases/sdk-2-0-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-react-2.0.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "migration-required",
+		publishedAt: "2026-11-12T03:18:10Z",
 	},
 	{
 		kind: "sdk",
 		id: "sdk-1.4.7",
 		slug: "sdk-1-4-7",
 		version: "1.4.7",
-		title: "AllAuth React SDK 1.4.7 fixes the compact organization switcher chevron",
+		title:
+			"AllAuth React SDK 1.4.7 fixes the compact organization switcher chevron",
 		summary:
 			"Aligns the dropdown chevron in the native compact organization switcher across fonts and narrow headers. This backward-compatible patch updates the appearance of the existing control.",
 		notes: [
@@ -235,10 +239,46 @@ export const sdkReleases: readonly [AnnouncedSdkRelease, ...SdkRelease[]] = [
 export const platformReleases: readonly PlatformRelease[] = [
 	{
 		kind: "platform",
+		id: "platform-native-auth-2026-12-01",
+		slug: "platform-native-auth-2026-12-01",
+		title: "AllAuth now runs its own authentication engine",
+		summary:
+			"AllAuth handles sign-in, sessions and token issuance for the platform and its applications. Hosted applications keep their installed SDK and sign-in URLs. Existing self-hosted installations need a database readiness check before switching images.",
+		notes: [
+			"The AllAuth engine replaces Better Auth in the running service. It reads existing accounts, password hashes, MFA enrollments, passkeys, sessions and OAuth grants from the same PostgreSQL tables and uses the existing signing and encryption keys.",
+			"Hosted application owners can keep their registered redirect URLs, SDK version and session cookies. The change covers password, email and configured provider sign-in, organization access, SCIM provisioning and OAuth token refresh.",
+			"Self-hosted operators upgrading an existing installation should rehearse on an isolated restore and retain the previous image and configuration. Follow the linked guide to inventory the platform and project writers, check readiness and switch each remaining writer at its recorded revision before restoring traffic.",
+			"After the switch, run node scripts/auth-engine-inventory.mjs --require-allauth-writers inside the auth container, confirm the health endpoint reports ok and exercise a configured sign-in and an existing session. Fresh installations select the AllAuth writer during migration.",
+		],
+		publishedAt: "2026-12-01T11:19:36Z",
+		dateConfidence: "known",
+		compatibility: "platform-update",
+		changelogUrl: "https://allauth.co/releases/platform-native-auth-2026-12-01",
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-platform/tree/platform-native-auth-2026-12-01",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-platform/blob/platform-native-auth-2026-12-01/docs/SELF_HOSTING.md#upgrading-an-installation-that-still-uses-the-previous-authentication-writer",
+		announce: true,
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"The release checks exercise the first-party HTTP handlers on a disposable PostgreSQL database, including MFA, passkeys, OAuth code exchange and refresh, account recovery and SCIM provisioning. Compatibility tests compare the registered routes and exercise credentials and sessions created before the switch.",
+				files: [
+					"apps/auth/scripts/auth-check.ts",
+					"apps/auth/lib/platform-issuer-device-routing.pg.test.ts",
+					"docs/SELF_HOSTING.md",
+				],
+			},
+		],
+	},
+	{
+		kind: "platform",
 		id: "platform-commercial-preview-2026-11-11",
 		slug: "platform-commercial-preview-2026-11-11",
 		title: "Commercial plans and self-hosting preview",
-		summary: "Workspace billing infrastructure, clear Free and Pro plans, competitor comparisons and a complete self-hosting pathway are prepared. Hosted checkout and new plan limits remain disabled until live Stripe activation and tax setup are verified.",
+		summary:
+			"Workspace billing infrastructure, clear Free and Pro plans, competitor comparisons and a complete self-hosting pathway are prepared. Hosted checkout and new plan limits remain disabled until live Stripe activation and tax setup are verified.",
 		notes: [
 			"The planned Pro offer is US$9.99 per workspace per month plus applicable tax, covering its applications and environments. It removes AllAuth attribution and includes unlimited customer-organisation members and support impersonations under fair use. Free includes 20 members per customer organisation and five monthly impersonations shared across the workspace in UTC.",
 			"This preview does not start charging existing workspaces or activate Free limits. Launch requires an explicit operator rollout after live payment readiness. Existing memberships and ordinary sessions are preserved on downgrade; cancellation retains Pro through the paid period and failed renewals receive one seven-day recovery window.",
@@ -248,10 +288,25 @@ export const platformReleases: readonly PlatformRelease[] = [
 		publishedAt: "2026-11-11T00:34:00.000Z",
 		dateConfidence: "known",
 		compatibility: "platform-update",
-		changelogUrl: "https://allauth.co/releases/platform-commercial-preview-2026-11-11",
-		sourceUrl: "https://github.com/allauth-co/allauth-platform/tree/platform-commercial-preview-2026-11-11",
+		changelogUrl:
+			"https://allauth.co/releases/platform-commercial-preview-2026-11-11",
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-platform/tree/platform-commercial-preview-2026-11-11",
 		announce: false,
-		provenance: [{ kind: "release", details: "Preview notes prepared on 11 November 2026 after local billing, entitlement, PostgreSQL concurrency, SDK-compatibility, typecheck and real Stripe sandbox checks. Hosted checkout and enforcement are explicitly disabled for the infrastructure rollout. Production deployment, source publication and live-launch evidence are recorded separately in the release receipt; this preview does not claim those outcomes.", files: ["lib/billing", "migrations/017-workspace-billing.sql", "migrations/018-commercial-entitlements.sql", "compose.self-host.yml", "docs/SELF_HOSTING.md"] }],
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"Preview notes prepared on 11 November 2026 after local billing, entitlement, PostgreSQL concurrency, SDK-compatibility, typecheck and real Stripe sandbox checks. Hosted checkout and enforcement are explicitly disabled for the infrastructure rollout. Production deployment, source publication and live-launch evidence are recorded separately in the release receipt; this preview does not claim those outcomes.",
+				files: [
+					"lib/billing",
+					"migrations/017-workspace-billing.sql",
+					"migrations/018-commercial-entitlements.sql",
+					"compose.self-host.yml",
+					"docs/SELF_HOSTING.md",
+				],
+			},
+		],
 	},
 	{
 		kind: "platform",

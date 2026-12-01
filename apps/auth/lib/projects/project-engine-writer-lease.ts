@@ -23,6 +23,7 @@ export type ProjectEngineWriter = z.infer<typeof writer>;
 /** Cancellation reports loss of the dedicated lock connection to the realm operation. */
 export interface ProjectEngineWriterLease extends ProjectEngineWriterState {
 	readonly signal: AbortSignal;
+	readonly nativeAgentHosts: boolean;
 }
 
 type Database = Pick<Pool, "connect">;
@@ -152,10 +153,12 @@ export function createProjectEngineWriterLease(options: Options) {
 			protected: boolean;
 			writer: string;
 			revision: number;
+			nativeAgentHosts: boolean;
 			webhookGuardReady: boolean;
 		}>(
 			`SELECT p.id, p."schemaName", p."workspaceId", p.environment, w.protected,
 			 COALESCE(f.writer,'legacy') AS writer, COALESCE(f.revision,0) AS revision,
+			 COALESCE(f.writer='allauth' AND to_jsonb(f)->>'nativeAgentRevision'=f.revision::text, FALSE) AS "nativeAgentHosts",
 			 CASE WHEN f.writer='allauth' THEN EXISTS (
 			   SELECT 1 FROM pg_catalog.pg_trigger t
 			   WHERE t.tgrelid=pg_catalog.to_regclass(pg_catalog.format('%I.%I',p."schemaName",'allauthWebhookEndpoint'))
@@ -183,7 +186,10 @@ export function createProjectEngineWriterLease(options: Options) {
 				"ALLAUTH_PROJECT_WRITER_GUARD_MISSING",
 				"The active project writer is missing its webhook endpoint guard.",
 			);
-		return state.parse({ writer: binding.writer, revision: binding.revision });
+		return {
+			...state.parse({ writer: binding.writer, revision: binding.revision }),
+			nativeAgentHosts: binding.nativeAgentHosts,
+		};
 	}
 
 	function nested() {

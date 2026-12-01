@@ -13,33 +13,7 @@ WORKDIR /app
 
 RUN corepack enable && corepack prepare pnpm@11.1.1 --activate
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig*.json LICENSE.md THIRD_PARTY_NOTICES.md ./
-COPY patches ./patches
-COPY packages ./packages
-RUN pnpm install --frozen-lockfile --store-dir=/pnpm/store \
-    --filter @better-auth/root \
-    --filter better-auth... \
-    --filter @better-auth/api-key... \
-    --filter @better-auth/oauth-provider... \
-    --filter @better-auth/passkey... \
-    --filter @better-auth/scim... \
-    --filter @better-auth/sso... \
-    --filter @better-auth/i18n... \
-    --filter @better-auth/cimd... \
-    --filter @better-auth/stripe... \
-    --filter @better-auth/mcp...
-RUN pnpm exec turbo run build \
-    --filter=better-auth... \
-    --filter=@better-auth/api-key... \
-    --filter=@better-auth/oauth-provider... \
-    --filter=@better-auth/passkey... \
-    --filter=@better-auth/scim... \
-    --filter=@better-auth/sso... \
-    --filter=@better-auth/i18n... \
-    --filter=@better-auth/cimd... \
-    --filter=@better-auth/stripe... \
-    --filter=@better-auth/mcp...
-
+COPY LICENSE.md THIRD_PARTY_NOTICES.md ./
 COPY apps/auth/package.json apps/auth/pnpm-lock.yaml apps/auth/pnpm-workspace.yaml ./apps/auth/
 COPY apps/auth/patches ./apps/auth/patches
 WORKDIR /app/apps/auth
@@ -53,8 +27,8 @@ COPY apps/auth ./
 FROM build-input AS build
 # Runtime variables are read by dynamic server routes, never passed to this build.
 RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm run build
-RUN pnpm --dir /app/packages/better-auth exec tsdown --config /app/apps/auth/scripts/avatar-cleanup.build.mjs
-RUN pnpm --dir /app/packages/better-auth exec tsdown --config /app/apps/auth/scripts/self-host-bootstrap.build.mjs
+RUN pnpm exec tsdown --config scripts/avatar-cleanup.build.mjs
+RUN pnpm exec tsdown --config scripts/self-host-bootstrap.build.mjs
 
 FROM build-input AS rehearsal-build
 RUN cp scripts/rehearsal/project-engine-selection.ts lib/projects/project-engine-rehearsal-selection.ts
@@ -79,6 +53,7 @@ COPY --from=build-input --chown=node:node /app/apps/auth/scripts/auth-engine-inv
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-rollout-selection.mjs ./scripts/project-engine-rollout-selection.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-oauth-grant-admission.mjs ./scripts/project-engine-oauth-grant-admission.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-saml-approval.mjs ./scripts/project-engine-saml-approval.mjs
+COPY --from=build-input --chown=node:node /app/apps/auth/lib/control/webhook-event-types.mjs ./lib/control/webhook-event-types.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-webhook-admission.mjs ./scripts/project-engine-webhook-admission.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-agent-replay-evidence.mjs ./scripts/project-agent-replay-evidence.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-agent-stored-admission.mjs ./scripts/project-agent-stored-admission.mjs
@@ -97,7 +72,7 @@ COPY --from=rehearsal-build --chown=node:node /app/apps/auth/.next/standalone /a
 COPY --from=rehearsal-build --chown=node:node /app/apps/auth/.next/static ./.next/static
 
 FROM runtime-base AS runtime
-# Preserve the tracing root so links to the official package tree stay valid.
+# Preserve the same standalone layout on Railway and self-hosted installations.
 COPY --from=build --chown=node:node /app/apps/auth/.next/standalone /app/
 COPY --from=build --chown=node:node /app/apps/auth/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/apps/auth/.next/avatar-cleanup ./scripts/avatar-cleanup

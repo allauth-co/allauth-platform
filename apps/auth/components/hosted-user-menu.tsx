@@ -1,7 +1,14 @@
 "use client";
 
-import { LogOut, Settings, ShieldCheck, UserRound } from "lucide-react";
+import {
+	LayoutGrid,
+	LogOut,
+	Settings,
+	ShieldCheck,
+	UserRound,
+} from "lucide-react";
 import Link from "next/link";
+import { accountNavigationHref } from "@/lib/console/user-menu-navigation";
 import type { AllAuthUser } from "@/sdk/client";
 import { LogoIcon } from "./logo";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
@@ -39,9 +46,13 @@ function AccountAvatar({ user, large }: { user: HostedUser; large?: boolean }) {
 export function HostedUserMenu({
 	user,
 	signOutHref,
+	consoleReturnTo = null,
+	showConsole = false,
 }: {
 	user: HostedUser;
 	signOutHref: string;
+	consoleReturnTo?: string | null;
+	showConsole?: boolean;
 }) {
 	const primary = user.displayUsername || user.name || user.email;
 	return (
@@ -78,17 +89,27 @@ export function HostedUserMenu({
 				{(
 					[
 						[
-							"/account",
+							accountNavigationHref("/account", consoleReturnTo),
 							"Manage account",
 							"Profile and account settings",
 							Settings,
 						],
 						[
-							"/account/security",
+							accountNavigationHref("/account/security", consoleReturnTo),
 							"Account security",
 							"Sign-in methods and active sessions",
 							ShieldCheck,
 						],
+						...(showConsole
+							? [
+									[
+										consoleReturnTo ?? "/admin/workspaces",
+										"Console",
+										"Workspaces and applications",
+										LayoutGrid,
+									] as const,
+								]
+							: []),
 					] as const
 				).map(([href, label, description, Icon]) => (
 					<DropdownMenuItem

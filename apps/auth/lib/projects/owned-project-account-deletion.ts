@@ -4,6 +4,7 @@ import * as z from "zod";
 import { defaultPasswordPolicy } from "../auth-policy/password";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import type { ControlEventInput } from "../control/types";
+import { credentialRoute } from "./credential-realm";
 import type {
 	ProjectAccountAuthority,
 	ProjectAccountLinkOptions,
@@ -142,7 +143,7 @@ export function createOwnedProjectAccountDeletion(
 	const links = createProjectAccountLinks(options);
 	const store = createProjectEngineStore(
 		options.database,
-		options.project.schemaName,
+		credentialRoute(options.project, options.basePath),
 	);
 
 	async function recordDeletionRequest(

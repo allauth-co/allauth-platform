@@ -7,7 +7,7 @@ import {
 	controlLogDetailQuery,
 	controlLogsQuery,
 	queryControlLogs,
-} from "../control/logs";
+} from "../control/log-queries";
 import {
 	queryControlEvents,
 	queryControlOverview,
@@ -27,6 +27,8 @@ import type {
 	ControlEventFilters,
 	ControlPrincipal,
 } from "../control/types";
+import type { ManagedRealm } from "./credential-realm";
+import { managementPath, platformCredentialRealm } from "./credential-realm";
 import {
 	accountLinkError,
 	accountLinkJson,
@@ -38,7 +40,6 @@ import {
 	projectBackchannelTargetsSql,
 } from "./owned-project-engine-store";
 import { admitOwnedProjectNativeRoute } from "./owned-project-native-admission";
-import type { Project } from "./registry";
 import { checkedProjectSchema } from "./validation";
 
 const queries = {
@@ -59,7 +60,7 @@ type ProjectControlSession = {
 
 export function createOwnedProjectControl(options: {
 	database: Pool;
-	project: Pick<Project, "id" | "schemaName" | "slug" | "workspaceId">;
+	project: ManagedRealm;
 	origin: string;
 	basePath: string;
 	platformOrigin: string;
@@ -72,8 +73,11 @@ export function createOwnedProjectControl(options: {
 	): Promise<void>;
 }) {
 	const { project } = options;
-	const schema = checkedProjectSchema(project.schemaName);
-	const direct = `/api/projects/${project.slug}/auth`;
+	const schema =
+		project === platformCredentialRealm
+			? "public"
+			: checkedProjectSchema(project.schemaName);
+	const direct = managementPath(project);
 	const store = createProjectEngineStore(options.database, schema);
 	const database: ControlDatabase = new Kysely({
 		dialect: new PostgresDialect({ pool: options.database }),

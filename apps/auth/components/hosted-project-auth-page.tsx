@@ -1,8 +1,9 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getAuthEnvironment } from "@/lib/auth";
+import { getAuthEnvironment } from "@/lib/auth-environment";
 import {
 	authConfiguration,
+	authOrigin,
 	projectEmailEnvironment,
 } from "@/lib/configuration";
 import { portalHeader } from "@/lib/domains/edge";
@@ -17,11 +18,15 @@ import {
 	hostedSdkViewRequest,
 } from "@/lib/domains/hosted-sdk-policy";
 import { hostedSdkSelectionMode } from "@/lib/domains/hosted-sdk-selection";
-import { portalSession, withPortalHeadersEngine } from "@/lib/domains/hosting";
+import {
+	portalSession,
+	readPortalIssuerContext,
+	withPortalHeadersEngine,
+} from "@/lib/domains/hosting";
 import { emailConfigured } from "@/lib/email/send";
 import { isProjectWriterUnavailable } from "@/lib/projects/project-engine-unavailable";
+import { getCallbackURL } from "@/lib/shared";
 import { publicSDKConfiguration } from "@/sdk/branding";
-import { AllAuthAuth } from "./better-auth-ui/allauth-auth";
 import { HostedProjectAuth } from "./hosted-project-auth";
 import { HostedProjectIssuerNavigation } from "./hosted-project-auth-status";
 import { HostedProjectUnavailable } from "./hosted-project-unavailable";
@@ -59,27 +64,12 @@ export async function HostedProjectAuthPage({
 	view,
 	searchParams,
 }: HostedProjectAuthPageProps & { view: HostedSdkView }) {
-	const standardForm =
-		view === "enterpriseSignIn" ? (
-			<AllAuthAuth path="enterprise-sign-in" />
-		) : view === "magicLinkSent" ? (
-			<AllAuthAuth path="magic-link-sent" />
-		) : view === "resetLinkSent" ? (
-			<AllAuthAuth path="reset-link-sent" />
-		) : view === "magicLink" ? (
-			<AllAuthAuth path="magic-link" />
-		) : view === "emailOtp" ? (
-			<AllAuthAuth path="email-otp" />
-		) : view === "signOut" ? (
-			<AllAuthAuth path="sign-out" />
-		) : view === "authCallback" ? (
-			<AllAuthAuth path="auth-callback" />
-		) : view === "authRedirect" ? (
-			<AllAuthAuth path="auth-redirect" />
-		) : (
-			<AllAuthAuth view={view} />
-		);
 	const requestHeaders = await headers();
+	const search = await searchParams;
+	// Old bookmarks can request the former interface. Preserve their remaining parameters.
+	const { interface: requestedInterface, ...params } = search;
+	if (requestedInterface !== undefined && requestedInterface !== "legacy")
+		redirect("/auth-error");
 	if (!requestHeaders.has(portalHeader)) {
 		if (view === "signIn") return <PlatformSignIn />;
 		if (
@@ -88,11 +78,56 @@ export async function HostedProjectAuthPage({
 			view === "signOut"
 		)
 			return <PlatformHostedAuth view={view} />;
-		return standardForm;
+		if (view === "authRedirect") {
+			const origin = authOrigin(await getAuthEnvironment());
+			const request = hostedAuthRedirectRequest(
+				params,
+				origin,
+				"accounts",
+				(path) => getCallbackURL(new URLSearchParams({ callbackUrl: path })),
+			);
+			if (!request) redirect("/auth-error");
+			if (request.issuer)
+				return (
+					<HostedProjectIssuerNavigation destination={request.destination} />
+				);
+			if (
+				request.oauthQuery &&
+				!(await verifyPlatformQuery(origin, request.oauthQuery))
+			)
+				redirect("/auth-error");
+			redirect(
+				(await portalSession(requestHeaders))
+					? request.destination
+					: request.signIn,
+			);
+		}
+		const request = hostedSdkViewRequest(view, params);
+		if (!request) redirect("/auth-error");
+		if (
+			request.oauthQuery &&
+			!(await verifyPlatformQuery(
+				authOrigin(await getAuthEnvironment()),
+				request.oauthQuery,
+			))
+		)
+			redirect("/auth-error");
+		const raw = params.returnTo ?? params.callbackUrl;
+		const destination =
+			!request.oauthQuery && view !== "authCallback" && typeof raw === "string"
+				? getCallbackURL(new URLSearchParams({ callbackUrl: raw }))
+				: request.destination;
+		return (
+			<PlatformHostedAuth
+				view={view}
+				destination={destination}
+				resetStatus={request.resetStatus}
+				callbackStatus={request.callbackStatus}
+			/>
+		);
 	}
 
 	const env = await getAuthEnvironment();
-	const params = await searchParams;
 	const result = await withPortalHeadersEngine(
 		requestHeaders,
 		async (engine, _bound, binding) => {
@@ -102,14 +137,13 @@ export async function HostedProjectAuthPage({
 				binding.project,
 				binding.kind,
 			);
-			if (!mode) return null;
+
 			const active = mode === "allauth";
-			if (params.interface === "legacy") return null;
 			const rejected = {
 				kind: "redirect",
 				destination: "/auth-error",
 			} as const;
-			if (params.interface !== undefined) return rejected;
+
 			if (view === "authRedirect") {
 				const request = hostedAuthRedirectRequest(
 					params,
@@ -151,13 +185,11 @@ export async function HostedProjectAuthPage({
 				},
 			);
 			const unavailable = { kind: "unavailable" } as const;
-			const config = active
-				? await engine.dispatch(configRequest).catch(() => null)
-				: await engine.dispatch(configRequest);
-			if (!config?.ok) return active ? unavailable : null;
+			const config = await engine.dispatch(configRequest).catch(() => null);
+			if (!config?.ok) return unavailable;
 			const data: unknown = await config.json().catch(() => null);
-			if (!data || typeof data !== "object") return active ? unavailable : null;
-			if (active) {
+			if (!data || typeof data !== "object") return unavailable;
+			{
 				try {
 					publicSDKConfiguration(data);
 				} catch {
@@ -177,20 +209,14 @@ export async function HostedProjectAuthPage({
 					: authConfiguration(env).enterpriseSSO;
 			const showRecovery = showPassword && showEmail;
 			const requiresPassword =
-				request.username ||
-				(view === "resetPassword" && (!active || !request.resetStatus)) ||
-				(!active && view === "resetLinkSent");
-			const requiresEmail =
-				view === "magicLink" ||
-				view === "emailOtp" ||
-				(!active && view === "magicLinkSent");
+				request.username || (view === "resetPassword" && !request.resetStatus);
+			const requiresEmail = view === "magicLink" || view === "emailOtp";
 			if (
 				(requiresPassword && !showPassword) ||
 				(requiresEmail && !showEmail) ||
 				(view === "forgotPassword" && !showRecovery) ||
 				(view === "enterpriseSignIn" && !showSso)
 			) {
-				if (!active) return null;
 				return {
 					kind: "method-unavailable",
 					destination: request.destination,
@@ -203,7 +229,6 @@ export async function HostedProjectAuthPage({
 						view={request.username ? "username" : view}
 						basePath={hostedSdkBasePath}
 						destination={request.destination}
-						legacyPath={request.legacyPath}
 						resetStatus={request.resetStatus}
 						callbackStatus={request.callbackStatus}
 						showRecovery={showRecovery}
@@ -222,7 +247,7 @@ export async function HostedProjectAuthPage({
 		return { kind: "unavailable" } as const;
 	});
 
-	if (!result) return standardForm;
+	if (!result) return <HostedProjectUnavailable />;
 	if (result.kind === "unavailable") return <HostedProjectUnavailable />;
 	if (result.kind === "method-unavailable")
 		return <HostedProjectMethodUnavailable destination={result.destination} />;
@@ -230,4 +255,18 @@ export async function HostedProjectAuthPage({
 	if (result.kind === "issuer")
 		return <HostedProjectIssuerNavigation destination={result.destination} />;
 	return result.component;
+}
+
+async function verifyPlatformQuery(origin: string, query: string) {
+	const response = await readPortalIssuerContext(
+		new Request(`${origin}/api/oauth/context?${query}`),
+	);
+	if (!response.ok) return false;
+	const result: unknown = await response.json().catch(() => null);
+	return Boolean(
+		result &&
+			typeof result === "object" &&
+			"continueURL" in result &&
+			result.continueURL === `/oauth2/continue?${query}`,
+	);
 }

@@ -4,9 +4,8 @@ import { defaultAuthPolicy } from "../auth-policy/policy";
 import { createProjectPlatformAuthority } from "./project-platform-authority";
 import type { Project } from "./registry";
 
-const { query, openLegacy, verifyBrokerFactor } = vi.hoisted(() => ({
+const { query, verifyBrokerFactor } = vi.hoisted(() => ({
 	query: vi.fn(),
-	openLegacy: vi.fn(),
 	verifyBrokerFactor: vi.fn(),
 }));
 
@@ -14,10 +13,9 @@ vi.mock("./registry", () => ({
 	projectRegistryPool: () => ({ query }),
 }));
 
-vi.mock("./legacy-project-platform-authority", () => {
-	openLegacy();
-	return { legacyProjectPlatformAuthority: { verifyBrokerFactor } };
-});
+vi.mock("./broker-two-factor", () => ({
+	projectBrokerTwoFactor: verifyBrokerFactor,
+}));
 
 const secret = "disposable-platform-project-authority-fixture";
 const env = {
@@ -77,7 +75,6 @@ describe("project console platform authority", () => {
 			expect.stringContaining('FROM public."session"'),
 			[token],
 		);
-		expect(openLegacy).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -91,19 +88,22 @@ describe("project console platform authority", () => {
 		await expect(authority.readPrincipal(headers)).resolves.toMatchObject({
 			session: { id: row.sessionId },
 		});
-		query.mockReset().mockResolvedValueOnce(account).mockResolvedValueOnce({
-			rows: [
-				{
-					version: 1,
-					updatedAt: new Date(),
-					policy: {
-						...defaultAuthPolicy,
-						signUpEnabled: false,
-						mfaMode: "required",
+		query
+			.mockReset()
+			.mockResolvedValueOnce(account)
+			.mockResolvedValueOnce({
+				rows: [
+					{
+						version: 1,
+						updatedAt: new Date(),
+						policy: {
+							...defaultAuthPolicy,
+							signUpEnabled: false,
+							mfaMode: "required",
+						},
 					},
-				},
-			],
-		});
+				],
+			});
 		await expect(authority.readPrincipal(headers)).resolves.toBeNull();
 		expect(query).toHaveBeenLastCalledWith(
 			expect.stringContaining('"allauthAuthConfiguration"'),
@@ -138,7 +138,6 @@ describe("project console platform authority", () => {
 			await expect(authority.readPrincipal(headers)).resolves.toBeNull();
 		}
 		expect(query).not.toHaveBeenCalled();
-		expect(openLegacy).not.toHaveBeenCalled();
 	});
 
 	it("returns no principal for a revoked or expired record and propagates a database failure", async () => {
@@ -150,10 +149,9 @@ describe("project console platform authority", () => {
 		await expect(authority.readPrincipal(headers)).rejects.toThrow(
 			"Database unavailable",
 		);
-		expect(openLegacy).not.toHaveBeenCalled();
 	});
 
-	it("delegates only broker factor verification to the compatibility authority", async () => {
+	it("verifies a broker factor under the selected platform writer without initializing the legacy engine", async () => {
 		const authority = createProjectPlatformAuthority(env);
 		const request = new Request(env.ALLAUTH_AUTH_URL, { method: "POST" });
 		const project = { id: "project" } as Project;
@@ -168,11 +166,10 @@ describe("project console platform authority", () => {
 				factor,
 			),
 		).resolves.toBe(response);
-		expect(openLegacy).toHaveBeenCalledOnce();
 		expect(verifyBrokerFactor).toHaveBeenCalledWith(
 			request,
 			project,
-			env.ALLAUTH_AUTH_URL,
+			env,
 			factor,
 		);
 		expect(query).not.toHaveBeenCalled();

@@ -1,6 +1,6 @@
-import { APIError } from "better-auth";
-import { apiRoute, json, requireSameOrigin } from "../api";
+import { json, platformApiRoute, requireSameOrigin } from "../api";
 import type { AuthEnvironment } from "../configuration";
+import { httpError, isHttpError } from "../http-error";
 import { getProject } from "../projects/registry";
 import { projectSlug } from "../projects/validation";
 import { requireWorkspacePrincipal } from "../workspaces/authorization";
@@ -25,7 +25,7 @@ export async function boundedBrandingBody(
 ): Promise<Uint8Array<ArrayBuffer>> {
 	const declared = request.headers.get("content-length");
 	if (declared && (!/^\d+$/.test(declared) || Number(declared) > limit))
-		throw new APIError("PAYLOAD_TOO_LARGE", {
+		throw httpError("PAYLOAD_TOO_LARGE", {
 			message: "The branding request is too large.",
 		});
 	const reader = request.body?.getReader();
@@ -39,7 +39,7 @@ export async function boundedBrandingBody(
 			length += part.value.length;
 			if (length > limit) {
 				void reader.cancel().catch(() => {});
-				throw new APIError("PAYLOAD_TOO_LARGE", {
+				throw httpError("PAYLOAD_TOO_LARGE", {
 					message: "The branding request is too large.",
 				});
 			}
@@ -62,33 +62,37 @@ function projectQuery(request: Request) {
 		params.getAll("project").length !== 1 ||
 		[...params.keys()].some((key) => key !== "project")
 	)
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "Select one project for application settings.",
 		});
 	return projectSlug.parse(params.get("project"));
 }
-function rootRoute(request: Request, callback: Parameters<typeof apiRoute>[1]) {
+function rootRoute(
+	request: Request,
+	callback: Parameters<typeof platformApiRoute>[1],
+) {
 	const url = new URL(request.url);
 	url.search = "";
 	// The query selects a registry row, not the authentication database for this request.
-	return apiRoute(new Request(url, { headers: request.headers }), callback, {
-		platformOnly: true,
-	});
+	return platformApiRoute(
+		new Request(url, { headers: request.headers }),
+		callback,
+	);
 }
 function requireBrandingOrigin(request: Request, env: AuthEnvironment) {
 	requireSameOrigin(request, env);
 	if (request.headers.get("sec-fetch-site") === "cross-site")
-		throw new APIError("FORBIDDEN", {
+		throw httpError("FORBIDDEN", {
 			message: "A same-origin request is required.",
 		});
 }
 export async function applicationSettingsRequest(
 	request: Request,
 ): Promise<Response> {
-	return rootRoute(request, async (_instance, env) => {
+	return rootRoute(request, async (env) => {
 		const slug = projectQuery(request);
 		if (request.method !== "GET" && request.method !== "PATCH")
-			throw new APIError("METHOD_NOT_ALLOWED");
+			throw httpError("METHOD_NOT_ALLOWED");
 		if (request.method === "PATCH") requireBrandingOrigin(request, env);
 		const principal = await requireWorkspacePrincipal(request.headers, env);
 		const project = await getProject(slug, env);
@@ -101,7 +105,7 @@ export async function applicationSettingsRequest(
 				.trim()
 				.toLowerCase() !== "application/json"
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message: "Application settings require JSON.",
 			});
 		let body: unknown;
@@ -110,8 +114,8 @@ export async function applicationSettingsRequest(
 				new TextDecoder().decode(await boundedBrandingBody(request, 16384)),
 			);
 		} catch (error) {
-			if (error instanceof APIError) throw error;
-			throw new APIError("BAD_REQUEST", {
+			if (isHttpError(error)) throw error;
+			throw httpError("BAD_REQUEST", {
 				message: "Application settings require valid JSON.",
 			});
 		}
@@ -132,9 +136,9 @@ export async function applicationSettingsRequest(
 export async function applicationAssetRequest(
 	request: Request,
 ): Promise<Response> {
-	return rootRoute(request, async (_instance, env: AuthEnvironment) => {
+	return rootRoute(request, async (env: AuthEnvironment) => {
 		const slug = projectQuery(request);
-		if (request.method !== "POST") throw new APIError("METHOD_NOT_ALLOWED");
+		if (request.method !== "POST") throw httpError("METHOD_NOT_ALLOWED");
 		requireBrandingOrigin(request, env);
 		const principal = await requireWorkspacePrincipal(request.headers, env);
 		const project = await getProject(slug, env);
@@ -145,7 +149,7 @@ export async function applicationAssetRequest(
 				?.toLowerCase()
 				.startsWith("multipart/form-data;")
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message: "Upload a multipart image file.",
 			});
 		const bytes = await boundedBrandingBody(request, maxAssetBody + 16384);
@@ -157,7 +161,7 @@ export async function applicationAssetRequest(
 				body: bytes,
 			}).formData();
 		} catch {
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message: "The image upload is invalid.",
 			});
 		}
@@ -168,7 +172,7 @@ export async function applicationAssetRequest(
 			["kind", "file"].some((key) => form.getAll(key).length !== 1) ||
 			form.getAll("version").length > 1
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message: "Provide one image file and branding field.",
 			});
 		const kind = brandingAssetKind.parse(form.get("kind"));
@@ -178,7 +182,7 @@ export async function applicationAssetRequest(
 			(typeof suppliedVersion !== "string" ||
 				!/^(0|[1-9][0-9]*)$/.test(suppliedVersion))
 		)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message: "The settings version is invalid.",
 			});
 		const version =
@@ -186,10 +190,10 @@ export async function applicationAssetRequest(
 				? before.version
 				: settingsVersion.parse(Number(suppliedVersion));
 		if (version !== before.version)
-			throw new APIError("CONFLICT", { message: settingsConflict });
+			throw httpError("CONFLICT", { message: settingsConflict });
 		const file = form.get("file");
 		if (!(file instanceof Blob) || !file.size || file.size > maxAssetBody)
-			throw new APIError("BAD_REQUEST", {
+			throw httpError("BAD_REQUEST", {
 				message: "Upload an image no larger than 2 MB.",
 			});
 		const asset = validateBrandingAsset(

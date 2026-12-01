@@ -5,7 +5,10 @@ import {
 	developmentEncryptedSamlApprovalsSetting,
 	encryptedSamlApprovalSetting,
 	productionEncryptedSamlApprovalsSetting,
+	protectedEncryptedSamlApprovalsSetting,
+	protectedProjectEngineRevisionsSetting,
 	readProjectEngineApprovalValue,
+	readProjectEngineRevisions,
 } from "./project-engine-rollout-selection.mjs";
 
 export { encryptedSamlApprovalSetting };
@@ -478,7 +481,15 @@ export async function verifyEncryptedSamlActivation(
 	}
 	const raw =
 		scope === "protected"
-			? env[encryptedSamlApprovalSetting]?.trim()
+			? readProjectEngineRevisions(
+					env[protectedProjectEngineRevisionsSetting],
+					"protected",
+				).has(projectId)
+				? readProjectEngineApprovalValue(
+						env[protectedEncryptedSamlApprovalsSetting],
+						projectId,
+					)
+				: env[encryptedSamlApprovalSetting]?.trim()
 			: readProjectEngineApprovalValue(
 					env[
 						scope === "production"

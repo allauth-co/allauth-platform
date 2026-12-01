@@ -1,72 +1,28 @@
 import { createHmac } from "node:crypto";
-import type { GenericEndpointContext } from "@better-auth/core";
-import { APIError } from "better-auth";
 import { Pool } from "pg";
-import {
-	createAuth,
-	dispatchPlatformAuth,
-	getAuthEnvironment,
-	postgresDatabase,
-	withAuth,
-} from "../auth";
 import type { AuthEngine, ProjectAuthScope } from "../auth-engine";
+import { getAuthEnvironment } from "../auth-environment";
 import type { AuthPolicy } from "../auth-policy/policy";
 import { readAuthPolicy } from "../auth-policy/storage";
-import { guardAvatarUserDeletion } from "../avatars/deletion";
-import {
-	eraseOwnedAvatarsBeforeDelete,
-	ownedAvatarReady,
-	ownedAvatarSelected,
-	storeOwnedAvatar,
-} from "../avatars/lifecycle";
-import { guardCommercialAdapter } from "../billing/entitlements";
-import { readApplicationBranding } from "../branding/repository";
-import { storeBrandingAsset } from "../branding/storage-client";
-import { brandingStorage } from "../branding/validation";
+import { ownedAvatarSelected } from "../avatars/lifecycle";
 import type { AuthEnvironment } from "../configuration";
-import {
-	authConfiguration,
-	authOrigin,
-	isPlatformAdmin,
-	setting,
-} from "../configuration";
-import type { ControlPrincipal } from "../control";
-import {
-	revokeAuthenticationChallenges,
-	revokeUserGrants,
-} from "../enterprise";
-import { legacyAuthEngine } from "../legacy-auth-engine";
+import { authOrigin, setting } from "../configuration";
 import { projectEmailAliasVariable } from "../project-email-alias-config";
-import {
-	nativePasskeyCapability,
-	selectedNativePasskeys,
-} from "../project-native-passkeys";
+import { selectedNativePasskeys } from "../project-native-passkeys";
 import {
 	appleConfigurationVersion,
 	readProjectAppleProvider,
 } from "../project-providers/apple";
-import { guardAppleUserDeletion } from "../project-providers/apple-deletion";
-import type { StoredGoogleProvider } from "../project-providers/google";
 import {
 	microsoftConfigurationVersion,
 	readProjectMicrosoftProvider,
 } from "../project-providers/microsoft";
-import {
-	googleProviderCredentials,
-	readGoogleProvider,
-} from "../project-providers/repository";
-import {
-	projectAdministrator,
-	requireWorkspacePrincipal,
-} from "../workspaces/authorization";
-import { backendCredentialRepository } from "./backend-credentials";
-import { projectBrokerTwoFactor } from "./broker-two-factor";
+import { readGoogleProvider } from "../project-providers/repository";
 import { createBoundedProjectCache } from "./cache";
 import {
 	observeProjectEngine,
 	projectEngineMetricsSelected,
 } from "./engine-metrics";
-import { projectManagement } from "./management-plugin";
 import { projectOriginFingerprint } from "./origins";
 import type { OwnedProjectSCIMConsole } from "./owned-project-scim-console";
 import { projectSamlApprovalValue } from "./project-engine-binding";
@@ -78,51 +34,33 @@ import {
 	projectEngineSelected,
 	selectProjectEngine,
 } from "./project-engine-internal-selection";
-import { projectWriterLease } from "./project-engine-internal-writer";
+import {
+	closeProjectWriterPool,
+	projectWriterLease,
+} from "./project-engine-internal-writer";
 import { selectRehearsalProjectEngine } from "./project-engine-rehearsal-selection";
 import { projectWriterUnavailable } from "./project-engine-unavailable";
 import type { ProjectEngineWriterState } from "./project-engine-writer-lease";
 import { projectEngineWriterConnectionOptions } from "./project-engine-writer-lease";
 import { localizeProjectErrors } from "./project-error-localization";
 import { projectSecret } from "./project-secret";
-import { verifiedProjectRequest } from "./proxy";
 import type { Project } from "./registry";
-import {
-	getProject,
-	projectBrokerSecret,
-	projectRegistryPool,
-} from "./registry";
+import { getProject } from "./registry";
 import { consumeProxySessionCheck } from "./session-introspection-admission";
-import { readProjectSessionPrincipal } from "./session-principal";
-import {
-	observeProjectSessions,
-	projectSessionShadowSelected,
-} from "./session-shadow";
 import { checkedProjectSchema } from "./validation";
 
-type Instance = ReturnType<typeof createAuth>;
-interface EntryBase {
+interface Entry {
 	engine: AuthEngine;
 	env: AuthEnvironment;
 	project: Project;
 	pool: Pool;
 }
-interface LegacyEntry extends EntryBase {
-	platformEnv: AuthEnvironment;
-	kind: "legacy";
-	auth: Instance;
-	shadowPool?: Pool;
-}
-type Entry = LegacyEntry | (EntryBase & { kind: "owned" });
-const entries = createBoundedProjectCache<Entry>(8, async (entry) => {
-	await Promise.all([
-		entry.pool.end(),
-		entry.kind === "legacy" ? entry.shadowPool?.end() : undefined,
-	]);
-});
-const instances = new WeakMap<Instance, LegacyEntry>();
 
-/** Assemble a realm's selected engine with the same authority as the legacy runtime. */
+const entries = createBoundedProjectCache<Entry>(8, (entry) =>
+	entry.pool.end(),
+);
+
+/** Build AllAuth for the selected, database-fenced project realm. */
 export type ProjectEngineBuilder = (input: {
 	database: Pool;
 	project: Project;
@@ -175,51 +113,8 @@ function fixtureFor(project: Project, env: AuthEnvironment) {
 		project.schemaName !== fixture.schemaName ||
 		new URL(setting(env, "DATABASE_URL")).href !== fixture.databaseURL
 	)
-		throw new APIError("SERVICE_UNAVAILABLE", {
-			message: "The selected project fixture is unavailable.",
-		});
+		throw projectWriterUnavailable();
 	return fixture;
-}
-
-function legacyInstance(entry: Entry) {
-	if (entry.kind !== "legacy")
-		throw new APIError("SERVICE_UNAVAILABLE", {
-			message:
-				"This operation is unavailable in the selected authentication realm.",
-		});
-	return entry.auth;
-}
-
-/** Platform authority is read afresh from the platform DB, never copied from a project role. */
-export async function platformProjectAdministrator(
-	headers: Headers,
-): Promise<ControlPrincipal | null> {
-	try {
-		const current = await requireWorkspacePrincipal(
-			headers,
-			await getAuthEnvironment(),
-		);
-		return isPlatformAdmin(current.user, current.session) ? current : null;
-	} catch (error) {
-		if (error instanceof APIError) return null;
-		throw error;
-	}
-}
-export const projectInstance = (instance: Instance) => instances.get(instance);
-
-/** Workspace authority applies only to this selected realm and is checked on every request. */
-export async function selectedProjectAdministrator(
-	project: Project,
-	headers: Headers,
-	env: AuthEnvironment,
-): Promise<ControlPrincipal | null> {
-	try {
-		const principal = await requireWorkspacePrincipal(headers, env);
-		return await projectAdministrator(project, principal, env);
-	} catch (error) {
-		if (error instanceof APIError) return null;
-		throw error;
-	}
 }
 
 export { projectSecret } from "./project-secret";
@@ -249,9 +144,8 @@ async function build(
 	project: Project,
 	environment: AuthEnvironment,
 	policy: AuthPolicy,
-	googleProvider: StoredGoogleProvider,
-	publicOrigin?: string,
-	owned?: ProjectEngineBuilder,
+	publicOrigin: string | undefined,
+	owned: ProjectEngineBuilder,
 	writer?: ProjectEngineWriterState,
 ): Promise<Entry> {
 	const schema = checkedProjectSchema(project.schemaName);
@@ -268,7 +162,6 @@ async function build(
 	pool.on("error", () =>
 		console.error("AllAuth project database connection error."),
 	);
-	let shadowPool: Pool | undefined;
 	const secret = projectSecret(environment, project.id);
 	const env = {
 		...environment,
@@ -289,286 +182,34 @@ async function build(
 			environment,
 			project.id,
 		);
-		const observe = (engine: AuthEngine, writer: "legacy" | "allauth") =>
-			metricsEnabled
-				? observeProjectEngine(engine, {
+		const baseURL = publicOrigin ?? authOrigin(environment);
+		const engine = await owned({
+			database: pool,
+			project,
+			policy,
+			baseURL,
+			basePath,
+			signingSecret: secret,
+			credentialHashSecret: env.SCIM_CREDENTIAL_HASH_SECRET,
+		});
+		const boundEngine = publicOrigin
+			? engine
+			: bindOwnedDirectTransport(engine, baseURL);
+		return {
+			engine: metricsEnabled
+				? observeProjectEngine(localizeProjectErrors(boundEngine), {
 						projectId: project.id,
-						writer,
+						writer: "allauth",
 						transport: publicOrigin ? "hosted" : "project",
 						basePath,
 					})
-				: engine;
-		if (owned) {
-			const baseURL = publicOrigin ?? authOrigin(environment);
-			const engine = await owned({
-				database: pool,
-				project,
-				policy,
-				baseURL,
-				basePath,
-				signingSecret: secret,
-				credentialHashSecret: env.SCIM_CREDENTIAL_HASH_SECRET,
-			});
-			const boundEngine = publicOrigin
-				? engine
-				: bindOwnedDirectTransport(engine, baseURL);
-			return {
-				kind: "owned",
-				engine: observe(localizeProjectErrors(boundEngine), "allauth"),
-				env,
-				project,
-				pool,
-			};
-		}
-		const requirePlatformAdmin = async (ctx: GenericEndpointContext) => {
-			const currentProject = await getProject(project.slug, environment);
-			const principal = await selectedProjectAdministrator(
-				currentProject,
-				ctx.headers || new Headers(),
-				environment,
-			);
-			if (!principal)
-				throw new APIError("FORBIDDEN", {
-					message: "A workspace owner or administrator is required.",
-				});
-			return principal;
-		};
-		const google = await googleProviderCredentials(
-			googleProvider,
-			project.id,
-			environment,
-		);
-		const apple = readProjectAppleProvider(environment, project.slug);
-		const microsoft = readProjectMicrosoftProvider(environment, project.slug);
-		const nativePasskeys = selectedNativePasskeys(
-			environment,
-			project,
-			publicOrigin,
-		);
-		const avatarScope = {
-			projectId: project.id,
-			workspaceId: project.workspaceId,
-			applicationId: project.applicationId,
-			schemaName: project.schemaName,
-		};
-		const ownedAvatars = ownedAvatarSelected(environment, project.id);
-		const instance = createAuth(
-			postgresDatabase(pool),
+				: localizeProjectErrors(boundEngine),
 			env,
-			{
-				...(projectAgentReplayBridgeSelected(project, environment)
-					? { agentReplayBridge: { projectId: project.id, database: pool } }
-					: {}),
-				...(google ? { google } : {}),
-				...(apple ? { apple } : {}),
-				...(microsoft ? { microsoft } : {}),
-				nativePasskeys,
-				name: project.name,
-				workspaceId: project.workspaceId,
-				slug: project.slug,
-				basePath,
-				cookiePrefix: `allauth_project_${project.slug}`,
-				primaryOrigin: project.primaryOrigin,
-				origins: project.origins,
-				publicOrigin,
-				getBranding: () => readApplicationBranding(project.id, environment),
-				broker: {
-					clientId: project.brokerClientId,
-					clientSecret: await projectBrokerSecret(project, environment),
-				},
-				authorizeAdmin: (headers) =>
-					selectedProjectAdministrator(project, headers, environment),
-				beforeDeleteUser: (userId) =>
-					eraseOwnedAvatarsBeforeDelete(userId, avatarScope, pool, environment),
-				management: projectManagement({
-					async brokerTwoFactor(request, body) {
-						const current = await getProject(project.slug, environment);
-						if (!request.headers.has("allauth-proxy-signature"))
-							throw new APIError("FORBIDDEN");
-						const verified = await verifiedProjectRequest(
-							request,
-							current,
-							environment,
-						);
-						return withAuth((platform, rootEnv) =>
-							projectBrokerTwoFactor(
-								verified,
-								current,
-								platform,
-								authOrigin(environment),
-								body,
-								(input) => dispatchPlatformAuth(input, platform, rootEnv),
-								rootEnv,
-							),
-						);
-					},
-					directory: {
-						project: project.slug,
-						projectId: project.id,
-						environment: project.environment,
-						authorize: (headers) =>
-							backendCredentialRepository(
-								projectRegistryPool(environment),
-							).authorize(project.id, headers),
-					},
-					beforeDeleteUser: (userId) =>
-						eraseOwnedAvatarsBeforeDelete(
-							userId,
-							avatarScope,
-							pool,
-							environment,
-						),
-					nativePasskeys: nativePasskeyCapability(nativePasskeys),
-					projectId: project.id,
-					projectSlug: project.slug,
-					baseURL: authOrigin(environment),
-					googleEnabled: authConfiguration(environment).google,
-					getBranding: () => readApplicationBranding(project.id, environment),
-					...(ownedAvatars
-						? {
-								avatarOwnershipAndDeletion: () =>
-									ownedAvatarReady(pool, avatarScope, environment),
-								uploadAvatar: (asset, userId) =>
-									storeOwnedAvatar(
-										asset,
-										userId,
-										avatarScope,
-										pool,
-										environment,
-									),
-							}
-						: brandingStorage(environment).available
-							? {
-									uploadAvatar: (asset) =>
-										storeBrandingAsset(
-											asset,
-											{
-												workspaceId: project.workspaceId,
-												applicationId: project.applicationId,
-											},
-											environment,
-										),
-								}
-							: {}),
-					requirePlatformAdmin,
-					support: {
-						projectId: project.id,
-						projectSlug: project.slug,
-						workspaceId: project.workspaceId,
-						platformOrigin: authOrigin(environment),
-						requirePlatformAdmin,
-						configuration: async () => {
-							const currentProject = await getProject(
-								project.slug,
-								environment,
-							);
-							const access = (await readAuthPolicy(project.id, environment))
-								.policy.supportAccess;
-							if (
-								!access?.enabled ||
-								!currentProject.origins.includes(
-									new URL(access.callbackUrl).origin,
-								)
-							)
-								return null;
-							return {
-								callbackUrl: access.callbackUrl,
-								proxyVersion: currentProject.proxyVersion,
-								...(access.applicationInitiated
-									? {
-											applicationInitiated: {
-												...access.applicationInitiated,
-												primaryOrigin: currentProject.primaryOrigin,
-											},
-										}
-									: {}),
-							};
-						},
-						authorizeStoredActor: async (principal) => {
-							if (
-								!(await projectAdministrator(
-									await getProject(project.slug, environment),
-									principal,
-									environment,
-								))
-							)
-								throw new APIError("FORBIDDEN");
-						},
-						verifyProxy: async (request) => {
-							if (!request.headers.has("allauth-proxy-signature"))
-								throw new APIError("FORBIDDEN");
-							const currentProject = await getProject(
-								project.slug,
-								environment,
-							);
-							await verifiedProjectRequest(
-								request,
-								currentProject,
-								environment,
-							);
-							return {
-								origin: request.headers.get("allauth-proxy-origin")!,
-								proxyVersion: currentProject.proxyVersion,
-							};
-						},
-					},
-					async onRevokeUser(adapter, userId) {
-						await revokeUserGrants(adapter, userId);
-						await revokeAuthenticationChallenges(adapter, userId);
-					},
-				}),
-			},
-			policy,
-		);
-		guardAppleUserDeletion(await instance.$context, apple);
-		guardCommercialAdapter((await instance.$context).adapter);
-		guardAvatarUserDeletion(
-			(await instance.$context).internalAdapter,
-			(userId) =>
-				eraseOwnedAvatarsBeforeDelete(userId, avatarScope, pool, environment),
-		);
-		const legacy = legacyAuthEngine(instance);
-		let engine = legacy;
-		if (projectSessionShadowSelected(environment, project)) {
-			const context = await instance.$context;
-			const shadow = new Pool({
-				connectionString: setting(environment, "DATABASE_URL"),
-				max: 1,
-				connectionTimeoutMillis: 150,
-				idleTimeoutMillis: 5000,
-				statement_timeout: 100,
-				allowExitOnIdle: true,
-				options: "-c default_transaction_read_only=on",
-			});
-			shadow.on("error", () =>
-				console.error("AllAuth project session comparison connection error."),
-			);
-			shadowPool = shadow;
-			engine = observeProjectSessions(legacy, {
-				projectId: project.id,
-				basePath,
-				read: (headers) =>
-					readProjectSessionPrincipal(shadow, project, headers, {
-						signingSecret: context.secret,
-						secureCookies:
-							context.authCookies.sessionToken.attributes.secure === true,
-					}),
-			});
-		}
-		const entry: LegacyEntry = {
-			kind: "legacy",
-			auth: instance,
-			engine: observe(engine, "legacy"),
-			env,
-			platformEnv: environment,
 			project,
 			pool,
-			shadowPool,
 		};
-		instances.set(instance, entry);
-		return entry;
 	} catch (error) {
-		await Promise.all([pool.end(), shadowPool?.end()]);
+		await pool.end();
 		throw error;
 	}
 }
@@ -593,14 +234,17 @@ async function withProjectEntry<T>(
 			rehearsal,
 		);
 	const lease = projectWriterLease(project, env);
-	if (!lease)
-		return withConfiguredProjectEntry(project, env, publicOrigin, callback);
-	return lease.withCurrent(({ writer, revision }) => {
+	if (!lease) throw projectWriterUnavailable();
+	return lease.withCurrent(({ writer, revision, nativeAgentHosts }) => {
 		const candidate =
 			writer === "allauth"
-				? selectProjectEngine(project, env, { revision, preparing: false })
+				? selectProjectEngine(project, env, {
+						revision,
+						preparing: false,
+						nativeAgentHosts,
+					})
 				: undefined;
-		if (writer === "allauth" && !candidate) throw projectWriterUnavailable();
+		if (!candidate) throw projectWriterUnavailable();
 		return withConfiguredProjectEntry(
 			project,
 			env,
@@ -608,6 +252,8 @@ async function withProjectEntry<T>(
 			callback,
 			candidate,
 			{ writer, revision },
+			false,
+			nativeAgentHosts,
 		);
 	});
 }
@@ -617,9 +263,10 @@ async function withConfiguredProjectEntry<T>(
 	env: AuthEnvironment,
 	publicOrigin: string | undefined,
 	callback: (entry: Entry, project: Project) => Promise<T>,
-	owned?: ProjectEngineBuilder,
+	owned: ProjectEngineBuilder,
 	writer?: ProjectEngineWriterState,
 	preparing = false,
+	nativeAgentHosts = false,
 ) {
 	const [configured, googleProvider] = await Promise.all([
 		readAuthPolicy(project.id, env),
@@ -627,22 +274,22 @@ async function withConfiguredProjectEntry<T>(
 	]);
 	const apple = readProjectAppleProvider(env, project.slug);
 	const microsoft = readProjectMicrosoftProvider(env, project.slug);
-	const aliasConfiguration =
-		owned && setting(env, projectEmailAliasVariable(project.slug));
+	const aliasConfiguration = setting(
+		env,
+		projectEmailAliasVariable(project.slug),
+	);
 	const aliasVersion = aliasConfiguration
 		? createHmac("sha256", setting(env, "ALLAUTH_AUTH_SECRET"))
 				.update(aliasConfiguration)
 				.digest("hex")
 		: "";
-	const samlApproval =
-		owned && writer && projectSamlApprovalValue(project, env);
+	const samlApproval = writer && projectSamlApprovalValue(project, env);
 	const samlApprovalVersion = samlApproval
 		? createHmac("sha256", setting(env, "ALLAUTH_AUTH_SECRET"))
 				.update(samlApproval)
 				.digest("hex")
 		: "";
-	const agentApproval =
-		owned && writer && projectAgentReplayApprovalValue(project, env);
+	const agentApproval = writer && projectAgentReplayApprovalValue(project, env);
 	const agentApprovalVersion = agentApproval
 		? createHmac("sha256", setting(env, "ALLAUTH_AUTH_SECRET"))
 				.update(agentApproval)
@@ -652,17 +299,8 @@ async function withConfiguredProjectEntry<T>(
 	// Transport secrets can rotate while the native auth instance remains cached.
 	// Verification must receive the registry row read for this request.
 	return entries.use(
-		`${project.id}:${configured.version}:engine:${preparing ? "preflight:" : ""}${writer ? `${writer.writer}:${writer.revision}` : owned ? "owned-fixture" : "legacy"}:metrics:${projectEngineMetricsSelected(env, project.id)}:shadow:${projectSessionShadowSelected(env, project)}:origins:${projectOriginFingerprint(project)}:owned-avatars:${ownedAvatarSelected(env, project.id)}:native-passkeys:${selectedNativePasskeys(env, project, publicOrigin).version}:google:${googleProvider.version}:microsoft:${microsoftConfigurationVersion(microsoft)}:apple:${appleConfigurationVersion(apple)}:${apple ? Math.floor(Date.now() / 86400000) : 0}:aliases:${aliasVersion}:saml:${samlApprovalVersion}:agent:${agentBridge}:${agentApprovalVersion}:${publicOrigin ?? ""}`,
-		() =>
-			build(
-				project,
-				env,
-				configured.policy,
-				googleProvider,
-				publicOrigin,
-				owned,
-				writer,
-			),
+		`${project.id}:${configured.version}:engine:${preparing ? "preflight:" : ""}${writer ? `${writer.writer}:${writer.revision}` : "owned-fixture"}:metrics:${projectEngineMetricsSelected(env, project.id)}:origins:${projectOriginFingerprint(project)}:owned-avatars:${ownedAvatarSelected(env, project.id)}:native-passkeys:${selectedNativePasskeys(env, project, publicOrigin).version}:google:${googleProvider.version}:microsoft:${microsoftConfigurationVersion(microsoft)}:apple:${appleConfigurationVersion(apple)}:${apple ? Math.floor(Date.now() / 86400000) : 0}:aliases:${aliasVersion}:saml:${samlApprovalVersion}:agent:${agentBridge}:${agentApprovalVersion}:${nativeAgentHosts}:${publicOrigin ?? ""}`,
+		() => build(project, env, configured.policy, publicOrigin, owned, writer),
 		(entry) => callback(entry, project),
 	);
 }
@@ -677,59 +315,31 @@ async function withDirectProjectEntry<T>(
 	return withProjectEntry(project, env, undefined, callback);
 }
 
-export function withProjectAuth<T>(
-	slug: string,
-	callback: (
-		instance: Instance,
-		env: AuthEnvironment,
-		project: Project,
-	) => Promise<T>,
-	environment?: AuthEnvironment,
-): Promise<T> {
-	return withDirectProjectEntry(
-		slug,
-		(entry, project) => callback(legacyInstance(entry), entry.env, project),
-		environment,
-	);
-}
-
 /** Use the selected writer for the existing directory console API. */
 export function withProjectSCIMConsole(
 	slug: string,
 	callback: (
 		manage: OwnedProjectSCIMConsole | undefined,
-		readLegacy: () => Instance,
 		env: AuthEnvironment,
 		project: Project,
 	) => Promise<Response>,
 ) {
 	return withDirectProjectEntry(slug, (entry, project) =>
-		callback(
-			entry.engine.manageSCIMConsole,
-			() => legacyInstance(entry),
-			entry.env,
-			project,
-		),
+		callback(entry.engine.manageSCIMConsole, entry.env, project),
 	);
 }
 
-/** The console uses the selected project engine and only opens a native instance in a legacy realm. */
+/** Manage the selected project organization under its current writer lease. */
 export function withProjectOrganizationConsole(
 	slug: string,
 	callback: (
 		manage: AuthEngine["manageOrganizationConsole"],
-		readLegacy: () => Instance,
 		env: AuthEnvironment,
 		project: Project,
 	) => Promise<Response>,
 ) {
 	return withDirectProjectEntry(slug, (entry, project) =>
-		callback(
-			entry.engine.manageOrganizationConsole,
-			() => legacyInstance(entry),
-			entry.env,
-			project,
-		),
+		callback(entry.engine.manageOrganizationConsole, entry.env, project),
 	);
 }
 
@@ -737,18 +347,12 @@ export function withProjectUserConsole(
 	slug: string,
 	callback: (
 		manage: AuthEngine["manageUserConsole"],
-		readLegacy: () => Instance,
 		env: AuthEnvironment,
 		project: Project,
 	) => Promise<Response>,
 ) {
 	return withDirectProjectEntry(slug, (entry, project) =>
-		callback(
-			entry.engine.manageUserConsole,
-			() => legacyInstance(entry),
-			entry.env,
-			project,
-		),
+		callback(entry.engine.manageUserConsole, entry.env, project),
 	);
 }
 
@@ -756,23 +360,18 @@ export function withProjectApplicationConsole(
 	slug: string,
 	callback: (
 		manage: AuthEngine["manageApplicationConsole"],
-		readLegacy: () => Instance,
 		env: AuthEnvironment,
 		project: Project,
 	) => Promise<Response>,
 ) {
 	return withDirectProjectEntry(slug, (entry, project) =>
-		callback(
-			entry.engine.manageApplicationConsole,
-			() => legacyInstance(entry),
-			entry.env,
-			project,
-		),
+		callback(entry.engine.manageApplicationConsole, entry.env, project),
 	);
 }
 
 export async function closeProjectInstances() {
 	await entries.close();
+	await closeProjectWriterPool();
 }
 
 /** Pair dispatch and admission with the same checked PostgreSQL project schema. */
@@ -815,25 +414,6 @@ export function withResolvedProjectAuthEngine<T>(
 	);
 }
 
-/** Callers must supply a hostname from the verified gateway/domain lookup, never a request Host alone. */
-export function withHostedProjectAuth<T>(
-	project: Project,
-	hostname: string,
-	callback: (
-		instance: Instance,
-		env: AuthEnvironment,
-		project: Project,
-	) => Promise<T>,
-	environment: AuthEnvironment,
-): Promise<T> {
-	return withProjectEntry(
-		project,
-		environment,
-		`https://${hostname}`,
-		(entry, current) => callback(legacyInstance(entry), entry.env, current),
-	);
-}
-
 /** Check the active writer and prepare a selected candidate without dispatching a request. */
 export function confirmProjectEngine(
 	project: Project,
@@ -844,7 +424,7 @@ export function confirmProjectEngine(
 	if (!projectEngineSelected(env, project) || !lease)
 		throw new Error("The project selection changed.");
 	const origin = hostname ? `https://${hostname}` : undefined;
-	return lease.withCurrent(async ({ writer, revision }) => {
+	return lease.withCurrent(async ({ writer, revision, nativeAgentHosts }) => {
 		// Keep preflight separate from live cache entries. Legacy can
 		// still change configuration until the database commits the switch.
 		const preparing =
@@ -852,30 +432,28 @@ export function confirmProjectEngine(
 			revision === projectEnginePreparationRevision(env, project);
 		if (preparing)
 			projectAgentReplayApproved(project, env, { revision, preparing });
-		const useCandidate = preparing || writer === "allauth";
-		const candidate = useCandidate
-			? selectProjectEngine(project, env, { revision, preparing })
-			: undefined;
-		if (useCandidate && !candidate)
-			throw new Error("The project writer is unavailable.");
+		if (writer === "legacy" && !preparing) throw projectWriterUnavailable();
+		const candidate = selectProjectEngine(project, env, {
+			revision,
+			preparing,
+			nativeAgentHosts,
+		});
+		if (!candidate) throw projectWriterUnavailable();
 		await withConfiguredProjectEntry(
 			project,
 			env,
 			origin,
 			async (entry) => {
-				const expected = useCandidate ? "owned" : "legacy";
-				if (
-					entry.kind !== expected ||
-					!projectEngineSelected(env, entry.project)
-				)
-					throw new Error("The project writer is unavailable.");
-				if (entry.kind === "owned") await entry.engine.verifySamlReadiness?.();
+				if (!projectEngineSelected(env, entry.project))
+					throw projectWriterUnavailable();
+				await entry.engine.verifySamlReadiness?.();
 			},
 			candidate,
 			preparing
 				? { writer: "allauth", revision: revision + 1 }
 				: { writer, revision },
 			preparing,
+			nativeAgentHosts,
 		);
 	});
 }

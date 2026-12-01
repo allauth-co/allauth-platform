@@ -1,18 +1,16 @@
-import { APIError } from "better-auth";
-import type { AuthInstance } from "../api";
 import { json, requireSameOrigin } from "../api";
 import type { AuthEnvironment } from "../configuration";
+import { httpError } from "../http-error";
 import { requireWorkspacePrincipal } from "./authorization";
 import { provisionDefaultWorkspace } from "./onboarding";
 
 /** An explicit same-origin console action, separate from authentication and read-only workspace APIs. */
 export async function defaultWorkspaceRoute(
 	request: Request,
-	instance: AuthInstance,
 	env: AuthEnvironment,
 ) {
 	if (new URL(request.url).searchParams.has("project"))
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message: "This endpoint manages the AllAuth platform.",
 		});
 	requireSameOrigin(request, env);

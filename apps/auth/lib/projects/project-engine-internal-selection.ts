@@ -4,10 +4,12 @@ import {
 	agentReplayBridgeIdSetting,
 	developmentAgentReplayApprovalsSetting,
 	developmentAgentReplayBridgeIdsSetting,
-	productionAgentReplayApprovalValue,
 	productionAgentReplayApprovalsSetting,
+	productionAgentReplayApprovalValue,
 	productionAgentReplayBridgeIdsSetting,
 	projectAgentReplayBridgeIdSelected,
+	protectedAgentReplayApprovalsSetting,
+	protectedAgentReplayBridgeIdsSetting,
 	verifyAgentReplayDrainEvidence,
 } from "../../scripts/project-agent-replay-evidence.mjs";
 import {
@@ -19,8 +21,10 @@ import type { AuthEnvironment } from "../configuration";
 import { setting } from "../configuration";
 import type { ProjectEngineBinding } from "./project-engine-binding";
 import {
+	mappedProtectedRevision,
 	projectEngineEnrollment,
 	protectedInternalProject,
+	singleProtectedApprovalApplies,
 } from "./project-engine-binding";
 import type { Project } from "./registry";
 import type { ProjectEngineBuilder } from "./runtime";
@@ -67,26 +71,29 @@ export function projectEngineSelected(
 	env: AuthEnvironment,
 	project: ProjectEngineBinding,
 ) {
-	if (internalProjectEngineSelected(env, project)) return true;
-	const enrollment = projectEngineEnrollment(project);
-	if (enrollment === "production")
-		return productionProjectEngineRevisions(env).has(project.id);
-	if (enrollment === "development")
-		return developmentProjectEngineRevisions(env).has(project.id);
-	return false;
+	return projectEnginePreparationRevision(env, project) !== undefined;
 }
 
 export function projectEnginePreparationRevision(
 	env: AuthEnvironment,
 	project: ProjectEngineBinding,
 ) {
+	const mapped = mappedProtectedRevision(project, env);
+	if (mapped !== undefined) return mapped;
 	if (internalProjectEngineSelected(env, project))
 		return internalProjectPreparationRevision(env);
 	const enrollment = projectEngineEnrollment(project);
+	const firstRevision =
+		project.projectEngineNativeFromCreation === true ? 0 : undefined;
 	if (enrollment === "production")
-		return productionProjectEngineRevisions(env).get(project.id);
+		return (
+			productionProjectEngineRevisions(env).get(project.id) ?? firstRevision
+		);
 	if (enrollment === "development")
-		return developmentProjectEngineRevisions(env).get(project.id);
+		return (
+			developmentProjectEngineRevisions(env).get(project.id) ?? firstRevision
+		);
+	if (protectedInternalProject(project)) return firstRevision;
 }
 
 export function projectEnginePreparedForWriter(
@@ -105,6 +112,12 @@ export function projectAgentReplayBridgeSelected(
 	project: ProjectEngineBinding,
 	env: AuthEnvironment,
 ) {
+	if (mappedProtectedRevision(project, env) !== undefined)
+		return projectAgentReplayBridgeIdSelected(
+			setting(env, protectedAgentReplayBridgeIdsSetting),
+			project.id,
+			"protected",
+		);
 	if (protectedInternalProject(project))
 		return setting(env, agentReplayBridgeIdSetting).trim() === project.id;
 	const enrollment = projectEngineEnrollment(project);
@@ -125,8 +138,15 @@ export function projectAgentReplayApprovalValue(
 	project: ProjectEngineBinding,
 	env: AuthEnvironment,
 ) {
+	if (mappedProtectedRevision(project, env) !== undefined)
+		return productionAgentReplayApprovalValue(
+			setting(env, protectedAgentReplayApprovalsSetting),
+			project.id,
+		);
 	if (protectedInternalProject(project))
-		return setting(env, agentReplayApprovalSetting).trim();
+		return singleProtectedApprovalApplies(project, env)
+			? setting(env, agentReplayApprovalSetting).trim()
+			: "";
 	const enrollment = projectEngineEnrollment(project);
 	if (!enrollment) return "";
 	return productionAgentReplayApprovalValue(
@@ -161,10 +181,25 @@ export function projectAgentReplayApproved(
 		: false;
 }
 
+/** Read only the ingress address on direct management and provisioning routes or on a verified proxy transport. */
+export function projectIngressIP(request: Request, basePath: string) {
+	const path = new URL(request.url).pathname;
+	const security = basePath + "/control/security";
+	const routed =
+		basePath === "/api/auth" || request.headers.has("allauth-proxy-signature");
+	return routed ||
+		path === security ||
+		path.startsWith(security + "/") ||
+		path.startsWith(basePath + "/project-admin/") ||
+		path.startsWith(basePath + "/scim/v2/")
+		? request.headers.get("x-real-ip")
+		: null;
+}
+
 export function selectProjectEngine(
 	project: Project,
 	env: AuthEnvironment,
-	writer: { revision: number; preparing: boolean },
+	writer: { revision: number; preparing: boolean; nativeAgentHosts?: boolean },
 ): ProjectEngineBuilder | undefined {
 	if (!projectEnginePreparedForWriter(env, project, writer)) return;
 	return async ({
@@ -186,7 +221,6 @@ export function selectProjectEngine(
 			"./owned-project-sso-saml-approval"
 		);
 		const hosted = basePath === "/api/auth";
-		const securityConsole = `${basePath}/control/security`;
 		return createOwnedProjectRuntimeCandidate({
 			database,
 			project,
@@ -204,17 +238,8 @@ export function selectProjectEngine(
 				writer,
 			),
 			agentReplayApproved: projectAgentReplayApproved(project, env, writer),
-			trustedIP(request) {
-				// Verification sets the effective address when a proxy supplies one.
-				// Proxies without an address keep the platform ingress address.
-				if (hosted || request.headers.get("allauth-proxy-signature"))
-					return request.headers.get("x-real-ip");
-				// Direct workspace security calls use the same ingress address as the legacy console.
-				const path = new URL(request.url).pathname;
-				return path === securityConsole || path.startsWith(`${securityConsole}/`)
-					? request.headers.get("x-real-ip")
-					: null;
-			},
+			nativeAgentHosts: !writer.preparing && writer.nativeAgentHosts === true,
+			trustedIP: (request) => projectIngressIP(request, basePath),
 			defer: (work) => after(work),
 		});
 	};

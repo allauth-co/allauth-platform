@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { getCookies } from "better-auth/cookies";
 import type { JSONWebKeySet } from "jose";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { defaultAuthPolicy } from "../../lib/auth-policy/policy";
@@ -42,12 +40,15 @@ const enrolledRevisionsSetting = developmentCohort
 const enrolledAgentBridgeSetting = developmentCohort
 	? developmentAgentReplayBridgeIdsSetting
 	: productionAgentReplayBridgeIdsSetting;
-const fencedSelection = target === "--internal" || target === "--internal-railway" || enrolledCohort;
+const fencedSelection =
+	target === "--internal" || target === "--internal-railway" || enrolledCohort;
 const onRailway = target === "--railway" || target === "--internal-railway";
-if (onRailway) assert.ok(argument, "Pass the isolated Railway fixture profile.");
-const railway = onRailway && argument
-	? await createRailwayProjectEngineTransport(argument)
-	: undefined;
+if (onRailway)
+	assert.ok(argument, "Pass the isolated Railway fixture profile.");
+const railway =
+	onRailway && argument
+		? await createRailwayProjectEngineTransport(argument)
+		: undefined;
 const [releaseImage, rehearsalImage] = railway
 	? ["release", "candidate"]
 	: fencedSelection
@@ -239,7 +240,13 @@ async function request(
 	const data = form ? body.toString() : body ? JSON.stringify(body) : "";
 	const headers = new Headers({
 		origin: host ? `https://${host}` : (realm?.primaryOrigin ?? platform),
-		...(body ? { "content-type": form ? "application/x-www-form-urlencoded" : "application/json" } : {}),
+		...(body
+			? {
+					"content-type": form
+						? "application/x-www-form-urlencoded"
+						: "application/json",
+				}
+			: {}),
 		...(accept ? { accept } : {}),
 		...(flight ? { rsc: "1" } : {}),
 		...(cookie ? { cookie } : {}),
@@ -331,12 +338,15 @@ async function startConnectedApplication(realm: Realm, cookie: string) {
 	const client = randomUUID();
 	const redirect = `${realm.primaryOrigin}/oauth/callback`;
 	const issuer = `https://${host}/api/auth`;
-	await query(source, `
+	await query(
+		source,
+		`
 		INSERT INTO "${schema}"."oauthClient"
 		(id,"clientId","redirectUris","grantTypes",scopes,"tokenEndpointAuthMethod","skipConsent","requirePKCE","createdAt","updatedAt")
 		VALUES ('${client}','${client}','["${redirect}"]','["authorization_code","refresh_token","${deviceGrant}"]',
 		'["openid","profile","offline_access"]','none',true,true,now(),now());
-	`);
+	`,
+	);
 	const state = randomUUID();
 	const verifier = randomBytes(32).toString("base64url");
 	const queryString = new URLSearchParams({
@@ -348,12 +358,21 @@ async function startConnectedApplication(realm: Realm, cookie: string) {
 		code_challenge: createHash("sha256").update(verifier).digest("base64url"),
 		code_challenge_method: "S256",
 	});
-	const authorization = await request(`/api/auth/oauth2/authorize?${queryString}`, {
-		cookie, host, accept: "application/json",
-	});
-	assert.ok(authorization.status === 200 || authorization.status === 302,
-		"Native authorizes the connected fixture application.");
-	const location = authorization.location ?? (JSON.parse(authorization.body) as { url?: string }).url;
+	const authorization = await request(
+		`/api/auth/oauth2/authorize?${queryString}`,
+		{
+			cookie,
+			host,
+			accept: "application/json",
+		},
+	);
+	assert.ok(
+		authorization.status === 200 || authorization.status === 302,
+		"Native authorizes the connected fixture application.",
+	);
+	const location =
+		authorization.location ??
+		(JSON.parse(authorization.body) as { url?: string }).url;
 	assert.ok(location);
 	const callback = new URL(location);
 	assert.equal(callback.origin + callback.pathname, redirect);
@@ -364,15 +383,24 @@ async function startConnectedApplication(realm: Realm, cookie: string) {
 
 	async function exchange(grant: Record<string, string>) {
 		const response = await request("/api/auth/oauth2/token", {
-			host, body: new URLSearchParams({ client_id: client, ...grant }),
+			host,
+			body: new URLSearchParams({ client_id: client, ...grant }),
 		});
-		expectStatus(response, 200, "The connected application exchanges its project grant.");
-		const tokens = JSON.parse(response.body) as { id_token: string; refresh_token: string };
+		expectStatus(
+			response,
+			200,
+			"The connected application exchanges its project grant.",
+		);
+		const tokens = JSON.parse(response.body) as {
+			id_token: string;
+			refresh_token: string;
+		};
 		assert.ok(tokens.id_token && tokens.refresh_token);
 		const jwks = await request("/api/auth/jwks", { host });
 		expectStatus(jwks, 200, "The same issuer publishes its signing keys.");
 		const signed = await jwtVerify(
-			tokens.id_token, createLocalJWKSet(JSON.parse(jwks.body) as JSONWebKeySet),
+			tokens.id_token,
+			createLocalJWKSet(JSON.parse(jwks.body) as JSONWebKeySet),
 			{ issuer, audience: client },
 		);
 		assert.equal(signed.payload.sub, accountId);
@@ -389,9 +417,19 @@ async function startConnectedApplication(realm: Realm, cookie: string) {
 		client,
 		queryString,
 		async rotate() {
-			const updated = await exchange({ grant_type: "refresh_token", refresh_token: grant.refresh });
-			assert.equal(updated.keyId, grant.keyId, "The project issuer retains the signing key.");
-			assert.ok(updated.refresh !== grant.refresh, "The issuer rotates the offline grant.");
+			const updated = await exchange({
+				grant_type: "refresh_token",
+				refresh_token: grant.refresh,
+			});
+			assert.equal(
+				updated.keyId,
+				grant.keyId,
+				"The project issuer retains the signing key.",
+			);
+			assert.ok(
+				updated.refresh !== grant.refresh,
+				"The issuer rotates the offline grant.",
+			);
 			grant = updated;
 		},
 	};
@@ -477,14 +515,17 @@ async function startConnectedDevice(realm: Realm, client: string) {
 			};
 			assert.match(session.id, /^[A-Za-z0-9_-]+$/);
 			const shiftFixtureSessionAge = (direction: "-" | "+") =>
-				query(restored, `
+				query(
+					restored,
+					`
 					BEGIN;
 					SET LOCAL allauth.project_engine_project_id = '${realm.id}';
 					SET LOCAL allauth.project_engine_writer = 'allauth';
 					SET LOCAL allauth.project_engine_writer_revision = '1';
 					UPDATE "${schema}"."session" SET "createdAt"="createdAt" ${direction} interval '6 minutes' WHERE id='${session.id}';
 					COMMIT;
-				`);
+				`,
+				);
 			let handoff: Awaited<ReturnType<typeof request>>;
 			await shiftFixtureSessionAge("-");
 			try {
@@ -496,7 +537,11 @@ async function startConnectedDevice(realm: Realm, client: string) {
 			const userCode = new URLSearchParams({ user_code: codes.user_code });
 			const reviewPath = `/account/device?${userCode}`;
 			const destination = new URL(reviewPath, `https://${managedHostname}`);
-			expectTemporaryRedirect(handoff, destination.href, "Hand off the original device link.");
+			expectTemporaryRedirect(
+				handoff,
+				destination.href,
+				"Hand off the original device link.",
+			);
 			const browser = { host: destination.hostname, clientIP: "192.0.2.65" };
 			const page = await request(reviewPath, browser);
 			expectStatus(
@@ -659,20 +704,32 @@ async function startConfiguredWebhook(realm: Realm, cookie: string) {
 		signUpEnabled: false,
 	};
 	const policy = JSON.stringify(fixturePolicy).replaceAll("'", "''");
-	await query(source, `
+	await query(
+		source,
+		`
 		INSERT INTO public."allauthAuthConfiguration" (id,policy,version,"updatedBy")
 		VALUES ('${realm.id}','${policy}',1,'isolated-writer-rehearsal');
 		INSERT INTO "${schema}"."allauthWebhookEndpoint" (id,url,"eventTypes","encryptedSecret",enabled)
 		VALUES ('${id}','https://webhook.rehearsal.invalid/events','["mfa.*","api-key.*","session.created","passkey.*"]','disabled-fixture-placeholder',false);
-	`);
+	`,
+	);
 	async function read() {
 		const result = await request(path, { cookie });
-		expectStatus(result, 200, "The compiled project lists its existing configured webhook.");
+		expectStatus(
+			result,
+			200,
+			"The compiled project lists its existing configured webhook.",
+		);
 		const { endpoints } = JSON.parse(result.body) as {
 			endpoints: { id: string; eventTypes: string[]; enabled: boolean }[];
 		};
 		const endpoint = endpoints.find((item) => item.id === id);
-		assert.deepEqual(endpoint?.eventTypes, ["mfa.*", "api-key.*", "session.created", "passkey.*"]);
+		assert.deepEqual(endpoint?.eventTypes, [
+			"mfa.*",
+			"api-key.*",
+			"session.created",
+			"passkey.*",
+		]);
 		assert.equal(endpoint?.enabled, false);
 		assert.ok(!result.body.includes("encryptedSecret"));
 	}
@@ -688,7 +745,11 @@ async function startConfiguredWebhook(realm: Realm, cookie: string) {
 	return {
 		async withPasswordDisabled(check: () => Promise<void>) {
 			const disabled = await changePolicy({ emailAndPasswordEnabled: false });
-			expectStatus(disabled, 200, "Disable passwords while the fixture Google provider is enabled.");
+			expectStatus(
+				disabled,
+				200,
+				"Disable passwords while the fixture Google provider is enabled.",
+			);
 			version += 1;
 			try {
 				await check();
@@ -700,22 +761,48 @@ async function startConfiguredWebhook(realm: Realm, cookie: string) {
 		},
 		async rotate() {
 			await read();
-			expectStatus(await changePolicy({ requireEmailVerification: true }), 409, "The active writer refuses an incompatible webhook policy.");
+			expectStatus(
+				await changePolicy({ requireEmailVerification: true }),
+				200,
+				"Webhook subscriptions remain active when email verification changes.",
+			);
+			version += 1;
 			const result = await request(`${path}/rotate`, { cookie, body: { id } });
-			expectStatus(result, 200, "The AllAuth writer rotates the configured webhook credential.");
-			assert.ok(typeof (JSON.parse(result.body) as { secret?: unknown }).secret === "string");
+			expectStatus(
+				result,
+				200,
+				"The AllAuth writer rotates the configured webhook credential.",
+			);
+			assert.ok(
+				typeof (JSON.parse(result.body) as { secret?: unknown }).secret ===
+					"string",
+			);
 			assert.equal(
-				await query(restored, `SELECT ("encryptedSecret"<>'disabled-fixture-placeholder')::text FROM "${schema}"."allauthWebhookEndpoint" WHERE id='${id}'`),
+				await query(
+					restored,
+					`SELECT ("encryptedSecret"<>'disabled-fixture-placeholder')::text FROM "${schema}"."allauthWebhookEndpoint" WHERE id='${id}'`,
+				),
 				"true",
 			);
 		},
 		async removeAfterRollback() {
 			await read();
-			expectStatus(await changePolicy({ requireEmailVerification: true }), 200, "Legacy accepts the same policy change after rollback.");
+			expectStatus(
+				await changePolicy({ requireEmailVerification: true }),
+				200,
+				"Legacy accepts the same policy change after rollback.",
+			);
 			const result = await request(`${path}/delete`, { cookie, body: { id } });
-			expectStatus(result, 200, "The restored legacy writer removes the same endpoint.");
+			expectStatus(
+				result,
+				200,
+				"The restored legacy writer removes the same endpoint.",
+			);
 			assert.equal(
-				await query(restored, `SELECT count(*) FROM "${schema}"."allauthWebhookEndpoint" WHERE id='${id}'`),
+				await query(
+					restored,
+					`SELECT count(*) FROM "${schema}"."allauthWebhookEndpoint" WHERE id='${id}'`,
+				),
 				"0",
 			);
 		},
@@ -814,7 +901,9 @@ async function start(
 		values = {
 			...values,
 			BETTER_AUTH_SECRETS: sessionKeyRing,
-			[projectEmailAliasVariable(ownedSlug)]: JSON.stringify({ [alternateEmail]: accountId }),
+			[projectEmailAliasVariable(ownedSlug)]: JSON.stringify({
+				[alternateEmail]: accountId,
+			}),
 		};
 	if (railway) await railway.start(image, db, values);
 	else
@@ -862,18 +951,14 @@ async function seed() {
 		VALUES ('${randomUUID()}','${token}','${user}',now()+interval '1 hour',now());
 	`,
 	);
-	const require = createRequire(import.meta.resolve("@better-auth/core"));
-	const { serializeSignedCookie } = await import(
-		require.resolve("better-call")
-	);
-	const definition = getCookies({ baseURL: platform }).sessionToken;
-	const signed: string = await serializeSignedCookie(
-		definition.name,
-		token,
-		authSecret,
-		definition.attributes,
-	);
-	const cookie = signed.split(";", 1)[0];
+	const prefix = new URL(platform).protocol === "https:" ? "__Secure-" : "";
+	const signature = createHmac("sha256", authSecret)
+		.update(token)
+		.digest("base64");
+	const cookie =
+		prefix +
+		"better-auth.session_token=" +
+		encodeURIComponent(token + "." + signature);
 	async function createFixtureWorkspace(suffix = "") {
 		const response = await request("/api/workspaces", {
 			cookie,
@@ -890,9 +975,10 @@ async function seed() {
 		return (JSON.parse(response.body) as { workspace: { id: string } })
 			.workspace.id;
 	}
-	const workspaceId = fencedSelection && !enrolledCohort
-		? platformWorkspaceId
-		: await createFixtureWorkspace();
+	const workspaceId =
+		fencedSelection && !enrolledCohort
+			? platformWorkspaceId
+			: await createFixtureWorkspace();
 	assert.match(workspaceId, /^[a-f0-9-]{36}$/);
 	async function create(
 		slug: string,
@@ -900,9 +986,10 @@ async function seed() {
 		applicationId?: string,
 		projectWorkspaceId = workspaceId,
 	) {
-		const primaryOrigin = developmentCohort && slug === ownedSlug
-			? "http://localhost:3210"
-			: `https://${slug}.project-engine-rehearsal.invalid`;
+		const primaryOrigin =
+			developmentCohort && slug === ownedSlug
+				? "http://localhost:3210"
+				: `https://${slug}.project-engine-rehearsal.invalid`;
 		const response = await request("/api/admin/projects", {
 			cookie,
 			body: {
@@ -944,7 +1031,10 @@ async function seed() {
 		assert.match(proxyVersion, /^[a-f0-9-]{36}$/);
 		return { ...project, proxyVersion };
 	}
-	const control = await create("compiled-engine-control", productionCohort ? "development" : "production");
+	const control = await create(
+		"compiled-engine-control",
+		productionCohort ? "development" : "production",
+	);
 	const owned = await create(
 		ownedSlug,
 		productionCohort ? "production" : "development",
@@ -955,7 +1045,9 @@ async function seed() {
 				"compiled-engine-unselected",
 				cohortEnvironment,
 				undefined,
-				developmentCohort ? await createFixtureWorkspace("-other") : workspaceId,
+				developmentCohort
+					? await createFixtureWorkspace("-other")
+					: workspaceId,
 			)
 		: undefined;
 	if (developmentCohort) {
@@ -1055,7 +1147,9 @@ try {
 		ALLAUTH_REHEARSAL_DATABASE_NONCE: databaseNonce,
 	};
 	const login = { email: accountEmail, password: oldPassword };
-	const ownedLogin = fencedSelection ? { ...login, email: alternateEmail } : login;
+	const ownedLogin = fencedSelection
+		? { ...login, email: alternateEmail }
+		: login;
 	const sdk =
 		railway && fencedSelection
 			? {
@@ -1118,7 +1212,9 @@ try {
 		"Native sign-in through the signed project proxy.",
 	);
 	const originalCookie = sessionCookie(original);
-	const originalDevice = fencedSelection ? deviceCookie(original, owned) : undefined;
+	const originalDevice = fencedSelection
+		? deviceCookie(original, owned)
+		: undefined;
 	await expectArchivedSession("v2", originalCookie, source);
 	const originalHosted = await request("/api/auth/sign-in/email", {
 		host,
@@ -1130,7 +1226,9 @@ try {
 		"Native sign-in through the verified hosted binding.",
 	);
 	const originalHostedCookie = sessionCookie(originalHosted);
-	const connected = fencedSelection ? await startConnectedApplication(owned, originalHostedCookie) : undefined;
+	const connected = fencedSelection
+		? await startConnectedApplication(owned, originalHostedCookie)
+		: undefined;
 	const managedHost = `${owned.slug}-accounts.${portalDomain}`;
 	const managedApi = `${owned.slug}-api.${portalDomain}`;
 	const frontendHosts = [
@@ -1152,9 +1250,16 @@ try {
 				clientIP,
 				body: ownedLogin,
 			});
-			expectStatus(native, 200, "Native sign-in works on the verified accounts hostname.");
+			expectStatus(
+				native,
+				200,
+				"Native sign-in works on the verified accounts hostname.",
+			);
 			const cookie = sessionCookie(native);
-			const current = await readSession("/api/auth/get-session", { host: hostname, cookie });
+			const current = await readSession("/api/auth/get-session", {
+				host: hostname,
+				cookie,
+			});
 			assert.equal(current?.user.id, accountId);
 			assert.ok(current?.session.id);
 			nativeHostedSessions.push({ hostname, cookie, id: current.session.id });
@@ -1206,13 +1311,23 @@ try {
 		await assert.rejects(projectWriter("status"));
 		await assert.rejects(writerOperator(registration, owned.id, randomUUID()));
 		if (developmentCohort) {
-			await assert.rejects(writerOperator("register-production", owned.id, owned.workspaceId));
-			await assert.rejects(writerOperator(registration, control.id, control.workspaceId));
+			await assert.rejects(
+				writerOperator("register-production", owned.id, owned.workspaceId),
+			);
+			await assert.rejects(
+				writerOperator(registration, control.id, control.workspaceId),
+			);
 		}
 		await writerOperator(registration, owned.id, owned.workspaceId);
-		assert.deepEqual(await projectWriter("status"), { writer: "legacy", revision: 0 });
-		expectStatus(await request(`${direct}/not-installed`, { realm: owned }), 404,
-			`Registering a ${cohortEnvironment} project keeps its legacy writer.`);
+		assert.deepEqual(await projectWriter("status"), {
+			writer: "legacy",
+			revision: 0,
+		});
+		expectStatus(
+			await request(`${direct}/not-installed`, { realm: owned }),
+			404,
+			`Registering a ${cohortEnvironment} project keeps its legacy writer.`,
+		);
 	}
 	const connectedDevice = connected
 		? await startConnectedDevice(owned, connected.client)
@@ -1265,14 +1380,20 @@ try {
 		return railway
 			? await railway.internalWriter(args)
 			: await docker(
-				"exec", application, "node", "scripts/project-engine-writer.mjs", ...args,
-			);
+					"exec",
+					application,
+					"node",
+					"scripts/project-engine-writer.mjs",
+					...args,
+				);
 	}
 
 	async function projectWriter(...args: string[]) {
-		const output = await writerOperator(...(enrolledCohort
-			? [developmentCohort ? "--development" : "--project", owned.id, ...args]
-			: args));
+		const output = await writerOperator(
+			...(enrolledCohort
+				? [developmentCohort ? "--development" : "--project", owned.id, ...args]
+				: args),
+		);
 		return JSON.parse(output) as { writer: string; revision: number };
 	}
 
@@ -1282,7 +1403,11 @@ try {
 		path = "/sign-in",
 	) {
 		const page = await request(path, { host: hostname });
-		expectStatus(page, 200, "Render sign-in for the verified project hostname.");
+		expectStatus(
+			page,
+			200,
+			"Render sign-in for the verified project hostname.",
+		);
 		assert.equal(page.body.includes("/api/auth/hosted-ui"), firstParty);
 	}
 
@@ -1290,8 +1415,14 @@ try {
 		hostname: string,
 		mode: "legacy" | "allauth",
 	) {
-		const response = await request("/api/auth/hosted-presentation", { host: hostname });
-		expectStatus(response, 200, "Read the current mode for the verified project hostname.");
+		const response = await request("/api/auth/hosted-presentation", {
+			host: hostname,
+		});
+		expectStatus(
+			response,
+			200,
+			"Read the current mode for the verified project hostname.",
+		);
 		assert.deepEqual(JSON.parse(response.body), { mode });
 		assert.deepEqual(response.cookies, []);
 	}
@@ -1390,11 +1521,9 @@ try {
 				503,
 			);
 			await stop(restored);
-			await start(
-				releaseImage,
-				restored,
-				{ [enrolledAgentBridgeSetting]: owned.id },
-			);
+			await start(releaseImage, restored, {
+				[enrolledAgentBridgeSetting]: owned.id,
+			});
 			assert.deepEqual(await projectWriter("status"), {
 				writer: "legacy",
 				revision: 0,
@@ -1419,17 +1548,15 @@ try {
 				"An ineligible project fails readiness and retains the legacy writer.",
 			);
 			await stop(restored);
-			await start(
-				releaseImage,
-				restored,
-				projectSelection(owned.id),
-				503,
-			);
+			await start(releaseImage, restored, projectSelection(owned.id), 503);
 			await stop(restored);
 		}
 		fencedEnvironment = { ...mail, ...projectSelection(owned.id) };
 		await start(rehearsalImage, restored, fencedEnvironment);
-		assert.deepEqual(await projectWriter("status"), { writer: "legacy", revision: 0 });
+		assert.deepEqual(await projectWriter("status"), {
+			writer: "legacy",
+			revision: 0,
+		});
 		expectStatus(
 			await request(`${direct}/not-installed`, { realm: owned }),
 			404,
@@ -1444,7 +1571,8 @@ try {
 			"The platform origin does not expose a project presentation.",
 		);
 		assert.deepEqual(await projectWriter("switch", "legacy", "0", "allauth"), {
-			writer: "allauth", revision: 1,
+			writer: "allauth",
+			revision: 1,
 		});
 		await assert.rejects(projectWriter("switch", "legacy", "0", "allauth"));
 		await hostedPage(managedHost, true);
@@ -1457,17 +1585,29 @@ try {
 				"The selected writer serves first-party configuration on the frontend hostname.",
 			);
 		}
-		const hostedTransports = [managedHost, host, ...frontendHosts.map(({ hostname }) => hostname)];
+		const hostedTransports = [
+			managedHost,
+			host,
+			...frontendHosts.map(({ hostname }) => hostname),
+		];
 		for (const hostname of hostedTransports) {
 			await expectHostedPresentation(hostname, "allauth");
-			await hostedPage(hostname, true, "/sign-in?callbackUrl=%2faccount%3fdisplay%3dtwo%20words");
+			await hostedPage(
+				hostname,
+				true,
+				"/sign-in?callbackUrl=%2faccount%3fdisplay%3dtwo%20words",
+			);
 			// With only the RSC marker, Next expects its empty cache-busting hash.
 			const flight = await request("/sign-in?_rsc", {
 				host: hostname,
 				flight: true,
 				accept: "text/x-component",
 			});
-			expectStatus(flight, 200, "The verified hostname serves App Router navigation.");
+			expectStatus(
+				flight,
+				200,
+				"The verified hostname serves App Router navigation.",
+			);
 			assert.ok(flight.body.includes("/api/auth/hosted-ui"));
 		}
 		if (connected) {
@@ -1487,24 +1627,41 @@ try {
 			for (const hostname of hostedTransports) {
 				const browser = { host: hostname };
 				const rejected = await request(`/sign-in?${expired}`, browser);
-				expectTemporaryRedirect(rejected, "/auth-error", "Reject the expired project continuation.");
+				expectTemporaryRedirect(
+					rejected,
+					"/auth-error",
+					"Reject the expired project continuation.",
+				);
 				assert.deepEqual(rejected.cookies, []);
 				const guidance = await request("/auth-error", browser);
-				expectStatus(guidance, 200, "Show the first-party hosted sign-in error.");
+				expectStatus(
+					guidance,
+					200,
+					"Show the first-party hosted sign-in error.",
+				);
 				assert.match(guidance.body, /Sign-in did not finish/);
 				assert.ok(!guidance.body.includes(state));
 			}
 		}
 		if (!railway) {
-			assert.ok(configuredWebhook, "The policy fixture owns the configuration revision.");
+			assert.ok(
+				configuredWebhook,
+				"The policy fixture owns the configuration revision.",
+			);
 			await configuredWebhook.withPasswordDisabled(async () => {
 				for (const hostname of hostedTransports) {
 					const browser = { host: hostname };
 					for (const path of ["/sign-in?method=username", "/forgot-password"]) {
 						const page = await request(path, browser);
-						expectStatus(page, 200, "Render first-party guidance for a disabled sign-in method.");
+						expectStatus(
+							page,
+							200,
+							"Render first-party guidance for a disabled sign-in method.",
+						);
 						assert.match(page.body, /Sign-in option unavailable/);
-						const destination = frontendHosts.some((frontend) => frontend.hostname === hostname)
+						const destination = frontendHosts.some(
+							(frontend) => frontend.hostname === hostname,
+						)
 							? "%2Faccount"
 							: "%2Fconsole";
 						assert.ok(page.body.includes(`/sign-in?returnTo=${destination}`));
@@ -1545,7 +1702,8 @@ try {
 					accept: "application/json",
 				};
 				const body = { ...ownedLogin, callbackURL };
-				if (frontend) await hostedPage(hostname, true, `/sign-in?${oauthQuery}`);
+				if (frontend)
+					await hostedPage(hostname, true, `/sign-in?${oauthQuery}`);
 				else assert.ok(Buffer.byteLength(JSON.stringify(body)) > 8192);
 				const signedIn = await request("/api/auth/hosted-ui/sign-in/email", {
 					...transport,
@@ -1579,14 +1737,20 @@ try {
 					authorization.get("redirect_uri"),
 				);
 				assert.equal(redirect.searchParams.get("state"), state);
-				assert.equal(redirect.searchParams.get("iss"), `https://${hostname}/api/auth`);
+				assert.equal(
+					redirect.searchParams.get("iss"),
+					`https://${hostname}/api/auth`,
+				);
 				assert.ok(redirect.searchParams.has("code"));
 			}
 		}
 		assert.equal(ownedFrontendSessions.length, frontendHosts.length);
 		if (!railway && connected) {
 			const authorization = new URLSearchParams(connected.queryString);
-			authorization.set("state", `${"signed-application-state".repeat(171)}+one&two`);
+			authorization.set(
+				"state",
+				`${"signed-application-state".repeat(171)}+one&two`,
+			);
 			const destination = `/oauth2/continue?${signProjectIssuerQuery(authorization, authSecret)}`;
 			const body = {
 				email: "unregistered@project-engine-rehearsal.invalid",
@@ -1609,7 +1773,10 @@ try {
 			);
 			const schema = `allauth_project_${owned.id.replaceAll("-", "")}`;
 			assert.equal(
-				await query(restored, `SELECT count(*) FROM "${schema}"."verification" WHERE identifier LIKE 'magic-link:%'`),
+				await query(
+					restored,
+					`SELECT count(*) FROM "${schema}"."verification" WHERE identifier LIKE 'magic-link:%'`,
+				),
 				"0",
 			);
 			const callbackURL = new URL(destination, `https://${host}`).href;
@@ -1630,7 +1797,9 @@ try {
 				200,
 				"The compiled hosted route starts Google with the long signed continuation.",
 			);
-			const provider = new URL((JSON.parse(social.body) as { url: string }).url);
+			const provider = new URL(
+				(JSON.parse(social.body) as { url: string }).url,
+			);
 			assert.equal(provider.origin, "https://accounts.google.com");
 			assert.equal(provider.searchParams.get("client_id"), googleClient);
 			assert.equal(
@@ -1680,8 +1849,13 @@ try {
 		"The sibling realm remains on legacy.",
 	);
 	if (unselected)
-		expectStatus(await request(`/api/projects/${unselected.slug}/auth/not-installed`, { realm: unselected }),
-			404, `An unregistered ${cohortEnvironment} project remains on legacy.`);
+		expectStatus(
+			await request(`/api/projects/${unselected.slug}/auth/not-installed`, {
+				realm: unselected,
+			}),
+			404,
+			`An unregistered ${cohortEnvironment} project remains on legacy.`,
+		);
 	expectStatus(
 		await request("/api/auth/not-installed"),
 		404,
@@ -1776,7 +1950,9 @@ try {
 	const ownedCookie = await switchDirectSession();
 	await expectArchivedSession("v1", ownedCookie, restored);
 	const ownedHosted = await request(
-		fencedSelection ? "/api/auth/hosted-ui/sign-in/email" : "/api/auth/sign-in/email",
+		fencedSelection
+			? "/api/auth/hosted-ui/sign-in/email"
+			: "/api/auth/sign-in/email",
 		{
 			host,
 			clientIP: "192.0.2.58",
@@ -1849,19 +2025,39 @@ try {
 	if (fencedSelection) {
 		if (!railway) {
 			await start(releaseImage, restored, {}, 503);
-			expectStatus(await request(`${direct}/get-session`, { realm: owned, cookie: ownedCookie }),
-				503, "A replica missing the active realm selection fails closed.");
-			expectStatus(await request(`${controlPath}/not-installed`, { realm: control }),
-				404, "A replica missing the active realm selection cannot cross into its sibling.");
+			expectStatus(
+				await request(`${direct}/get-session`, {
+					realm: owned,
+					cookie: ownedCookie,
+				}),
+				503,
+				"A replica missing the active realm selection fails closed.",
+			);
+			expectStatus(
+				await request(`${controlPath}/not-installed`, { realm: control }),
+				404,
+				"A replica missing the active realm selection cannot cross into its sibling.",
+			);
 			if (enrolledCohort) {
-				expectStatus(await request("/api/auth/get-session", { host, cookie: ownedHostedCookie }),
-					503, `The unselected active ${cohortEnvironment} accounts API fails closed.`);
+				expectStatus(
+					await request("/api/auth/get-session", {
+						host,
+						cookie: ownedHostedCookie,
+					}),
+					503,
+					`The unselected active ${cohortEnvironment} accounts API fails closed.`,
+				);
 				const stalePage = await request("/sign-in", { host });
-				assert.ok(stalePage.body.includes("Sign-in is temporarily unavailable"));
+				assert.ok(
+					stalePage.body.includes("Sign-in is temporarily unavailable"),
+				);
 			} else await stop(restored);
 		}
 		if (!enrolledCohort) await start(releaseImage, restored, fencedEnvironment);
-		assert.deepEqual(await projectWriter("status"), { writer: "allauth", revision: 1 });
+		assert.deepEqual(await projectWriter("status"), {
+			writer: "allauth",
+			revision: 1,
+		});
 		if (!enrolledCohort)
 			expectStatus(
 				await request(`${direct}/not-installed`, { realm: owned }),
@@ -1869,11 +2065,19 @@ try {
 				"The restored deployment reads the committed AllAuth writer.",
 			);
 		assert.deepEqual(await projectWriter("switch", "allauth", "1", "legacy"), {
-			writer: "legacy", revision: 2,
+			writer: "legacy",
+			revision: 2,
 		});
 		await assert.rejects(projectWriter("switch", "legacy", "2", "allauth"));
-		assert.deepEqual(await projectWriter("status"), { writer: "legacy", revision: 2 });
-		expectStatus(await request("/api/health"), 200, "The restored writer remains ready.");
+		assert.deepEqual(await projectWriter("status"), {
+			writer: "legacy",
+			revision: 2,
+		});
+		expectStatus(
+			await request("/api/health"),
+			200,
+			"The restored writer remains ready.",
+		);
 		await hostedPage(managedHost, false);
 		await hostedPage(host, false);
 		for (const { hostname } of frontendHosts) await hostedPage(hostname, false);
@@ -2008,9 +2212,16 @@ try {
 			writer: "allauth",
 			revision: 3,
 		});
-		expectStatus(await request("/api/health"), 200, "A direct-only development writer is ready.");
+		expectStatus(
+			await request("/api/health"),
+			200,
+			"A direct-only development writer is ready.",
+		);
 		assert.equal(
-			await currentSession(`${direct}/get-session`, { realm: owned, cookie: ownedCookie }),
+			await currentSession(`${direct}/get-session`, {
+				realm: owned,
+				cookie: ownedCookie,
+			}),
 			accountId,
 		);
 		assert.deepEqual(await projectWriter("switch", "allauth", "3", "legacy"), {
@@ -2034,6 +2245,8 @@ try {
 			await docker("network", "rm", network);
 		}
 	} finally {
-		await Promise.all(sdkFolders.map((folder) => rm(folder, { recursive: true, force: true })));
+		await Promise.all(
+			sdkFolders.map((folder) => rm(folder, { recursive: true, force: true })),
+		);
 	}
 }

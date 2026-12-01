@@ -27,8 +27,8 @@ import {
 	projectSsoRegistrationInput,
 	registerProjectSsoProvider,
 } from "./owned-project-sso-register";
-import { configureProjectSamlTransport } from "./owned-project-sso-saml-eligibility";
 import { configureApprovedProjectSaml } from "./owned-project-sso-saml-approval";
+import { configureProjectSamlTransport } from "./owned-project-sso-saml-eligibility";
 import { allowsEncryptedSamlFixtureProvider } from "./owned-project-sso-saml-fixture-admission";
 import {
 	projectSamlAcs,
@@ -40,7 +40,7 @@ import {
 	updateProjectSsoProvider,
 } from "./owned-project-sso-update";
 
-const paths = {
+export const ssoManagementMethods = {
 	"/sso/providers": "GET",
 	"/sso/register": "POST",
 	"/sso/get-provider": "GET",
@@ -50,7 +50,7 @@ const paths = {
 	"/sso/request-domain-verification": "POST",
 	"/sso/verify-domain": "POST",
 } as const;
-type Path = keyof typeof paths;
+type Path = keyof typeof ssoManagementMethods;
 const providerInput = z.object({
 	providerId: z
 		.string()
@@ -379,7 +379,10 @@ export function createOwnedProjectSsoManagement(
 					: failure(401, "UNAUTHORIZED", "Unauthorized");
 			}
 		}
-		if (!Object.hasOwn(paths, path) || request.method !== paths[path as Path])
+		if (
+			!Object.hasOwn(ssoManagementMethods, path) ||
+			request.method !== ssoManagementMethods[path as Path]
+		)
 			return;
 		if (path === "/sso/saml2/sp/metadata") {
 			if (!options.saml) return;

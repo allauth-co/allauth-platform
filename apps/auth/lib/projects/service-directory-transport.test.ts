@@ -1,5 +1,5 @@
-import { APIError } from "better-auth";
 import { describe, expect, it, vi } from "vitest";
+import { httpError } from "../http-error";
 import type { DirectoryOperation } from "./service-directory-transport";
 import { handleServiceDirectoryRequest } from "./service-directory-transport";
 
@@ -49,7 +49,7 @@ describe("verified backend directory admission", () => {
 		expect(d.authorize).not.toHaveBeenCalled();
 		expect(d.consume).not.toHaveBeenCalled();
 		expect(d.read).not.toHaveBeenCalled();
-		d.authorize.mockRejectedValue(new APIError("UNAUTHORIZED"));
+		d.authorize.mockRejectedValue(httpError("UNAUTHORIZED"));
 		expect(
 			await handleServiceDirectoryRequest(request(), project, d),
 		).toBeNull();
@@ -107,7 +107,7 @@ describe("verified backend directory admission", () => {
 		expect(
 			(await handleServiceDirectoryRequest(request(), project, d))?.status,
 		).toBe(200);
-		d.authorize.mockRejectedValue(new APIError("UNAUTHORIZED"));
+		d.authorize.mockRejectedValue(httpError("UNAUTHORIZED"));
 		expect(
 			await handleServiceDirectoryRequest(request(), project, d),
 		).toBeNull();

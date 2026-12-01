@@ -1,8 +1,8 @@
-import { APIError } from "better-auth";
 import type { ApplicationBranding } from "../branding/types";
 import { reactInvitationEmail } from "../email/invitation";
 import type { EmailEnvironment } from "../email/send";
 import { emailConfigured, sendAuthEmail } from "../email/send";
+import { httpError } from "../http-error";
 import type { ConsoleOrganizationInvitation } from "./organizations";
 
 export interface ConsoleOrganizationInvitationDelivery {
@@ -23,7 +23,7 @@ export function requireConsoleInvitationDelivery(
 		body.action === "send" &&
 		(!delivery || !emailConfigured(delivery.email))
 	)
-		throw new APIError("CONFLICT", {
+		throw httpError("CONFLICT", {
 			message: "Configure Cloudflare email before sending invitations.",
 		});
 }

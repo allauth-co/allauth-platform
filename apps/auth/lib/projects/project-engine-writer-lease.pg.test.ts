@@ -19,9 +19,10 @@ import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertProjectOAuthGrantAdmission } from "../../scripts/project-engine-oauth-grant-admission.mjs";
-import { extraServerPlugins } from "../features/server";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { authPolicyRepository } from "../auth-policy/storage";
+import { webhookEventTypes } from "../control/webhook-contract";
+import { extraServerPlugins } from "../features/server";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { platformWorkspaceId } from "../workspaces/types";
 import { assertOwnedProjectWebhookAdmission } from "./owned-project-webhook-admission";
@@ -202,6 +203,11 @@ describe.skipIf(!existsSync(fixturePath))(
 				rmSync(priorRelease, { recursive: true, force: true });
 			}
 			await migrate();
+			expect(
+				await fence(upgrade).withCurrent(
+					async ({ nativeAgentHosts }) => nativeAgentHosts,
+				),
+			).toBe(true);
 		}, 20_000);
 
 		afterAll(async () => {
@@ -259,110 +265,62 @@ describe.skipIf(!existsSync(fixturePath))(
 			return JSON.parse(stdout) as ProjectEngineWriterState;
 		}
 
-		it("checks webhook policy again under the operator's activation lock", async () => {
+		it("activates existing MFA subscriptions after the email verification policy changes", async () => {
 			const project = webhookActivation;
 			await seedWebhook(writerPool(project));
 			const policy = authPolicyRepository(database);
-			const eligible = {
-				...defaultAuthPolicy,
-				requireEmailVerification: false,
-			};
-			await policy.update(project.id, 0, eligible, "fixture");
-			await assertOwnedProjectWebhookAdmission(
-				database,
-				project.schemaName,
-				eligible,
+			await policy.update(
+				project.id,
+				0,
+				{ ...defaultAuthPolicy, requireEmailVerification: false },
+				"fixture",
 			);
-
 			await policy.update(project.id, 1, defaultAuthPolicy, "fixture");
 			await expect(
 				writerCommand(project, "switch", "legacy", "0", "allauth"),
-			).rejects.toThrow(/configured webhooks/);
-			await expect(fence(project).read()).resolves.toEqual(legacy);
-			await policy.update(project.id, 2, eligible, "fixture");
-			await expect(
-				writerCommand(project, "switch", "legacy", "0", "allauth"),
-			).resolves.toEqual({
-				writer: "allauth",
-				revision: 1,
-			});
+			).resolves.toEqual({ writer: "allauth", revision: 1 });
 			await expect(
 				writerCommand(project, "switch", "allauth", "1", "legacy"),
-			).resolves.toEqual({
-				writer: "legacy",
-				revision: 2,
-			});
+			).resolves.toEqual({ writer: "legacy", revision: 2 });
 		});
 
-		it("admits mixed user, admin, directory, organization and security subscriptions under optional MFA", async () => {
+		it("validates stored webhook selectors under the activation lock and retains every supported selector with required MFA", async () => {
 			const project = mixedWebhookActivation;
 			const writer = writerPool(project);
+			await seedWebhook(writer);
+			const selectors = (eventTypes: string[]) =>
+				writer.query(
+					'UPDATE "allauthWebhookEndpoint" SET "eventTypes"=$1::jsonb WHERE id=$2',
+					[JSON.stringify(eventTypes), "fixture-endpoint"],
+				);
 			const policy = authPolicyRepository(database);
-			const selectors = [
-				"user.*",
-				"user.created",
-				"user.updated",
-				"user.deleted",
-				"admin.*",
-				"directory.*",
-				"organization.*",
-				"security.*",
-			];
 			const required = {
 				...defaultAuthPolicy,
 				mfaMode: "required" as const,
 				signUpEnabled: false,
 			};
-			await seedWebhook(writer);
-			const saveSelectors = (eventTypes: string[]) =>
-				writer.query(
-					`UPDATE "allauthWebhookEndpoint" SET "eventTypes"=$1::jsonb WHERE id='fixture-endpoint'`,
-					[JSON.stringify(eventTypes)],
-				);
-			await saveSelectors(selectors);
+			await selectors(["user.*", "unexpected-private-event"]);
+			await expect(
+				writerCommand(project, "switch", "legacy", "0", "allauth"),
+			).rejects.toThrow(/configured webhooks/);
+			await expect(fence(project).read()).resolves.toEqual(legacy);
+			await selectors([...webhookEventTypes]);
 			await policy.update(project.id, 0, required, "fixture");
 			await expect(
 				writerCommand(project, "switch", "legacy", "0", "allauth"),
-			).rejects.toThrow(/configured webhooks/);
-			await expect(fence(project).read()).resolves.toEqual(legacy);
-
-			await policy.update(project.id, 1, defaultAuthPolicy, "fixture");
-			await saveSelectors([...selectors, "session.*"]);
-			await expect(
-				writerCommand(project, "switch", "legacy", "0", "allauth"),
-			).rejects.toThrow(/configured webhooks/);
-			await expect(fence(project).read()).resolves.toEqual(legacy);
-			await saveSelectors(selectors);
-			await expect(
-				writerCommand(project, "switch", "legacy", "0", "allauth"),
 			).resolves.toEqual({ writer: "allauth", revision: 1 });
-			await expect(
-				policy.update(
-					project.id,
-					2,
-					required,
-					"fixture",
-					project.schemaName,
-					"allauth",
-				),
-			).rejects.toMatchObject({ statusCode: 409 });
-			await assertOwnedProjectWebhookAdmission(database, project.schemaName, {
-				...defaultAuthPolicy,
-				requireEmailVerification: false,
-			});
+			const changed = await policy.update(
+				project.id,
+				1,
+				defaultAuthPolicy,
+				"fixture",
+				project.schemaName,
+			);
+			expect(changed.version).toBe(2);
+			await assertOwnedProjectWebhookAdmission(database, project.schemaName);
 			await expect(
 				writerCommand(project, "switch", "allauth", "1", "legacy"),
 			).resolves.toEqual({ writer: "legacy", revision: 2 });
-			await expect(
-				policy.update(
-					project.id,
-					2,
-					required,
-					"fixture",
-					project.schemaName,
-					"legacy",
-				),
-			).resolves.toMatchObject({ version: 3, policy: required });
 		});
 
 		it("checks stored OAuth grants again under the operator's activation lock", async () => {

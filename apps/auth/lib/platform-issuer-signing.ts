@@ -63,7 +63,7 @@ export function createPlatformIssuerSigner(options: {
 		throw new Error("The platform issuer auth secret is unavailable.");
 	const { encryptionKeys } = readLegacyProjectKeyring(
 		fallback,
-		setting(env, "BETTER_AUTH_SECRETS"),
+		setting(env, "ALLAUTH_AUTH_SECRETS"),
 	);
 
 	async function provisionKey(client: PoolClient, pin: PlatformSigningPin) {

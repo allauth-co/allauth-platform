@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
-import { APIError } from "better-auth";
 import { after } from "next/server";
 import type { AuthEnvironment } from "@/lib/configuration";
 import { setting } from "@/lib/configuration";
-import { legacyProjectPlatformAuthority } from "@/lib/projects/legacy-project-platform-authority";
 import { createOwnedProjectRuntimeCandidate } from "@/lib/projects/owned-project-runtime-factory";
+import { createProjectPlatformAuthority } from "@/lib/projects/project-platform-authority";
 import type { Project } from "@/lib/projects/registry";
 import { projectRegistryPool } from "@/lib/projects/registry";
 import type { ProjectEngineBuilder } from "@/lib/projects/runtime";
+import { httpError } from "../../lib/http-error";
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const fixtureDatabase = /^\/allauth_engine_rehearsal_[a-f0-9]{32}$/;
 const unavailable = () =>
-	new APIError("SERVICE_UNAVAILABLE", {
+	httpError("SERVICE_UNAVAILABLE", {
 		message: "The selected project engine rehearsal is unavailable.",
 	});
 
@@ -90,7 +90,7 @@ export async function selectRehearsalProjectEngine(
 			project,
 			policy,
 			env: environment,
-			platformAuthority: legacyProjectPlatformAuthority,
+			platformAuthority: createProjectPlatformAuthority(env),
 			transport: hosted
 				? { kind: "hosted", origin: baseURL }
 				: { kind: "direct" },

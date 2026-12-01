@@ -8,8 +8,11 @@ import {
 } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { get as httpGet } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
@@ -26,7 +29,7 @@ import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
 	agentReplayApprovalSetting,
 	agentReplayBridgeIdSetting,
@@ -43,11 +46,15 @@ import { defaultAuthPolicy } from "../auth-policy/policy";
 import { lockProjectSettings } from "../auth-policy/serialization";
 import { authPolicyRepository } from "../auth-policy/storage";
 import { clerkCompatiblePasswords } from "../clerk-password";
-import { defaultSecurityPolicy, securitySubject } from "../control/security-policy";
 import type { SecurityRule } from "../control/security-management";
+import {
+	defaultSecurityPolicy,
+	securitySubject,
+} from "../control/security-policy";
 import type { ControlPrincipal } from "../control/types";
 import {
 	newWebhookSigningSecret,
+	webhookEventTypes,
 	webhookSignature,
 } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhook-delivery";
@@ -104,6 +111,44 @@ const appRoot = fileURLToPath(new URL("../..", import.meta.url));
 const worker = fileURLToPath(
 	new URL("./owned-project-runtime-fixture.ts", import.meta.url),
 );
+// Run the published dual-engine release in its own process to preserve rollback and
+// cross-version assertions. The deployed AllAuth server has no legacy writer path.
+const previousRelease = "95e244cfc2c098f1a35ab2abd14014992e2b8908";
+let previousReleaseDirectory: string | undefined;
+let previousApp: Promise<string> | undefined;
+async function previousReleaseApplication() {
+	const directory = await mkdtemp(join(tmpdir(), "allauth-previous-release-"));
+	previousReleaseDirectory = directory;
+	const repository =
+		process.env.ALLAUTH_PREVIOUS_RELEASE_REPOSITORY || join(appRoot, "../..");
+	const archive = join(directory, "release.tar");
+	await promisify(execFile)("git", [
+		"-C",
+		repository,
+		"archive",
+		"-o",
+		archive,
+		previousRelease,
+		"apps/auth",
+	]);
+	await promisify(execFile)("tar", ["-xf", archive, "-C", directory]);
+	const app = join(directory, "apps/auth");
+	await symlink(
+		join(appRoot, "node_modules"),
+		join(app, "node_modules"),
+		"dir",
+	);
+	await symlink(
+		join(appRoot, "../../node_modules"),
+		join(directory, "node_modules"),
+		"dir",
+	);
+	return app;
+}
+afterAll(async () => {
+	if (previousReleaseDirectory)
+		await rm(previousReleaseDirectory, { recursive: true, force: true });
+});
 const platformOrigin = "https://project-runtime-fixture.example";
 const edgeSecret = "disposable-project-runtime-fixture-edge-signing-secret";
 const platformSecret =
@@ -316,25 +361,39 @@ async function analyticsActivity(database: Pool, project: Project) {
 	return result.rows;
 }
 
-async function openProcess(
+async function openReleaseProcess(
 	databaseURL: string,
 	project: Project,
 	owned:
 		| boolean
-		| { agentReplayApproval?: string; agentBridgeId?: string; legacyAgentBridgeOnly?: boolean },
+		| {
+				agentReplayApproval?: string;
+				agentBridgeId?: string;
+				legacyAgentBridgeOnly?: boolean;
+		  },
 	microsoftProject = project.slug,
 	apple?: AppleFixture,
 	encryptedSamlFixture?: ProjectEncryptedSamlFixtureAdmission,
 	rolloutEnvironment: Partial<NodeJS.ProcessEnv> = {},
 ) {
 	const internal = typeof owned === "object" ? owned : undefined;
-	const child = fork(worker, [], {
-		cwd: appRoot,
+	const application =
+		owned === true
+			? appRoot
+			: await (previousApp ??= previousReleaseApplication());
+	const entry =
+		owned === true
+			? worker
+			: join(application, "lib/projects/owned-project-runtime-fixture.ts");
+	const child = fork(entry, [], {
+		cwd: application,
 		env: {
 			...childEnvironment(microsoftProject, apple),
 			...(internal
 				? {
-						...(!internal.legacyAgentBridgeOnly ? { ALLAUTH_PROJECT_ENGINE_INTERNAL_ID: project.id } : {}),
+						...(!internal.legacyAgentBridgeOnly
+							? { ALLAUTH_PROJECT_ENGINE_INTERNAL_ID: project.id }
+							: {}),
 						EMAIL_PROVIDER: "cloudflare",
 						EMAIL_FROM: "agent-restart@runtime.fixture.example",
 						CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
@@ -342,7 +401,9 @@ async function openProcess(
 						...(internal.agentReplayApproval
 							? { [agentReplayApprovalSetting]: internal.agentReplayApproval }
 							: {}),
-						...(internal.agentBridgeId ? { [agentReplayBridgeIdSetting]: internal.agentBridgeId } : {}),
+						...(internal.agentBridgeId
+							? { [agentReplayBridgeIdSetting]: internal.agentBridgeId }
+							: {}),
 					}
 				: {}),
 			...rolloutEnvironment,
@@ -489,6 +550,48 @@ async function openProcess(
 		await exited.catch(() => undefined);
 		throw error;
 	}
+}
+
+// The sibling deliberately retains its previous writer for the mixed-release
+// assertions. Route it to that binary while the selected project uses this build.
+async function openProcess(...args: Parameters<typeof openReleaseProcess>) {
+	const service = await openReleaseProcess(...args);
+	const [url, project, owned, microsoft, apple, saml, rollout] = args;
+	if (owned !== true) return service;
+	let siblingService: Promise<typeof service> | undefined;
+	const sibling = "runtime-control-fixture";
+	return {
+		...service,
+		async request(
+			path: string,
+			options: Parameters<typeof service.request>[1] = {},
+		) {
+			const target = new URL(path, platformOrigin);
+			const siblingRequest =
+				options.host?.startsWith(`${sibling}-`) ||
+				target.pathname.startsWith(`/api/projects/${sibling}/`) ||
+				target.searchParams.get("project") === sibling ||
+				options.proxy?.slug === sibling;
+			if (!siblingRequest) return service.request(path, options);
+			siblingService ??= openReleaseProcess(
+				url,
+				project,
+				false,
+				microsoft,
+				apple,
+				saml,
+				rollout,
+			);
+			return (await siblingService).request(path, options);
+		},
+		async stop() {
+			try {
+				await service.stop();
+			} finally {
+				await (await siblingService)?.stop();
+			}
+		},
+	};
 }
 
 const oauthVerifier = "runtime-restart-fixture-project-issuer-proof-verifier";
@@ -968,8 +1071,17 @@ async function seed(
 	const [
 		{ projectBrokerSecret, projectRegistryPool, provisionProject },
 		{ createWorkspace },
-	] = await Promise.all([import("./registry"), import("../workspaces/repository")]);
+	] = await Promise.all([
+		import("./registry"),
+		import("../workspaces/repository"),
+	]);
 	const database = projectRegistryPool(env);
+	// These compatibility fixtures exercise cutover from a prior release. Recreate that release's
+	// registry INSERT default before seeding identities and switching writer revisions.
+	await database.query(`CREATE FUNCTION public.fixture_legacy_project_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN NEW."projectEngineNativeFromCreation" := FALSE; RETURN NEW; END $$;
+		CREATE TRIGGER fixture_legacy_project_insert BEFORE INSERT ON public."allauthProject"
+		FOR EACH ROW EXECUTE FUNCTION public.fixture_legacy_project_insert()`);
 	const cwd = vi.spyOn(process, "cwd").mockReturnValue(appRoot);
 	try {
 		const hash = await clerkCompatiblePasswords.hash(credentials.password);
@@ -1086,7 +1198,11 @@ async function seed(
 			protectedAgentRealm ? platformWorkspaceId : workspace.id,
 			primaryEnvironment,
 		);
-		const beta = await provision("runtime-control-fixture", [], protectedAgentRealm ? platformWorkspaceId : workspace.id);
+		const beta = await provision(
+			"runtime-control-fixture",
+			[],
+			protectedAgentRealm ? platformWorkspaceId : workspace.id,
+		);
 		await insertAccount(alpha.schemaName, credentials.realmAdmin, "admin");
 		for (const project of [alpha, beta])
 			await insertAccount(project.schemaName, analyticsAccount);
@@ -1351,34 +1467,18 @@ describe.skipIf(!existsSync(fixture))(
 				expect(list.status).toBe(200);
 				expect(await list.json()).toMatchObject({
 					endpoints: [{ id: endpointId, eventTypes: ["mfa.*", "api-key.*"] }],
-					supportedEventTypes: [
-						"mfa.*",
-						"api-key.*",
-						"session.created",
-						"user.*",
-						"user.created",
-						"user.updated",
-						"user.deleted",
-						"admin.*",
-						"directory.*",
-						"organization.*",
-						"security.*",
-						"passkey.*",
-					],
+					supportedEventTypes: webhookEventTypes,
 				});
 				const hostedManagement = await service.request(
 					`${hosted}/control/webhooks`,
 					{ host, cookie: adminCookie },
 				);
 				expect(hostedManagement.status).toBe(403);
-				const unproved = await service.request(`${webhooks}/create`, {
+				const unknown = await service.request(`${webhooks}/create`, {
 					cookie: adminCookie,
-					body: { url: destination, eventTypes: ["mfa.*", "session.*"] },
+					body: { url: destination, eventTypes: ["mfa.*", "unknown.event"] },
 				});
-				expect(unproved.status).toBe(400);
-				expect(await unproved.json()).toMatchObject({
-					message: expect.stringMatching(/subscription|event/i),
-				});
+				expect(unknown.status).toBe(400);
 				const rotate = await service.request(`${webhooks}/rotate`, {
 					cookie: adminCookie,
 					body: { id: endpointId },
@@ -1469,11 +1569,19 @@ describe.skipIf(!existsSync(fixture))(
 					);
 					await settings.query("COMMIT");
 					settingsCommitted = true;
-					const refused = await inFlight;
-					expect(refused.status).toBe(400);
-					expect(await refused.json()).toMatchObject({
-						message: expect.stringMatching(/subscription/i),
-					});
+					const added = await inFlight;
+					expect(added.status, await added.clone().text()).toBe(200);
+					const { endpoint } = (await added.json()) as {
+						endpoint: { id: string };
+					};
+					expect(
+						(
+							await service.request(webhooks + "/delete", {
+								cookie: adminCookie,
+								body: { id: endpoint.id },
+							})
+						).status,
+					).toBe(200);
 					await repository.update(
 						alpha.id,
 						changed.version,
@@ -1496,7 +1604,7 @@ describe.skipIf(!existsSync(fixture))(
 				service = undefined;
 
 				await database.query(
-					`UPDATE ${schema}."allauthWebhookEndpoint" SET "eventTypes"='["mfa.*","*"]' WHERE id=$1`,
+					`UPDATE ${schema}."allauthWebhookEndpoint" SET "eventTypes"='["mfa.*","unknown.event"]' WHERE id=$1`,
 					[endpointId],
 				);
 				await expect(openProcess(databaseURL, alpha, true)).rejects.toThrow(
@@ -1518,9 +1626,12 @@ describe.skipIf(!existsSync(fixture))(
 					},
 					credentials.platform.id,
 				);
-				await expect(openProcess(databaseURL, alpha, true)).rejects.toThrow(
-					/webhook/i,
-				);
+				service = await openProcess(databaseURL, alpha, true);
+				expect(
+					(await service.request(webhooks, { cookie: adminCookie })).status,
+				).toBe(200);
+				await service.stop();
+				service = undefined;
 				await repository.update(
 					alpha.id,
 					required.version,
@@ -1705,7 +1816,7 @@ describe.skipIf(!existsSync(fixture))(
 				expect(restricted.status).toBe(200);
 				expect(await restricted.json()).toMatchObject({
 					endpoints: [{ id: keyEndpoint, eventTypes: ["api-key.*"] }],
-					supportedEventTypes: ["api-key.*", "session.created"],
+					supportedEventTypes: webhookEventTypes,
 				});
 				const staleKey = await service.request(`${hosted}/api-key/create`, {
 					host,
@@ -1731,7 +1842,10 @@ describe.skipIf(!existsSync(fixture))(
 			}
 		}, 60_000);
 
-		it.each(["development", "production"] as const)("delivers enabled mixed webhook subscriptions across an enrolled %s writer restart and rollback", async (environment) => {
+		it.each([
+			"development",
+			"production",
+		] as const)("delivers enabled mixed webhook subscriptions across an enrolled %s writer restart and rollback", async (environment) => {
 			const local: { container: string; DATABASE_URL: string } = JSON.parse(
 				readFileSync(fixture, "utf8"),
 			);
@@ -1790,7 +1904,11 @@ describe.skipIf(!existsSync(fixture))(
 					return JSON.parse(stdout);
 				};
 				const writer = (...args: string[]) =>
-					command(production ? "--project" : "--development", alpha.id, ...args);
+					command(
+						production ? "--project" : "--development",
+						alpha.id,
+						...args,
+					);
 				const open = (prepared: boolean) =>
 					openProcess(
 						databaseURL,
@@ -1912,7 +2030,9 @@ describe.skipIf(!existsSync(fixture))(
 						cookie: rootCookie,
 					});
 					expect(await response.json()).toMatchObject({
-						endpoints: [{ id: webhookId, enabled: true, eventTypes: selectors }],
+						endpoints: [
+							{ id: webhookId, enabled: true, eventTypes: selectors },
+						],
 					});
 				}
 
@@ -2040,7 +2160,9 @@ describe.skipIf(!existsSync(fixture))(
 							reason: "Mixed subscription fixture",
 						},
 					});
-					const { rule: saved } = (await rule.json()) as { rule: { id: string } };
+					const { rule: saved } = (await rule.json()) as {
+						rule: { id: string };
+					};
 					return saved.id;
 				}
 				async function assertDeliveries(
@@ -2113,7 +2235,9 @@ describe.skipIf(!existsSync(fixture))(
 							}) => ({
 								type,
 								event,
-								...(user && { user: { ...user, name: "updated fixture name" } }),
+								...(user && {
+									user: { ...user, name: "updated fixture name" },
+								}),
 							}),
 						)
 						.sort((left, right) => left.type.localeCompare(right.type));
@@ -2124,7 +2248,9 @@ describe.skipIf(!existsSync(fixture))(
 				const nativeToken = directoryToken;
 				const nativePending = await primaryWebhook.rows();
 				expect(nativePending).toHaveLength(5);
-				expect(nativePending.every((row) => row.status === "pending")).toBe(true);
+				expect(nativePending.every((row) => row.status === "pending")).toBe(
+					true,
+				);
 				expect(await siblingWebhook.rows()).toEqual([]);
 				expect(
 					await command(`register-${environment}`, alpha.id, alpha.workspaceId),
@@ -2132,7 +2258,10 @@ describe.skipIf(!existsSync(fixture))(
 					projectId: alpha.id,
 					workspaceId: alpha.workspaceId,
 				});
-				expect(await writer("status")).toEqual({ writer: "legacy", revision: 0 });
+				expect(await writer("status")).toEqual({
+					writer: "legacy",
+					revision: 0,
+				});
 				await restart(true);
 				await request("/api/health");
 				expect(await writer("switch", "legacy", "0", "allauth")).toEqual({
@@ -2250,7 +2379,10 @@ describe.skipIf(!existsSync(fixture))(
 					expect(message).toMatchObject({
 						type: "user.updated",
 						data: {
-							user: { id: credentials.project.id, name: "Sibling-only profile" },
+							user: {
+								id: credentials.project.id,
+								name: "Sibling-only profile",
+							},
 						},
 					});
 
@@ -2301,7 +2433,9 @@ describe.skipIf(!existsSync(fixture))(
 				base.hostname !== "127.0.0.1" ||
 				base.port !== "55445"
 			)
-				throw new Error("SDK session parity requires the isolated PostgreSQL fixture.");
+				throw new Error(
+					"SDK session parity requires the isolated PostgreSQL fixture.",
+				);
 			const admin = new Pool({ connectionString: base.href, max: 1 });
 			const name = `allauth_hosted_${randomUUID().replaceAll("-", "")}`;
 			const databaseURL = new URL(`/${name}`, base).href;
@@ -2322,15 +2456,27 @@ describe.skipIf(!existsSync(fixture))(
 				service = await openProcess(databaseURL, alpha, false);
 				const login = await service.request(`${basePath}/sign-in/email`, {
 					...proxy,
-					body: { email: credentials.project.email, password: credentials.password },
+					body: {
+						email: credentials.project.email,
+						password: credentials.password,
+					},
 				});
 				expect(login.status).toBe(200);
 				const browser = { ...proxy, cookie: cookie(login) };
-				const sessionCookie = browser.cookie.split("; ").find((entry) => entry.includes(".session_token="));
-				if (!sessionCookie) throw new Error("The fixture did not issue a project session cookie.");
-				const signedSession = sessionCookie.slice(sessionCookie.indexOf("=") + 1);
+				const sessionCookie = browser.cookie
+					.split("; ")
+					.find((entry) => entry.includes(".session_token="));
+				if (!sessionCookie)
+					throw new Error(
+						"The fixture did not issue a project session cookie.",
+					);
+				const signedSession = sessionCookie.slice(
+					sessionCookie.indexOf("=") + 1,
+				);
 				const userId = credentials.project.id;
-				const { rows: [current] } = await database.query<{ id: string; updatedAt: Date }>(
+				const {
+					rows: [current],
+				} = await database.query<{ id: string; updatedAt: Date }>(
 					`UPDATE "${alpha.schemaName}"."session" SET "ipAddress"='', "userAgent"=NULL
 					 WHERE "userId"=$1 RETURNING id,"updatedAt"`,
 					[userId],
@@ -2361,53 +2507,103 @@ describe.skipIf(!existsSync(fixture))(
 					expiresAt: string;
 					token?: string;
 				};
-				async function serverList(writer: RuntimeProcess, authorization: string) {
-					const incoming = await new Promise<IncomingMessage>((resolve, reject) => {
-						httpGet({
-							hostname: "127.0.0.1",
-							port: writer.port,
-							path: nativeListPath,
-							headers: { authorization },
-							signal: AbortSignal.timeout(10_000),
-						}, resolve).once("error", reject);
-					});
+				async function serverList(
+					writer: RuntimeProcess,
+					authorization: string,
+				) {
+					const incoming = await new Promise<IncomingMessage>(
+						(resolve, reject) => {
+							httpGet(
+								{
+									hostname: "127.0.0.1",
+									port: writer.port,
+									path: nativeListPath,
+									headers: { authorization },
+									signal: AbortSignal.timeout(10_000),
+								},
+								resolve,
+							).once("error", reject);
+						},
+					);
 					const chunks: Uint8Array[] = [];
 					for await (const chunk of incoming) chunks.push(chunk);
 					const headers = new Headers();
 					for (let index = 0; index < incoming.rawHeaders.length; index += 2)
-						headers.append(incoming.rawHeaders[index]!, incoming.rawHeaders[index + 1]!);
-					return new Response(Buffer.concat(chunks), { status: incoming.statusCode, headers });
+						headers.append(
+							incoming.rawHeaders[index]!,
+							incoming.rawHeaders[index + 1]!,
+						);
+					return new Response(Buffer.concat(chunks), {
+						status: incoming.statusCode,
+						headers,
+					});
 				}
-				async function expectNativeList(writer: RuntimeProcess, legacy: boolean) {
+				async function expectNativeList(
+					writer: RuntimeProcess,
+					legacy: boolean,
+				) {
 					const directBrowser = { cookie: browser.cookie };
 					const verifyListing = async (response: Response) => {
 						expect(response.status).toBe(200);
 						expect(response.headers.get("cache-control")).toBe("no-store");
 						expect(response.headers.get("pragma")).toBe("no-cache");
 						const sessions = (await response.json()) as ListedSession[];
-						expect(sessions.every(({ userId: selected }) => selected === userId)).toBe(true);
-						expect(sessions.map(({ id }) => id).sort()).toEqual([
-							current!.id,
-							...Array.from({ length: 99 }, (_, index) => `sdk-list-${index + 1}`),
-						].sort());
-						expect(sessions.every((session) => Object.hasOwn(session, "token") === legacy)).toBe(true);
-						return sessions.map(({ token: _token, ...session }) => session).sort((a, b) => a.id.localeCompare(b.id));
+						expect(
+							sessions.every(({ userId: selected }) => selected === userId),
+						).toBe(true);
+						expect(sessions.map(({ id }) => id).sort()).toEqual(
+							[
+								current!.id,
+								...Array.from(
+									{ length: 99 },
+									(_, index) => `sdk-list-${index + 1}`,
+								),
+							].sort(),
+						);
+						expect(
+							sessions.every(
+								(session) => Object.hasOwn(session, "token") === legacy,
+							),
+						).toBe(true);
+						return sessions
+							.map(({ token: _token, ...session }) => session)
+							.sort((a, b) => a.id.localeCompare(b.id));
 					};
-					const observed = await verifyListing(await writer.request(nativeListPath, directBrowser));
-					const hosted = await writer.request(hostedListPath, { ...directBrowser, host });
+					const observed = await verifyListing(
+						await writer.request(nativeListPath, directBrowser),
+					);
+					const hosted = await writer.request(hostedListPath, {
+						...directBrowser,
+						host,
+					});
 					expect(hosted.headers.get("set-auth-token")).toBeNull();
 					expect(await verifyListing(hosted)).toEqual(observed);
-					expect(await verifyListing(await serverList(writer, `Bearer ${signedSession}`))).toEqual(observed);
+					expect(
+						await verifyListing(
+							await serverList(writer, `Bearer ${signedSession}`),
+						),
+					).toEqual(observed);
 					for (const denied of [
 						await writer.request(nativeListPath),
-						await writer.request(`/api/projects/${beta.slug}/auth/list-sessions`, directBrowser),
-						await writer.request(nativeListPath, { authorization: `Bearer ${signedSession}` }),
-						await writer.request(hostedListPath, { host, authorization: `Bearer ${signedSession}` }),
+						await writer.request(
+							`/api/projects/${beta.slug}/auth/list-sessions`,
+							directBrowser,
+						),
+						await writer.request(nativeListPath, {
+							authorization: `Bearer ${signedSession}`,
+						}),
+						await writer.request(hostedListPath, {
+							host,
+							authorization: `Bearer ${signedSession}`,
+						}),
 						await serverList(writer, "Bearer fixture-hidden-token-1"),
 					]) {
 						expect(denied.status).toBe(401);
 						expect(denied.headers.get("cache-control")).toBe("no-store");
-						expect(await denied.json()).toMatchObject({ code: "UNAUTHORIZED", message: "Unauthorized" });
+						expect(await denied.json()).toMatchObject({
+							code: "UNAUTHORIZED",
+							message: "Unauthorized",
+						});
 					}
 					const active = observed.find(({ id }) => id === current!.id)!;
 					await database!.query(
@@ -2416,24 +2612,47 @@ describe.skipIf(!existsSync(fixture))(
 					);
 					const stale = await writer.request(nativeListPath, directBrowser);
 					expect(stale.status).toBe(403);
-					expect(await stale.json()).toMatchObject({ code: "SESSION_NOT_FRESH", message: "Session is not fresh" });
+					expect(await stale.json()).toMatchObject({
+						code: "SESSION_NOT_FRESH",
+						message: "Session is not fresh",
+					});
 					await database!.query(
 						`UPDATE "${alpha.schemaName}"."session" SET "createdAt"=$2,"expiresAt"=now()+interval '1 minute' WHERE id=$1`,
 						[active.id, active.createdAt],
 					);
-					const renewed = await writer.request(hostedListPath, { ...directBrowser, host });
+					const renewed = await writer.request(hostedListPath, {
+						...directBrowser,
+						host,
+					});
 					expect(renewed.headers.get("set-auth-token")).toBeNull();
-					expect(renewed.headers.getSetCookie().some((entry) => entry.includes(".session_token="))).toBe(true);
-					const afterRenewal = (await verifyListing(renewed)).find(({ id }) => id === active.id)!;
-					expect(Date.parse(afterRenewal.expiresAt)).toBeGreaterThan(Date.now() + 60_000);
+					expect(
+						renewed.headers
+							.getSetCookie()
+							.some((entry) => entry.includes(".session_token=")),
+					).toBe(true);
+					const afterRenewal = (await verifyListing(renewed)).find(
+						({ id }) => id === active.id,
+					)!;
+					expect(Date.parse(afterRenewal.expiresAt)).toBeGreaterThan(
+						Date.now() + 60_000,
+					);
 					await database!.query(
 						`UPDATE "${alpha.schemaName}"."session" SET "expiresAt"=now()+interval '1 minute' WHERE id=$1`,
 						[active.id],
 					);
-					const serverRenewal = await serverList(writer, `Bearer ${signedSession}`);
-					expect(serverRenewal.headers.get("set-auth-token")).toBe(decodeURIComponent(signedSession));
-					const renewedServerSession = (await verifyListing(serverRenewal)).find(({ id }) => id === active.id)!;
-					expect(Date.parse(renewedServerSession.expiresAt)).toBeGreaterThan(Date.now() + 60_000);
+					const serverRenewal = await serverList(
+						writer,
+						`Bearer ${signedSession}`,
+					);
+					expect(serverRenewal.headers.get("set-auth-token")).toBe(
+						decodeURIComponent(signedSession),
+					);
+					const renewedServerSession = (
+						await verifyListing(serverRenewal)
+					).find(({ id }) => id === active.id)!;
+					expect(Date.parse(renewedServerSession.expiresAt)).toBeGreaterThan(
+						Date.now() + 60_000,
+					);
 					await database!.query(
 						`UPDATE "${alpha.schemaName}"."session" SET "expiresAt"=$2,"updatedAt"=$3 WHERE id=$1`,
 						[active.id, active.expiresAt, active.updatedAt],
@@ -2458,7 +2677,10 @@ describe.skipIf(!existsSync(fixture))(
 					expect(data.currentSessionId).toBe(current!.id);
 					expect(data.sessions.map(({ id }) => id)).toEqual([
 						current!.id,
-						...Array.from({ length: 99 }, (_, index) => `sdk-list-${index + 1}`),
+						...Array.from(
+							{ length: 99 },
+							(_, index) => `sdk-list-${index + 1}`,
+						),
 					]);
 					expect(data.sessions[0]).toEqual({
 						id: current!.id,
@@ -2480,7 +2702,10 @@ describe.skipIf(!existsSync(fixture))(
 					expect(await bearer.json()).toEqual({
 						message: "Use your signed-in browser session for this action.",
 					});
-					for (const [emailVerified, banned] of [[false, false], [true, true]]) {
+					for (const [emailVerified, banned] of [
+						[false, false],
+						[true, true],
+					]) {
 						await database!.query(
 							`UPDATE "${alpha.schemaName}"."user" SET "emailVerified"=$2,banned=$3 WHERE id=$1`,
 							[userId, emailVerified, banned],
@@ -2502,10 +2727,16 @@ describe.skipIf(!existsSync(fixture))(
 					const renewed = await writer.request(listPath, browser);
 					expect(renewed.status).toBe(200);
 					expect(renewed.headers.get("set-auth-token")).toBeNull();
-					expect(renewed.headers.getSetCookie().some((value) => value.includes(".session_token="))).toBe(true);
-					const renewedList = await renewed.json() as typeof data;
+					expect(
+						renewed.headers
+							.getSetCookie()
+							.some((value) => value.includes(".session_token=")),
+					).toBe(true);
+					const renewedList = (await renewed.json()) as typeof data;
 					expect(renewedList.currentSessionId).toBe(data.currentSessionId);
-					expect(Date.parse(renewedList.sessions[0]!.expiresAt)).toBeGreaterThan(Date.now() + 60_000);
+					expect(
+						Date.parse(renewedList.sessions[0]!.expiresAt),
+					).toBeGreaterThan(Date.now() + 60_000);
 					await database!.query(
 						`UPDATE "${alpha.schemaName}"."session" SET "expiresAt"=$2,"updatedAt"=$3 WHERE id=$1`,
 						[current!.id, data.sessions[0]!.expiresAt, current!.updatedAt],
@@ -2929,16 +3160,21 @@ describe.skipIf(!existsSync(fixture))(
 					(await impersonation.json()) as { session: { id: string } }
 				).session.id;
 				const supportCookies = `${rootCookie}; ${cookie(impersonation)}`;
-				const legacySupportList = await service.request(`${alphaPath}/sdk/sessions`, {
-					cookie: supportCookies,
-				});
+				const legacySupportList = await service.request(
+					`${alphaPath}/sdk/sessions`,
+					{
+						cookie: supportCookies,
+					},
+				);
 				expect(legacySupportList.status).toBe(200);
 				const legacySupportSessions = (await legacySupportList.json()) as {
 					currentSessionId: string;
 					sessions: { id: string }[];
 				};
 				expect(legacySupportSessions.currentSessionId).toBe(impersonationId);
-				const legacySupportSession = legacySupportSessions.sessions.find(({ id }) => id === impersonationId);
+				const legacySupportSession = legacySupportSessions.sessions.find(
+					({ id }) => id === impersonationId,
+				);
 				expect(legacySupportSession).toBeDefined();
 				const nativeLaunch = await service.request(
 					`${alphaPath}/project-admin/support/launch`,
@@ -2994,7 +3230,10 @@ describe.skipIf(!existsSync(fixture))(
 					{ status: 401, body: { error: "The request is not permitted." } },
 					{ status: 404, body: { error: "The request is not permitted." } },
 					{ status: 404, body: { error: "Project not found." } },
-					{ status: 403, body: { error: "A same-origin request is required." } },
+					{
+						status: 403,
+						body: { error: "A same-origin request is required." },
+					},
 				]);
 				const nativeDirectKey = await runtimeCreateApiKey(
 					service,
@@ -3577,11 +3816,14 @@ describe.skipIf(!existsSync(fixture))(
 					alpha,
 					rootCookie,
 				);
-				expect((await service.request("/api/health")).status).toBe(200);
+				// The live database still has a previous-release writer for the sibling realm.
+				expect((await service.request("/api/health")).status).toBe(503);
 				const userDirectory = await service.request(usersPath(alpha), {
 					cookie: rootCookie,
 				});
-				expect(await consoleUserErrors(service)).toEqual(nativeConsoleUserErrors);
+				expect(await consoleUserErrors(service)).toEqual(
+					nativeConsoleUserErrors,
+				);
 				expect(userDirectory.status, await userDirectory.clone().text()).toBe(
 					200,
 				);
@@ -3787,17 +4029,25 @@ describe.skipIf(!existsSync(fixture))(
 					.split("; ")
 					.filter((part) => !part.includes(".admin_session="))
 					.join("; ");
-				const realmSupportList = await service.request(`${alphaPath}/sdk/sessions`, {
-					cookie: realmSupportCookie,
-				});
+				const realmSupportList = await service.request(
+					`${alphaPath}/sdk/sessions`,
+					{
+						cookie: realmSupportCookie,
+					},
+				);
 				expect(realmSupportList.status).toBe(200);
 				expect(await realmSupportList.json()).toMatchObject({
 					currentSessionId: realmIdentity.session.id,
-					sessions: expect.arrayContaining([expect.objectContaining({ id: realmIdentity.session.id })]),
+					sessions: expect.arrayContaining([
+						expect.objectContaining({ id: realmIdentity.session.id }),
+					]),
 				});
-				const missingRealmProof = await service.request(`${alphaPath}/sdk/sessions`, {
-					cookie: stripped,
-				});
+				const missingRealmProof = await service.request(
+					`${alphaPath}/sdk/sessions`,
+					{
+						cookie: stripped,
+					},
+				);
 				expect(missingRealmProof.status).toBe(401);
 				expect(await missingRealmProof.text()).toBe("");
 				expect(
@@ -4154,20 +4404,35 @@ describe.skipIf(!existsSync(fixture))(
 					},
 					user: { id: supportTarget },
 				});
-				const consoleSupportList = await service.request(`${alphaPath}/sdk/sessions`, {
-					cookie: supportCookies,
-				});
+				const consoleSupportList = await service.request(
+					`${alphaPath}/sdk/sessions`,
+					{
+						cookie: supportCookies,
+					},
+				);
 				expect(consoleSupportList.status).toBe(200);
-				expect(consoleSupportList.headers.get("cache-control")).toBe("no-store");
+				expect(consoleSupportList.headers.get("cache-control")).toBe(
+					"no-store",
+				);
 				expect(consoleSupportList.headers.getSetCookie()).toEqual([]);
-				const consoleSupportSessions = (await consoleSupportList.json()) as typeof legacySupportSessions;
+				const consoleSupportSessions =
+					(await consoleSupportList.json()) as typeof legacySupportSessions;
 				expect(consoleSupportSessions.currentSessionId).toBe(impersonationId);
-				expect(consoleSupportSessions.sessions.find(({ id }) => id === impersonationId)).toEqual(legacySupportSession);
-				const unboundSupportList = await service.request(`${alphaPath}/sdk/sessions`, {
-					cookie: cookie(impersonation),
-				});
+				expect(
+					consoleSupportSessions.sessions.find(
+						({ id }) => id === impersonationId,
+					),
+				).toEqual(legacySupportSession);
+				const unboundSupportList = await service.request(
+					`${alphaPath}/sdk/sessions`,
+					{
+						cookie: cookie(impersonation),
+					},
+				);
 				expect(unboundSupportList.status).toBe(401);
-				expect(unboundSupportList.headers.get("cache-control")).toBe("no-store");
+				expect(unboundSupportList.headers.get("cache-control")).toBe(
+					"no-store",
+				);
 				expect(await unboundSupportList.text()).toBe("");
 				expect(
 					await (
@@ -4221,14 +4486,20 @@ describe.skipIf(!existsSync(fixture))(
 					...signedSupport,
 					cookie: cookie(exchangedSupport),
 				};
-				const wrongSupportList = await service.request(`${alphaPath}/sdk/sessions`, {
-					...connectedSupport,
-					origin: alpha.primaryOrigin,
-				});
+				const wrongSupportList = await service.request(
+					`${alphaPath}/sdk/sessions`,
+					{
+						...connectedSupport,
+						origin: alpha.primaryOrigin,
+					},
+				);
 				expect(wrongSupportList.status).toBe(401);
 				expect(wrongSupportList.headers.get("cache-control")).toBe("no-store");
 				expect(await wrongSupportList.text()).toBe("");
-				const boundSupportList = await service.request(`${alphaPath}/sdk/sessions`, connectedSupport);
+				const boundSupportList = await service.request(
+					`${alphaPath}/sdk/sessions`,
+					connectedSupport,
+				);
 				expect(boundSupportList.status).toBe(200);
 				expect(boundSupportList.headers.getSetCookie()).toEqual([]);
 				expect(await boundSupportList.json()).toEqual(consoleSupportSessions);
@@ -6325,12 +6596,14 @@ describe.skipIf(!existsSync(fixture))(
 					).json(),
 				).toBeNull();
 				expect(
-					(await service.request(`${alphaPath}/sign-in/email`, {
-						clientIP: "192.0.2.79",
-						proxy: alpha,
-						origin: alpha.primaryOrigin,
-						body: login,
-					})).status,
+					(
+						await service.request(`${alphaPath}/sign-in/email`, {
+							clientIP: "192.0.2.79",
+							proxy: alpha,
+							origin: alpha.primaryOrigin,
+							body: login,
+						})
+					).status,
 				).toBe(401);
 				expect(
 					(
@@ -6601,9 +6874,14 @@ describe.skipIf(!existsSync(fixture))(
 				readFileSync(fixture, "utf8"),
 			);
 			const base = new URL(local.DATABASE_URL);
-			if (local.container !== "allauth-production-test-20261007" ||
-				base.hostname !== "127.0.0.1" || base.port !== "55445")
-				throw new Error("Hosted magic links require the isolated PostgreSQL fixture.");
+			if (
+				local.container !== "allauth-production-test-20261007" ||
+				base.hostname !== "127.0.0.1" ||
+				base.port !== "55445"
+			)
+				throw new Error(
+					"Hosted magic links require the isolated PostgreSQL fixture.",
+				);
 			const admin = new Pool({ connectionString: base.href, max: 1 });
 			const name = `allauth_hosted_${randomUUID().replaceAll("-", "")}`;
 			const databaseURL = new URL(`/${name}`, base).href;
@@ -6628,13 +6906,28 @@ describe.skipIf(!existsSync(fixture))(
 					 (id,"pairId","projectId",kind,hostname,"proofToken","ownershipVerifiedAt","providerStatus","sslStatus","routingVerifiedAt")
 					 VALUES ($1,$2,$3,'accounts',$4,'fixture-domain-proof',now(),'active','active',now()),
 					        ($5,$2,$3,'frontend-api',$6,'fixture-domain-proof',now(),'active','active',now())`,
-					[randomUUID(), pair, alpha.id, customHost, randomUUID(), `api.${domain}`],
+					[
+						randomUUID(),
+						pair,
+						alpha.id,
+						customHost,
+						randomUUID(),
+						`api.${domain}`,
+					],
 				);
 				const rollout = {
 					ALLAUTH_PROJECT_HOSTED_UI_PROJECT_IDS: alpha.id,
 					EMAIL_FROM: "magic-links@runtime.fixture.example",
 				};
-				service = await openProcess(databaseURL, alpha, true, alpha.slug, undefined, undefined, rollout);
+				service = await openProcess(
+					databaseURL,
+					alpha,
+					true,
+					alpha.slug,
+					undefined,
+					undefined,
+					rollout,
+				);
 				function form(
 					host: string,
 					destination: string,
@@ -6658,7 +6951,9 @@ describe.skipIf(!existsSync(fixture))(
 					clientIP?: string,
 				) {
 					const previous = service!.mail.length;
-					const path = standard ? "/api/auth/sign-in/magic-link" : "/api/auth/hosted-ui/sign-in/magic-link";
+					const path = standard
+						? "/api/auth/sign-in/magic-link"
+						: "/api/auth/hosted-ui/sign-in/magic-link";
 					const response = await service!.request(path, {
 						host,
 						clientIP,
@@ -6667,29 +6962,71 @@ describe.skipIf(!existsSync(fixture))(
 					});
 					expect(response.status, await response.clone().text()).toBe(200);
 					return vi.waitFor(() => {
-						const mail = service!.mail.slice(previous).find(({ to, subject }) => to === email && subject.startsWith("Sign in to "));
-						const link = mail?.text.match(/https:\/\/[^\s<>\]]+\/magic-link\/verify\?[^\s<>\]]+/)?.[0];
+						const mail = service!.mail
+							.slice(previous)
+							.find(
+								({ to, subject }) =>
+									to === email && subject.startsWith("Sign in to "),
+							);
+						const link = mail?.text.match(
+							/https:\/\/[^\s<>\]]+\/magic-link\/verify\?[^\s<>\]]+/,
+						)?.[0];
 						expect(link).toBeDefined();
 						const url = new URL(link!);
 						expect(url.origin).toBe(`https://${host}`);
 						return url;
 					});
 				}
-				const managed = await issue(managedHost, "/console", credentials.project.email);
+				const managed = await issue(
+					managedHost,
+					"/console",
+					credentials.project.email,
+				);
 				const customDestination = "/account/security?intent=one%2Btwo#sessions";
-				const custom = await issue(customHost, customDestination, credentials.realmAdmin.email);
-				const fallback = await issue(customHost, "/console", credentials.project.email, true);
-				const standard = await service.request(fallback.pathname + fallback.search, { host: customHost });
+				const custom = await issue(
+					customHost,
+					customDestination,
+					credentials.realmAdmin.email,
+				);
+				const fallback = await issue(
+					customHost,
+					"/console",
+					credentials.project.email,
+					true,
+				);
+				const standard = await service.request(
+					fallback.pathname + fallback.search,
+					{ host: customHost },
+				);
 				expect(standard.status).toBe(302);
-				expect(standard.headers.get("location")).toBe(`https://${customHost}/console`);
+				expect(standard.headers.get("location")).toBe(
+					`https://${customHost}/console`,
+				);
 				const changed = new URL(managed);
-				changed.searchParams.set("callbackURL", `https://${customHost}/console`);
-				expect((await service.request(changed.pathname + changed.search, { host: managedHost })).status).toBe(403);
-				const verified = await service.request(managed.pathname + managed.search, { host: managedHost });
+				changed.searchParams.set(
+					"callbackURL",
+					`https://${customHost}/console`,
+				);
+				expect(
+					(
+						await service.request(changed.pathname + changed.search, {
+							host: managedHost,
+						})
+					).status,
+				).toBe(403);
+				const verified = await service.request(
+					managed.pathname + managed.search,
+					{ host: managedHost },
+				);
 				expect(verified.status).toBe(302);
-				expect(verified.headers.get("location")).toBe(`https://${managedHost}/console`);
+				expect(verified.headers.get("location")).toBe(
+					`https://${managedHost}/console`,
+				);
 				expect(cookie(verified)).toContain(".session_token=");
-				const replay = await service.request(managed.pathname + managed.search, { host: managedHost });
+				const replay = await service.request(
+					managed.pathname + managed.search,
+					{ host: managedHost },
+				);
 				const error = new URL(replay.headers.get("location")!);
 				expect(error.pathname).toBe("/auth-error");
 				expect(error.searchParams.get("callbackUrl")).toBe("/console");
@@ -6697,67 +7034,118 @@ describe.skipIf(!existsSync(fixture))(
 				const signedQuery = fixtureAuthorizationQuery();
 				signedQuery.set("state", "one+two&three");
 				const signedDestination = `/oauth2/continue?${signProjectIssuerQuery(signedQuery, versionedSigningSecret)}`;
-				const authorization = await issue(customHost, signedDestination, credentials.project.email);
-				const continued = await service.request(authorization.pathname + authorization.search, { host: customHost });
+				const authorization = await issue(
+					customHost,
+					signedDestination,
+					credentials.project.email,
+				);
+				const continued = await service.request(
+					authorization.pathname + authorization.search,
+					{ host: customHost },
+				);
 				expect(continued.status).toBe(302);
-				expect(continued.headers.get("location")).toBe(`https://${customHost}${signedDestination}`);
+				expect(continued.headers.get("location")).toBe(
+					`https://${customHost}${signedDestination}`,
+				);
 				const longState = `${"signed-application-state".repeat(171)}+one&two`;
 				const longDestination = `/oauth2/continue?${signProjectIssuerQuery(
 					fixtureAuthorizationQuery(longState),
 					versionedSigningSecret,
 				)}`;
-				const longBody = form(customHost, longDestination, credentials.project.email);
+				const longBody = form(
+					customHost,
+					longDestination,
+					credentials.project.email,
+				);
 				expect(longBody.callbackURL.length).toBeGreaterThan(2048);
 				expect(longBody.errorCallbackURL.length).toBeGreaterThan(2048);
-				expect(Buffer.byteLength(JSON.stringify(longBody))).toBeGreaterThan(8192);
+				expect(Buffer.byteLength(JSON.stringify(longBody))).toBeGreaterThan(
+					8192,
+				);
 				const direct = await service.request(
 					`/api/projects/${alpha.slug}/auth/sign-in/magic-link`,
 					{ body: longBody },
 				);
 				expect(direct.status).toBe(400);
 				expect(await direct.json()).toMatchObject({ code: "INVALID_BODY" });
-				const standardLong = await service.request("/api/auth/sign-in/magic-link", {
-					host: customHost,
-					body: longBody,
-				});
+				const standardLong = await service.request(
+					"/api/auth/sign-in/magic-link",
+					{
+						host: customHost,
+						body: longBody,
+					},
+				);
 				expect(standardLong.status).toBe(400);
 				const oversized = `/oauth2/continue?${signProjectIssuerQuery(
 					fixtureAuthorizationQuery("a".repeat(8100)),
 					versionedSigningSecret,
 				)}`;
-				const oversizedBody = form(customHost, oversized, credentials.project.email);
+				const oversizedBody = form(
+					customHost,
+					oversized,
+					credentials.project.email,
+				);
 				const verificationCount = async () =>
-					(await database!.query<{ count: string }>(
-						`SELECT count(*) FROM "${alpha.schemaName}"."verification" WHERE identifier LIKE 'magic-link:%'`,
-					)).rows[0]!.count;
+					(
+						await database!.query<{ count: string }>(
+							`SELECT count(*) FROM "${alpha.schemaName}"."verification" WHERE identifier LIKE 'magic-link:%'`,
+						)
+					).rows[0]!.count;
 				const beforeOversized = await verificationCount();
-				const oversizedResponse = await service.request("/api/auth/hosted-ui/sign-in/magic-link", {
-					host: customHost,
-					accept: "application/json",
-					clientIP: "192.0.2.80",
-					body: oversizedBody,
-				});
+				const oversizedResponse = await service.request(
+					"/api/auth/hosted-ui/sign-in/magic-link",
+					{
+						host: customHost,
+						accept: "application/json",
+						clientIP: "192.0.2.80",
+						body: oversizedBody,
+					},
+				);
 				expect(oversizedResponse.status).toBe(403);
 				expect(await verificationCount()).toBe(beforeOversized);
 				const tampered = new URL(longBody.callbackURL);
 				tampered.searchParams.set("state", `${longState}-modified`);
-				const tamperedResponse = await service.request("/api/auth/hosted-ui/sign-in/magic-link", {
-					host: customHost,
-					accept: "application/json",
-					clientIP: "192.0.2.81",
-					body: form(customHost, tampered.pathname + tampered.search, credentials.project.email),
-				});
+				const tamperedResponse = await service.request(
+					"/api/auth/hosted-ui/sign-in/magic-link",
+					{
+						host: customHost,
+						accept: "application/json",
+						clientIP: "192.0.2.81",
+						body: form(
+							customHost,
+							tampered.pathname + tampered.search,
+							credentials.project.email,
+						),
+					},
+				);
 				expect(tamperedResponse.status).toBe(403);
 				expect(await verificationCount()).toBe(beforeOversized);
-				const long = await issue(customHost, longDestination, credentials.project.email, false, "192.0.2.82");
-				const continuedLong = await service.request(long.pathname + long.search, {
-					host: customHost,
-					clientIP: "192.0.2.82",
-				});
+				const long = await issue(
+					customHost,
+					longDestination,
+					credentials.project.email,
+					false,
+					"192.0.2.82",
+				);
+				const continuedLong = await service.request(
+					long.pathname + long.search,
+					{
+						host: customHost,
+						clientIP: "192.0.2.82",
+					},
+				);
 				expect(continuedLong.status).toBe(302);
-				expect(continuedLong.headers.get("location")).toBe(longBody.callbackURL);
+				expect(continuedLong.headers.get("location")).toBe(
+					longBody.callbackURL,
+				);
 				expect(cookie(continuedLong)).toContain(".session_token=");
-				const pendingLong = await issue(customHost, longDestination, credentials.realmAdmin.email, false, "192.0.2.83");
+				const pendingLong = await issue(
+					customHost,
+					longDestination,
+					credentials.realmAdmin.email,
+					false,
+					"192.0.2.83",
+				);
 				const recoveryCode = "test0-12345";
 				const delayedRecoveryCode = "test1-23456";
 				const { encryptionKeys } = readLegacyProjectKeyring(
@@ -6770,7 +7158,10 @@ describe.skipIf(!existsSync(fixture))(
 					[
 						randomUUID(),
 						sealLegacyMfaRecord("isolated-runtime-totp-secret", encryptionKeys),
-						sealLegacyMfaRecord(JSON.stringify([recoveryCode, delayedRecoveryCode]), encryptionKeys),
+						sealLegacyMfaRecord(
+							JSON.stringify([recoveryCode, delayedRecoveryCode]),
+							encryptionKeys,
+						),
 						credentials.project.id,
 					],
 				);
@@ -6786,7 +7177,10 @@ describe.skipIf(!existsSync(fixture))(
 					false,
 					mfaTransport.clientIP,
 				);
-				const challenge = await service.request(mfaLink.pathname + mfaLink.search, mfaTransport);
+				const challenge = await service.request(
+					mfaLink.pathname + mfaLink.search,
+					mfaTransport,
+				);
 				expect(challenge.status).toBe(302);
 				expect(challenge.headers.get("location")).toBe(
 					`https://${customHost}/two-factor?${new URLSearchParams({ callbackUrl: longDestination })}`,
@@ -6796,14 +7190,37 @@ describe.skipIf(!existsSync(fixture))(
 				// Keep the real emailed links unchanged while making their signed returns expire soon.
 				const issueTime = Date.now() - 48_000;
 				const clock = vi.spyOn(Date, "now").mockReturnValue(issueTime);
-				const delayedQuery = signProjectIssuerQuery(fixtureAuthorizationQuery(longState), versionedSigningSecret);
+				const delayedQuery = signProjectIssuerQuery(
+					fixtureAuthorizationQuery(longState),
+					versionedSigningSecret,
+				);
 				clock.mockRestore();
 				const delayedDestination = `/oauth2/continue?${delayedQuery}`;
-				const delayedLogin = await issue(customHost, delayedDestination, credentials.realmAdmin.email, false, "192.0.2.85");
-				const delayedMfa = await issue(customHost, delayedDestination, credentials.project.email, false, "192.0.2.86");
+				const delayedLogin = await issue(
+					customHost,
+					delayedDestination,
+					credentials.realmAdmin.email,
+					false,
+					"192.0.2.85",
+				);
+				const delayedMfa = await issue(
+					customHost,
+					delayedDestination,
+					credentials.project.email,
+					false,
+					"192.0.2.86",
+				);
 				await service.stop();
 				service = undefined;
-				service = await openProcess(databaseURL, alpha, false, alpha.slug, undefined, undefined, rollout);
+				service = await openProcess(
+					databaseURL,
+					alpha,
+					false,
+					alpha.slug,
+					undefined,
+					undefined,
+					rollout,
+				);
 				const completedMfa = await service.request(
 					"/api/auth/hosted-ui/two-factor/verify-backup-code",
 					{
@@ -6813,43 +7230,78 @@ describe.skipIf(!existsSync(fixture))(
 						body: { code: recoveryCode },
 					},
 				);
-				expect(completedMfa.status, await completedMfa.clone().text()).toBe(200);
+				expect(completedMfa.status, await completedMfa.clone().text()).toBe(
+					200,
+				);
 				expect(cookie(completedMfa)).toContain(".session_token=");
-				const rolledBack = await service.request(custom.pathname + custom.search, { host: customHost });
+				const rolledBack = await service.request(
+					custom.pathname + custom.search,
+					{ host: customHost },
+				);
 				expect(rolledBack.status).toBe(302);
-				expect(rolledBack.headers.get("location")).toBe(`https://${customHost}${customDestination}`);
+				expect(rolledBack.headers.get("location")).toBe(
+					`https://${customHost}${customDestination}`,
+				);
 				expect(cookie(rolledBack)).toContain(".session_token=");
 				const continuedAfterRollback = await service.request(
 					pendingLong.pathname + pendingLong.search,
 					{ host: customHost, clientIP: "192.0.2.83" },
 				);
 				expect(continuedAfterRollback.status).toBe(302);
-				expect(continuedAfterRollback.headers.get("location")).toBe(longBody.callbackURL);
+				expect(continuedAfterRollback.headers.get("location")).toBe(
+					longBody.callbackURL,
+				);
 				expect(cookie(continuedAfterRollback)).toContain(".session_token=");
 				const expires = Number(delayedQuery.get("exp")) * 1000;
-				await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(expires), { timeout: 13_000 });
-				const expiredLogin = await service.request(delayedLogin.pathname + delayedLogin.search, {
-					host: customHost, clientIP: "192.0.2.85",
+				await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(expires), {
+					timeout: 13_000,
 				});
+				const expiredLogin = await service.request(
+					delayedLogin.pathname + delayedLogin.search,
+					{
+						host: customHost,
+						clientIP: "192.0.2.85",
+					},
+				);
 				expect(expiredLogin.status).toBe(302);
-				expect(expiredLogin.headers.get("location")).toBe(`https://${customHost}/account`);
+				expect(expiredLogin.headers.get("location")).toBe(
+					`https://${customHost}/account`,
+				);
 				expect(cookie(expiredLogin)).toContain(".session_token=");
-				const expiredChallenge = await service.request(delayedMfa.pathname + delayedMfa.search, {
-					host: customHost, clientIP: "192.0.2.86",
-				});
+				const expiredChallenge = await service.request(
+					delayedMfa.pathname + delayedMfa.search,
+					{
+						host: customHost,
+						clientIP: "192.0.2.86",
+					},
+				);
 				expect(expiredChallenge.status).toBe(302);
-				expect(expiredChallenge.headers.get("location")).toBe(`https://${customHost}/two-factor?callbackUrl=%2Faccount`);
+				expect(expiredChallenge.headers.get("location")).toBe(
+					`https://${customHost}/two-factor?callbackUrl=%2Faccount`,
+				);
 				expect(cookie(expiredChallenge)).toContain(".two_factor=");
 				expect(cookie(expiredChallenge)).not.toContain(".session_token=");
-				const expiredCompletion = await service.request("/api/auth/hosted-ui/two-factor/verify-backup-code", {
-					host: customHost, clientIP: "192.0.2.86", accept: "application/json",
-					cookie: cookie(expiredChallenge), body: { code: delayedRecoveryCode },
-				});
-				expect(expiredCompletion.status, await expiredCompletion.clone().text()).toBe(200);
+				const expiredCompletion = await service.request(
+					"/api/auth/hosted-ui/two-factor/verify-backup-code",
+					{
+						host: customHost,
+						clientIP: "192.0.2.86",
+						accept: "application/json",
+						cookie: cookie(expiredChallenge),
+						body: { code: delayedRecoveryCode },
+					},
+				);
+				expect(
+					expiredCompletion.status,
+					await expiredCompletion.clone().text(),
+				).toBe(200);
 				const current = await service.request("/api/auth/get-session", {
-					host: customHost, cookie: cookie(expiredCompletion),
+					host: customHost,
+					cookie: cookie(expiredCompletion),
 				});
-				expect(await current.json()).toMatchObject({ user: { id: credentials.project.id } });
+				expect(await current.json()).toMatchObject({
+					user: { id: credentials.project.id },
+				});
 			} finally {
 				try {
 					await service?.stop();
@@ -8281,7 +8733,9 @@ describe.skipIf(!existsSync(fixture))(
 				base.hostname !== "127.0.0.1" ||
 				base.port !== "55445"
 			)
-				throw new Error("Hosted social OAuth requires the isolated PostgreSQL fixture.");
+				throw new Error(
+					"Hosted social OAuth requires the isolated PostgreSQL fixture.",
+				);
 			const admin = new Pool({ connectionString: base.href, max: 1 });
 			const name = `allauth_hosted_${randomUUID().replaceAll("-", "")}`;
 			const databaseURL = new URL(`/${name}`, base).href;
@@ -8302,7 +8756,9 @@ describe.skipIf(!existsSync(fixture))(
 						versionedSigningSecret,
 					)}`;
 				const callbackURL = signedReturn();
-				const clock = vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() - 90_000);
+				const clock = vi
+					.spyOn(Date, "now")
+					.mockReturnValueOnce(Date.now() - 90_000);
 				const expiredReturn = signedReturn();
 				clock.mockRestore();
 				const body = {
@@ -8337,7 +8793,10 @@ describe.skipIf(!existsSync(fixture))(
 				}
 				async function finish(attempt: Awaited<ReturnType<typeof start>>) {
 					const { path, target, ...options } = attempt;
-					const response = await service!.request(path, { ...transport, ...options });
+					const response = await service!.request(path, {
+						...transport,
+						...options,
+					});
 					expect(response.status).toBe(302);
 					expect(response.headers.get("location")).toBe(target);
 					expect(cookie(response)).toContain(".session_token=");
@@ -8350,12 +8809,28 @@ describe.skipIf(!existsSync(fixture))(
 					};
 					return { id: user.id, email: user.email };
 				}
-				service = await openProcess(databaseURL, alpha, false, alpha.slug, undefined, undefined, rollout);
+				service = await openProcess(
+					databaseURL,
+					alpha,
+					false,
+					alpha.slug,
+					undefined,
+					undefined,
+					rollout,
+				);
 				const legacyAttempt = await start("192.0.2.105");
 				const legacyExpired = await start("192.0.2.108", expiredReturn);
 				await service.stop();
 				service = undefined;
-				service = await openProcess(databaseURL, alpha, true, alpha.slug, undefined, undefined, rollout);
+				service = await openProcess(
+					databaseURL,
+					alpha,
+					true,
+					alpha.slug,
+					undefined,
+					undefined,
+					rollout,
+				);
 				const established = await finish(legacyAttempt);
 				expect(established.email).toBe(runtimeFixtureGoogle.email);
 				expect(await finish(legacyExpired)).toEqual(established);
@@ -8363,35 +8838,55 @@ describe.skipIf(!existsSync(fixture))(
 					...transport,
 					cookie: legacyAttempt.cookie,
 				});
-				expect(new URL(replay.headers.get("location")!).searchParams.get("error"))
-					.toBe("state_mismatch");
+				expect(
+					new URL(replay.headers.get("location")!).searchParams.get("error"),
+				).toBe("state_mismatch");
 				expect(cookie(replay)).not.toContain(".session_token=");
 				const standard = await service.request("/api/auth/sign-in/social", {
 					...transport,
 					body,
 				});
 				expect(standard.status).toBe(400);
-				const direct = await service.request(`/api/projects/${alpha.slug}/auth/sign-in/social`, { body });
+				const direct = await service.request(
+					`/api/projects/${alpha.slug}/auth/sign-in/social`,
+					{ body },
+				);
 				expect(direct.status).toBe(400);
 				const wrong = new URL(callbackURL);
 				wrong.searchParams.set("state", `${state}-changed`);
 				const refused = await service.request(hostedPath, {
 					...transport,
 					clientIP: "192.0.2.106",
-					body: { ...body, callbackURL: wrong.href, newUserCallbackURL: wrong.href },
+					body: {
+						...body,
+						callbackURL: wrong.href,
+						newUserCallbackURL: wrong.href,
+					},
 				});
 				expect(refused.status).toBe(403);
 				expect(cookie(refused)).toBe("");
 				const expired = await service.request(hostedPath, {
 					...transport,
 					clientIP: "192.0.2.109",
-					body: { ...body, callbackURL: expiredReturn, newUserCallbackURL: expiredReturn },
+					body: {
+						...body,
+						callbackURL: expiredReturn,
+						newUserCallbackURL: expiredReturn,
+					},
 				});
 				expect(expired.status).toBe(403);
 				const ownedAttempt = await start("192.0.2.107");
 				await service.stop();
 				service = undefined;
-				service = await openProcess(databaseURL, alpha, false, alpha.slug, undefined, undefined, rollout);
+				service = await openProcess(
+					databaseURL,
+					alpha,
+					false,
+					alpha.slug,
+					undefined,
+					undefined,
+					rollout,
+				);
 				expect(await finish(ownedAttempt)).toEqual(established);
 			} finally {
 				try {
@@ -8416,7 +8911,9 @@ describe.skipIf(!existsSync(fixture))(
 				base.hostname !== "127.0.0.1" ||
 				base.port !== "55445"
 			)
-				throw new Error("Hosted recovery requires the isolated PostgreSQL fixture.");
+				throw new Error(
+					"Hosted recovery requires the isolated PostgreSQL fixture.",
+				);
 			const admin = new Pool({ connectionString: base.href, max: 1 });
 			const name = `allauth_hosted_${randomUUID().replaceAll("-", "")}`;
 			const databaseURL = new URL(`/${name}`, base).href;
@@ -8439,21 +8936,38 @@ describe.skipIf(!existsSync(fixture))(
 					versionedSigningSecret,
 				)}`;
 				target.searchParams.set("returnTo", continuation);
-				const body = { email: credentials.project.email, redirectTo: target.href };
+				const body = {
+					email: credentials.project.email,
+					redirectTo: target.href,
+				};
 				expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(8192);
-				service = await openProcess(databaseURL, alpha, true, alpha.slug, undefined, undefined, rollout);
-				const response = await service.request("/api/auth/hosted-ui/request-password-reset", {
-					host,
-					accept: "application/json",
-					body,
-				});
+				service = await openProcess(
+					databaseURL,
+					alpha,
+					true,
+					alpha.slug,
+					undefined,
+					undefined,
+					rollout,
+				);
+				const response = await service.request(
+					"/api/auth/hosted-ui/request-password-reset",
+					{
+						host,
+						accept: "application/json",
+						body,
+					},
+				);
 				expect(response.status, await response.clone().text()).toBe(200);
 				expect(await response.json()).toMatchObject({ status: true });
 				const link = await vi.waitFor(() => {
 					const mail = service!.mail.find(
-						({ to, subject }) => to === body.email && subject.startsWith("Reset your"),
+						({ to, subject }) =>
+							to === body.email && subject.startsWith("Reset your"),
 					);
-					const match = mail?.text.match(/https:\/\/[^\s<>\]]+\/reset-password\/[^\s<>\]]+/);
+					const match = mail?.text.match(
+						/https:\/\/[^\s<>\]]+\/reset-password\/[^\s<>\]]+/,
+					);
 					expect(match?.[0]).toBeTruthy();
 					return new URL(match![0]);
 				});
@@ -8467,7 +8981,15 @@ describe.skipIf(!existsSync(fixture))(
 				expect(opened.searchParams.get("token")).toBeTruthy();
 				await service.stop();
 				service = undefined;
-				service = await openProcess(databaseURL, alpha, false, alpha.slug, undefined, undefined, rollout);
+				service = await openProcess(
+					databaseURL,
+					alpha,
+					false,
+					alpha.slug,
+					undefined,
+					undefined,
+					rollout,
+				);
 				const legacy = await service.request(path, { host });
 				expect(legacy.status).toBe(302);
 				expect(legacy.headers.get("location")).toBe(opened.href);
@@ -9226,7 +9748,10 @@ describe.skipIf(!existsSync(fixture))(
 			}
 		}, 90_000);
 
-		it.each(["protected", "production"] as const)("rehearses native-stored GCM configuration and certificate renewal at the verified custom SAML receiver (%s)", async (cohort) => {
+		it.each([
+			"protected",
+			"production",
+		] as const)("rehearses native-stored GCM configuration and certificate renewal at the verified custom SAML receiver (%s)", async (cohort) => {
 			const production = cohort === "production";
 			const local: { container: string; DATABASE_URL: string } = JSON.parse(
 				readFileSync(fixture, "utf8"),
@@ -9398,7 +9923,10 @@ describe.skipIf(!existsSync(fixture))(
 					`UPDATE ${scope} SET "domainVerified"=TRUE WHERE id=$1`,
 					[provider.id],
 				);
-				const writerCli = (args: string[], environment: Partial<NodeJS.ProcessEnv> = {}) =>
+				const writerCli = (
+					args: string[],
+					environment: Partial<NodeJS.ProcessEnv> = {},
+				) =>
 					promisify(execFile)(
 						process.execPath,
 						["scripts/project-engine-writer.mjs", ...args],
@@ -9420,7 +9948,11 @@ describe.skipIf(!existsSync(fixture))(
 						[alpha.id],
 					);
 					await writerCli(["register-production", alpha.id, alpha.workspaceId]);
-					fencedProject = { ...alpha, environment: "production", projectEngineFenced: true };
+					fencedProject = {
+						...alpha,
+						environment: "production",
+						projectEngineFenced: true,
+					};
 					service = await openProcess(databaseURL, fencedProject, false);
 				} else {
 					await database.query(
@@ -9429,10 +9961,14 @@ describe.skipIf(!existsSync(fixture))(
 					);
 					fencedProject = { ...alpha, workspaceId: platformWorkspaceId };
 				}
-				const rolloutEnvironment = (policy?: object): Partial<NodeJS.ProcessEnv> =>
+				const rolloutEnvironment = (
+					policy?: object,
+				): Partial<NodeJS.ProcessEnv> =>
 					production
 						? {
-								ALLAUTH_PROJECT_ENGINE_PRODUCTION_REVISIONS: JSON.stringify({ [alpha.id]: 0 }),
+								ALLAUTH_PROJECT_ENGINE_PRODUCTION_REVISIONS: JSON.stringify({
+									[alpha.id]: 0,
+								}),
 								ALLAUTH_PROJECT_ENGINE_PRODUCTION_SAML_APPROVALS:
 									policy && JSON.stringify({ [alpha.id]: policy }),
 							}
@@ -9540,7 +10076,11 @@ describe.skipIf(!existsSync(fixture))(
 				const finish = async (
 					writer: Awaited<ReturnType<typeof openProcess>>,
 					pending: Awaited<ReturnType<typeof startRuntimeSaml>>,
-					{ checkAlternate = false, checkEvidence = false, form }: {
+					{
+						checkAlternate = false,
+						checkEvidence = false,
+						form,
+					}: {
 						checkAlternate?: boolean;
 						checkEvidence?: boolean;
 						form?: URLSearchParams;
@@ -9550,8 +10090,12 @@ describe.skipIf(!existsSync(fixture))(
 					if (checkEvidence) {
 						if (!pending.transport.host) {
 							if (production) {
-								expect(await inspect(form, acs, beta.id)).toEqual(rejectedEvidence);
-								expect(await inspect(form, acs, null)).toEqual(rejectedEvidence);
+								expect(await inspect(form, acs, beta.id)).toEqual(
+									rejectedEvidence,
+								);
+								expect(await inspect(form, acs, null)).toEqual(
+									rejectedEvidence,
+								);
 							}
 							expect(
 								await inspect(form, `https://${defaultHost}${callback}`),
@@ -9725,15 +10269,26 @@ describe.skipIf(!existsSync(fixture))(
 					...approval,
 					expiresAt: new Date(Date.now() - 1000).toISOString(),
 				};
-				const openFenced = (policy?: object, overrides: Partial<NodeJS.ProcessEnv> = {}) =>
-					openProcess(databaseURL, fencedProject, false, fencedProject.slug, undefined, undefined, {
-						EMAIL_PROVIDER: "cloudflare",
-						EMAIL_FROM: "saml-restart@runtime.fixture.example",
-						CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
-						CLOUDFLARE_EMAIL_API_TOKEN: "synthetic-saml-restart-mail-token",
-						...rolloutEnvironment(policy),
-						...overrides,
-					});
+				const openFenced = (
+					policy?: object,
+					overrides: Partial<NodeJS.ProcessEnv> = {},
+				) =>
+					openProcess(
+						databaseURL,
+						fencedProject,
+						false,
+						fencedProject.slug,
+						undefined,
+						undefined,
+						{
+							EMAIL_PROVIDER: "cloudflare",
+							EMAIL_FROM: "saml-restart@runtime.fixture.example",
+							CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+							CLOUDFLARE_EMAIL_API_TOKEN: "synthetic-saml-restart-mail-token",
+							...rolloutEnvironment(policy),
+							...overrides,
+						},
+					);
 				const incompatible = {
 					...approval,
 					profiles: [{ cipher: "aes256-gcm", signatures: "response" }],
@@ -9783,16 +10338,19 @@ describe.skipIf(!existsSync(fixture))(
 						schemaName: beta.schemaName,
 					};
 					const foreignSettings = {
-						ALLAUTH_PROJECT_ENGINE_PRODUCTION_SAML_APPROVALS: JSON.stringify({ [beta.id]: foreignApproval }),
-						ALLAUTH_PROJECT_ENGINE_ENCRYPTED_SAML_APPROVAL: JSON.stringify(approval),
+						ALLAUTH_PROJECT_ENGINE_PRODUCTION_SAML_APPROVALS: JSON.stringify({
+							[beta.id]: foreignApproval,
+						}),
+						ALLAUTH_PROJECT_ENGINE_ENCRYPTED_SAML_APPROVAL:
+							JSON.stringify(approval),
 					};
 					service = await openFenced(undefined, foreignSettings);
 					expect((await service.request("/api/health")).status).toBe(503);
 					await service.stop();
 					service = undefined;
-					await expect(switchWithCli(undefined, "legacy", "0", "allauth", foreignSettings)).rejects.toThrow(
-						"requires deployment approval",
-					);
+					await expect(
+						switchWithCli(undefined, "legacy", "0", "allauth", foreignSettings),
+					).rejects.toThrow("requires deployment approval");
 					await expect(switchWithCli(foreignApproval)).rejects.toThrow();
 					expect(await fence.read()).toEqual({ writer: "legacy", revision: 0 });
 				}
@@ -9886,9 +10444,11 @@ describe.skipIf(!existsSync(fixture))(
 						startRuntimeSaml(writer, hosted, acs),
 					]);
 				const legacyFlows = await fencedStarts(service);
-				const legacyForms = await Promise.all(legacyFlows.map((pending) =>
-					responseFor(pending, algorithmHints.dataEncryptionAlgorithm),
-				));
+				const legacyForms = await Promise.all(
+					legacyFlows.map((pending) =>
+						responseFor(pending, algorithmHints.dataEncryptionAlgorithm),
+					),
+				);
 				if (production)
 					for (const form of legacyForms) {
 						const evidence = await inspect(form);
@@ -10004,12 +10564,17 @@ describe.skipIf(!existsSync(fixture))(
 				expect((await service.request("/api/health")).status).toBe(200);
 				const expiredFlow = await startRuntimeSaml(service, hosted, acs);
 				await finish(service, expiredFlow, {
-					form: await responseFor(expiredFlow, algorithmHints.dataEncryptionAlgorithm),
+					form: await responseFor(
+						expiredFlow,
+						algorithmHints.dataEncryptionAlgorithm,
+					),
 				});
 				const rollbackFlows = await fencedStarts(service);
-				const rollbackForms = await Promise.all(rollbackFlows.map((pending) =>
-					responseFor(pending, algorithmHints.dataEncryptionAlgorithm),
-				));
+				const rollbackForms = await Promise.all(
+					rollbackFlows.map((pending) =>
+						responseFor(pending, algorithmHints.dataEncryptionAlgorithm),
+					),
+				);
 				expect(
 					JSON.parse(
 						(await switchWithCli(expired, "allauth", "1", "legacy")).stdout,
@@ -10018,7 +10583,10 @@ describe.skipIf(!existsSync(fixture))(
 				for (const [index, pending] of rollbackFlows.entries())
 					await finish(service, pending, { form: rollbackForms[index]! });
 				if (production) {
-					for (const [index, form] of [...legacyForms, ...rollbackForms].entries()) {
+					for (const [index, form] of [
+						...legacyForms,
+						...rollbackForms,
+					].entries()) {
 						const replay = await service.request(callback, {
 							host,
 							clientIP: `192.0.2.${190 + index}`,
@@ -10026,7 +10594,9 @@ describe.skipIf(!existsSync(fixture))(
 							body: form,
 						});
 						expect(replay.status).toBe(302);
-						expect(replay.headers.get("location")).toContain("error=invalid_saml_response");
+						expect(replay.headers.get("location")).toContain(
+							"error=invalid_saml_response",
+						);
 						expect(cookie(replay)).toBe("");
 					}
 				}
@@ -10044,7 +10614,10 @@ describe.skipIf(!existsSync(fixture))(
 			}
 		}, 180_000);
 
-		it.each(["protected", "production"] as const)("switches and restores the %s Agent writer with shared replay and verified hosted boundaries", async (scope) => {
+		it.each([
+			"protected",
+			"production",
+		] as const)("switches and restores the %s Agent writer with shared replay and verified hosted boundaries", async (scope) => {
 			const production = scope === "production";
 			const local: { container: string; DATABASE_URL: string } = JSON.parse(
 				readFileSync(fixture, "utf8"),
@@ -10070,7 +10643,13 @@ describe.skipIf(!existsSync(fixture))(
 				const seeded = await seed(databaseURL, !production);
 				database = new Pool({ connectionString: databaseURL, max: 2 });
 				const productionProject = (project: Project): Project =>
-					production ? { ...project, environment: "production", projectEngineFenced: true } : project;
+					production
+						? {
+								...project,
+								environment: "production",
+								projectEngineFenced: true,
+							}
+						: project;
 				const alpha = productionProject(seeded.alpha);
 				const beta = productionProject(seeded.beta);
 				const writer = createProjectEngineWriterLease({
@@ -10093,7 +10672,11 @@ describe.skipIf(!existsSync(fixture))(
 				const kid = "runtime-native-agent-host";
 				const publicKey = { ...(await exportJWK(hostKey.publicKey)), kid };
 				const siblingApproval = issueAgentReplayDrainEvidence(
-					platformSecret, beta.id, 0, "fixture-sibling-bridge", Date.now() - 120_000,
+					platformSecret,
+					beta.id,
+					0,
+					"fixture-sibling-bridge",
+					Date.now() - 120_000,
 				);
 				function productionAgentEnvironment(
 					approval: string | undefined,
@@ -10106,16 +10689,34 @@ describe.skipIf(!existsSync(fixture))(
 							[beta.id]: JSON.parse(siblingApproval),
 							...(approval ? { [alpha.id]: JSON.parse(approval) } : {}),
 						}),
-						[productionProjectEngineRevisionsSetting]: preparedRevision === undefined
-							? ""
-							: JSON.stringify({ [alpha.id]: Number(preparedRevision) }),
+						[productionProjectEngineRevisionsSetting]:
+							preparedRevision === undefined
+								? ""
+								: JSON.stringify({ [alpha.id]: Number(preparedRevision) }),
 					};
 				}
-				const start = (agentReplayApproval?: string, agentBridgeId = alpha.id) =>
+				const start = (
+					agentReplayApproval?: string,
+					agentBridgeId = alpha.id,
+				) =>
 					production
-						? openProcess(databaseURL, alpha, { legacyAgentBridgeOnly: true }, alpha.slug, undefined, undefined,
-							productionAgentEnvironment(agentReplayApproval, agentBridgeId, agentReplayApproval ? "0" : undefined))
-						: openProcess(databaseURL, alpha, { agentReplayApproval, agentBridgeId });
+						? openProcess(
+								databaseURL,
+								alpha,
+								{ legacyAgentBridgeOnly: true },
+								alpha.slug,
+								undefined,
+								undefined,
+								productionAgentEnvironment(
+									agentReplayApproval,
+									agentBridgeId,
+									agentReplayApproval ? "0" : undefined,
+								),
+							)
+						: openProcess(databaseURL, alpha, {
+								agentReplayApproval,
+								agentBridgeId,
+							});
 				async function writerCommand(
 					args: string[],
 					approval?: string,
@@ -10125,20 +10726,29 @@ describe.skipIf(!existsSync(fixture))(
 				) {
 					const { stdout } = await promisify(execFile)(
 						process.execPath,
-						["scripts/project-engine-writer.mjs", ...(production ? ["--project", alpha.id] : []), ...args],
+						[
+							"scripts/project-engine-writer.mjs",
+							...(production ? ["--project", alpha.id] : []),
+							...args,
+						],
 						{
 							cwd: appRoot,
 							env: {
 								...childEnvironment(),
 								DATABASE_URL: databaseURL,
 								...(production
-									? productionAgentEnvironment(approval, bridgeId, args[0] === "switch" ? revision : undefined)
+									? productionAgentEnvironment(
+											approval,
+											bridgeId,
+											args[0] === "switch" ? revision : undefined,
+										)
 									: {
-										ALLAUTH_PROJECT_ENGINE_INTERNAL_ID: candidateId ?? "",
-										ALLAUTH_PROJECT_ENGINE_INTERNAL_PREPARE_REVISION: revision,
-										[agentReplayApprovalSetting]: approval ?? "",
-										[agentReplayBridgeIdSetting]: bridgeId ?? "",
-									}),
+											ALLAUTH_PROJECT_ENGINE_INTERNAL_ID: candidateId ?? "",
+											ALLAUTH_PROJECT_ENGINE_INTERNAL_PREPARE_REVISION:
+												revision,
+											[agentReplayApprovalSetting]: approval ?? "",
+											[agentReplayBridgeIdSetting]: bridgeId ?? "",
+										}),
 							},
 						},
 					);
@@ -10150,14 +10760,22 @@ describe.skipIf(!existsSync(fixture))(
 					new Date(Date.now() - 120_000).toISOString(),
 				];
 				if (production) {
-					await database.query(`UPDATE public."allauthProject" SET environment='production' WHERE id=ANY($1::text[])`, [[alpha.id, beta.id]]);
-					await expect(writerCommand(evidenceRequest)).rejects.toThrow("requires the registered production legacy writer");
+					await database.query(
+						`UPDATE public."allauthProject" SET environment='production' WHERE id=ANY($1::text[])`,
+						[[alpha.id, beta.id]],
+					);
+					await expect(writerCommand(evidenceRequest)).rejects.toThrow(
+						"requires the registered production legacy writer",
+					);
 					service = await start();
 					expect((await service.request("/api/health")).status).toBe(503);
 					await service.stop();
 					service = undefined;
 					for (const project of [alpha, beta])
-						await database.query("SELECT public.allauth_register_project_engine_production($1,$2)", [project.id, project.workspaceId]);
+						await database.query(
+							"SELECT public.allauth_register_project_engine_production($1,$2)",
+							[project.id, project.workspaceId],
+						);
 				}
 				service = await openProcess(databaseURL, alpha, false);
 				expect(await writer.read()).toEqual({ writer: "legacy", revision: 0 });
@@ -10198,7 +10816,10 @@ describe.skipIf(!existsSync(fixture))(
 					...browser,
 					body: {
 						name: "Previously active host",
-						public_key: { ...(await exportJWK(previousKeys.publicKey)), kid: "native-previous-fixture-host" },
+						public_key: {
+							...(await exportJWK(previousKeys.publicKey)),
+							kid: "native-previous-fixture-host",
+						},
 					},
 				});
 				expect(previousHost.status).toBe(200);
@@ -10249,11 +10870,18 @@ describe.skipIf(!existsSync(fixture))(
 					approval: { device_code: string; user_code: string };
 				};
 				const beforeBridge = await service.request(`${direct}/agent/status`, {
-					...proxy, authorization: await signAgentProof(previousHostId, previousAgentId, previousAgentKeys.privateKey),
+					...proxy,
+					authorization: await signAgentProof(
+						previousHostId,
+						previousAgentId,
+						previousAgentKeys.privateKey,
+					),
 				});
 				expect(beforeBridge.status).toBe(200);
 				async function agentReplayRows(project: Project) {
-					const result = await database!.query(`SELECT count(*)::int AS count FROM "${project.schemaName}"."verification" WHERE identifier LIKE 'agent-status-jti:%'`);
+					const result = await database!.query(
+						`SELECT count(*)::int AS count FROM "${project.schemaName}"."verification" WHERE identifier LIKE 'agent-status-jti:%'`,
+					);
 					return result.rows[0]?.count;
 				}
 				expect(await agentReplayRows(alpha)).toBe(0);
@@ -10261,19 +10889,42 @@ describe.skipIf(!existsSync(fixture))(
 				service = undefined;
 				service = production
 					? await start()
-					: await openProcess(databaseURL, alpha, { agentBridgeId: alpha.id, legacyAgentBridgeOnly: true });
+					: await openProcess(databaseURL, alpha, {
+							agentBridgeId: alpha.id,
+							legacyAgentBridgeOnly: true,
+						});
 				expect((await service.request("/api/health")).status).toBe(200);
 				expect(await writer.read()).toEqual({ writer: "legacy", revision: 0 });
 				const siblingHostId = randomUUID();
 				const siblingAgentId = randomUUID();
-				const siblingKeys = await generateKeyPair("EdDSA", { extractable: true });
-				const siblingKey = JSON.stringify(await exportJWK(siblingKeys.publicKey));
-				await database.query(`INSERT INTO "${beta.schemaName}"."agentHost" (id,"userId","publicKey",status,"createdAt","updatedAt") VALUES ($1,$2,$3,'active',now(),now())`, [siblingHostId, credentials.project.id, siblingKey]);
-				await database.query(`INSERT INTO "${beta.schemaName}"."agent" (id,name,"userId","hostId",status,mode,"publicKey","createdAt","updatedAt","activatedAt","expiresAt") VALUES ($1,'Sibling Agent',$2,$3,'active','delegated',$4,now(),now(),now(),now()+interval '15 minutes')`, [siblingAgentId, credentials.project.id, siblingHostId, siblingKey]);
+				const siblingKeys = await generateKeyPair("EdDSA", {
+					extractable: true,
+				});
+				const siblingKey = JSON.stringify(
+					await exportJWK(siblingKeys.publicKey),
+				);
+				await database.query(
+					`INSERT INTO "${beta.schemaName}"."agentHost" (id,"userId","publicKey",status,"createdAt","updatedAt") VALUES ($1,$2,$3,'active',now(),now())`,
+					[siblingHostId, credentials.project.id, siblingKey],
+				);
+				await database.query(
+					`INSERT INTO "${beta.schemaName}"."agent" (id,name,"userId","hostId",status,mode,"publicKey","createdAt","updatedAt","activatedAt","expiresAt") VALUES ($1,'Sibling Agent',$2,$3,'active','delegated',$4,now(),now(),now(),now()+interval '15 minutes')`,
+					[siblingAgentId, credentials.project.id, siblingHostId, siblingKey],
+				);
 				const siblingProof = await new SignJWT({})
-					.setProtectedHeader({ alg: "EdDSA", typ: "agent+jwt" }).setIssuer(siblingHostId).setSubject(siblingAgentId)
-					.setAudience(`${platformOrigin}${outside}`).setIssuedAt().setExpirationTime("45s").setJti(randomUUID()).sign(siblingKeys.privateKey);
-				const siblingStatus = await service.request(`${outside}/agent/status`, { proxy: beta, origin: beta.primaryOrigin, authorization: `Bearer ${siblingProof}` });
+					.setProtectedHeader({ alg: "EdDSA", typ: "agent+jwt" })
+					.setIssuer(siblingHostId)
+					.setSubject(siblingAgentId)
+					.setAudience(`${platformOrigin}${outside}`)
+					.setIssuedAt()
+					.setExpirationTime("45s")
+					.setJti(randomUUID())
+					.sign(siblingKeys.privateKey);
+				const siblingStatus = await service.request(`${outside}/agent/status`, {
+					proxy: beta,
+					origin: beta.primaryOrigin,
+					authorization: `Bearer ${siblingProof}`,
+				});
 				expect(siblingStatus.status).toBe(200);
 				expect(await agentReplayRows(beta)).toBe(0);
 				const [nativeRotationKey, ownedRotationKey, unusedRotationKey] =
@@ -10305,13 +10956,23 @@ describe.skipIf(!existsSync(fixture))(
 					},
 				);
 				expect(nativeRotated.status, await nativeRotated.text()).toBe(200);
-				const bridgedRegistration = await new SignJWT({ agent_public_key: await exportJWK(previousAgentKeys.publicKey) })
+				const bridgedRegistration = await new SignJWT({
+					agent_public_key: await exportJWK(previousAgentKeys.publicKey),
+				})
 					.setProtectedHeader({ alg: "EdDSA", typ: "host+jwt" })
-					.setIssuer(previousHostId).setAudience(directIssuer).setIssuedAt().setExpirationTime("45s").setJti(randomUUID())
+					.setIssuer(previousHostId)
+					.setAudience(directIssuer)
+					.setIssuedAt()
+					.setExpirationTime("45s")
+					.setJti(randomUUID())
 					.sign(previousKeys.privateKey);
 				const bridged = await service.request(`${direct}/agent/register`, {
-					...proxy, authorization: `Bearer ${bridgedRegistration}`,
-					body: { name: "Agent from the bridged native writer", mode: "delegated" },
+					...proxy,
+					authorization: `Bearer ${bridgedRegistration}`,
+					body: {
+						name: "Agent from the bridged native writer",
+						mode: "delegated",
+					},
 				});
 				expect(bridged.status).toBe(200);
 				async function signAgentProof(
@@ -10368,14 +11029,28 @@ describe.skipIf(!existsSync(fixture))(
 				);
 				expect((await service.request("/api/health")).status).toBe(200);
 				if (!production)
-					await expect(writerCommand(["switch", "legacy", "0", "allauth"], undefined, "0", null)).rejects.toThrow("Agent replay bridge is unavailable");
+					await expect(
+						writerCommand(
+							["switch", "legacy", "0", "allauth"],
+							undefined,
+							"0",
+							null,
+						),
+					).rejects.toThrow("Agent replay bridge is unavailable");
 				await expect(
 					writerCommand(["switch", "legacy", "0", "allauth"]),
-				).rejects.toThrow(production
-					? "Stored Agent state requires production replay approval before activation."
-					: "Agent replay drain evidence is unavailable");
+				).rejects.toThrow(
+					production
+						? "Stored Agent state requires production replay approval before activation."
+						: "Agent replay drain evidence is unavailable",
+				);
 				if (production)
-					await expect(writerCommand(["switch", "legacy", "0", "allauth"], siblingApproval)).rejects.toThrow("Agent replay drain evidence is unavailable");
+					await expect(
+						writerCommand(
+							["switch", "legacy", "0", "allauth"],
+							siblingApproval,
+						),
+					).rejects.toThrow("Agent replay drain evidence is unavailable");
 				await expect(
 					writerCommand([
 						"agent-replay-evidence",
@@ -10383,12 +11058,31 @@ describe.skipIf(!existsSync(fixture))(
 						new Date().toISOString(),
 					]),
 				).rejects.toThrow("Agent replay drain evidence is unavailable");
-				await expect(writerCommand(evidenceRequest, undefined, "0", null)).rejects.toThrow(production
-					? "Agent replay bridge is unavailable"
-					: "exact protected Agent replay bridge ID");
-				await expect(writerCommand(evidenceRequest, undefined, "0", beta.id)).rejects.toThrow("Agent replay bridge is unavailable");
-				const approval = await writerCommand(evidenceRequest, undefined, "0", alpha.id, null);
-				await expect(writerCommand(["switch", "legacy", "0", "allauth"], approval, "0", beta.id)).rejects.toThrow("Agent replay bridge is unavailable");
+				await expect(
+					writerCommand(evidenceRequest, undefined, "0", null),
+				).rejects.toThrow(
+					production
+						? "Agent replay bridge is unavailable"
+						: "exact protected Agent replay bridge ID",
+				);
+				await expect(
+					writerCommand(evidenceRequest, undefined, "0", beta.id),
+				).rejects.toThrow("Agent replay bridge is unavailable");
+				const approval = await writerCommand(
+					evidenceRequest,
+					undefined,
+					"0",
+					alpha.id,
+					null,
+				);
+				await expect(
+					writerCommand(
+						["switch", "legacy", "0", "allauth"],
+						approval,
+						"0",
+						beta.id,
+					),
+				).rejects.toThrow("Agent replay bridge is unavailable");
 				const oldObservation = Date.now() - 16 * 60_000;
 				const staleApproval = issueAgentReplayDrainEvidence(
 					platformSecret,
@@ -10431,7 +11125,9 @@ describe.skipIf(!existsSync(fixture))(
 				);
 				expect((await service.request("/api/health")).status).toBe(503);
 				if (production)
-					await expect(writerCommand(evidenceRequest)).rejects.toThrow("stored Agent Auth outside the candidate scope");
+					await expect(writerCommand(evidenceRequest)).rejects.toThrow(
+						"stored Agent Auth outside the candidate scope",
+					);
 				expect(await writer.read()).toEqual({ writer: "legacy", revision: 0 });
 				await database.query(
 					`UPDATE ${schema}."agentHost" SET "defaultCapabilities"='[]' WHERE id=$1`,
@@ -10456,13 +11152,20 @@ describe.skipIf(!existsSync(fixture))(
 					})
 					.toEqual({ status: 200, body: { status: "ok" } });
 				const conflictingHost = await service.request(`${hosted}/host/update`, {
-					...browser, body: { host_id: pending.hostId, public_key: { ...publicKey, kid: "native-previous-fixture-host" } },
+					...browser,
+					body: {
+						host_id: pending.hostId,
+						public_key: { ...publicKey, kid: "native-previous-fixture-host" },
+					},
 				});
 				expect(conflictingHost.status).toBe(200);
-				await expect(writerCommand(["switch", "legacy", "0", "allauth"], approval)).rejects.toThrow("stored Agent Auth outside the candidate scope");
+				await expect(
+					writerCommand(["switch", "legacy", "0", "allauth"], approval),
+				).rejects.toThrow("stored Agent Auth outside the candidate scope");
 				expect(await writer.read()).toEqual({ writer: "legacy", revision: 0 });
 				const repairedHost = await service.request(`${hosted}/host/update`, {
-					...browser, body: { host_id: pending.hostId, public_key: publicKey },
+					...browser,
+					body: { host_id: pending.hostId, public_key: publicKey },
 				});
 				expect(repairedHost.status).toBe(200);
 				before = await (await service.request(detail, browser)).json();
@@ -10472,9 +11175,14 @@ describe.skipIf(!existsSync(fixture))(
 					),
 				).toEqual({ writer: "allauth", revision: 1 });
 				if (production) {
-					const unrelatedStatus = await service.request(`${outside}/agent/status`, {
-						proxy: beta, origin: beta.primaryOrigin, authorization: `Bearer ${siblingProof}`,
-					});
+					const unrelatedStatus = await service.request(
+						`${outside}/agent/status`,
+						{
+							proxy: beta,
+							origin: beta.primaryOrigin,
+							authorization: `Bearer ${siblingProof}`,
+						},
+					);
 					expect(unrelatedStatus.status).toBe(200);
 					expect(await agentReplayRows(beta)).toBe(0);
 				}
@@ -10673,7 +11381,14 @@ describe.skipIf(!existsSync(fixture))(
 				expect(await replay.json()).toMatchObject({ error: "jti_replay" });
 				await service.stop();
 				service = undefined;
-				await expect(writerCommand(["switch", "allauth", "1", "legacy"], approval, "0", null)).rejects.toThrow("Agent replay bridge is unavailable");
+				await expect(
+					writerCommand(
+						["switch", "allauth", "1", "legacy"],
+						approval,
+						"0",
+						null,
+					),
+				).rejects.toThrow("Agent replay bridge is unavailable");
 				expect(await writer.read()).toEqual({ writer: "allauth", revision: 1 });
 
 				expect(

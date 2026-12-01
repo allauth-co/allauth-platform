@@ -1,6 +1,7 @@
 import { authPolicyRepository } from "../auth-policy/storage";
 import type { AuthEnvironment } from "../configuration";
 import { createPlatformIssuerSessionReader } from "../platform-issuer-session";
+import { projectBrokerTwoFactor } from "./broker-two-factor";
 import type { ProjectPlatformAuthority } from "./owned-project-runtime-factory";
 import { projectRegistryPool } from "./registry";
 
@@ -42,11 +43,8 @@ export function createProjectPlatformAuthority(
 				},
 			};
 		},
-		async verifyBrokerFactor(...input) {
-			const { legacyProjectPlatformAuthority } = await import(
-				"./legacy-project-platform-authority"
-			);
-			return legacyProjectPlatformAuthority.verifyBrokerFactor(...input);
+		verifyBrokerFactor(request, project, _platformOrigin, factor) {
+			return projectBrokerTwoFactor(request, project, env, factor);
 		},
 	};
 }

@@ -1,11 +1,11 @@
 {
-  "name": "@better-auth/root",
+  "name": "@allauth/platform-workspace",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.1.1",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/better-auth/better-auth.git"
+    "url": "git+https://github.com/allauth-co/allauth-platform.git"
   },
   "scripts": {
     "build": "turbo build --filter=./packages/*",
@@ -38,6 +38,15 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.3",
+    "@better-auth/agent-auth": "0.6.2",
+    "@better-auth/api-key": "workspace:*",
+    "@better-auth/core": "workspace:*",
+    "@better-auth/i18n": "workspace:*",
+    "@better-auth/kysely-adapter": "workspace:*",
+    "@better-auth/oauth-provider": "workspace:*",
+    "@better-auth/passkey": "workspace:*",
+    "@better-auth/scim": "workspace:*",
+    "@better-auth/sso": "workspace:*",
     "@biomejs/biome": "2.5.0",
     "@changesets/changelog-github": "^0.7.0",
     "@changesets/cli": "^2.31.0",
@@ -45,6 +54,7 @@
     "@types/node": "^25.9.3",
     "@vitest/coverage-istanbul": "catalog:vitest",
     "@vitest/ui": "catalog:vitest",
+    "better-auth": "workspace:*",
     "cspell": "^10.0.1",
     "knip": "^6.17.1",
     "lefthook": "^2.1.9",

@@ -2,32 +2,24 @@
 // @vitest-environment-options {"url":"https://accounts.fixture.example"}
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, createElement } from "react";
 import type { ReactNode } from "react";
+import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { HostedAccountOrganizations } from "@/components/hosted-account-settings";
 import {
 	HostedOrganizationProvider,
 	useHostedOrganizationClient,
 } from "@/components/hosted-organization-client";
+import { HostedOrganizationDetail } from "@/components/hosted-organization-detail";
 import {
 	HostedOrganizationSettings,
 	HostedOrganizationSwitcher,
 } from "@/components/hosted-organizations";
 import { HostedProjectInvitation } from "@/components/hosted-project-invitation";
 import { OrganizationManager } from "@/components/organization-manager";
-import { HostedOrganizationDetail } from "@/components/hosted-organization-detail";
-import { HostedAccountOrganizations } from "@/components/hosted-account-settings";
 
-const legacy = vi.hoisted(() => ({ useSession: vi.fn(), list: vi.fn() }));
 const navigation = vi.hoisted(() => ({ replace: vi.fn() }));
-vi.mock("@/lib/auth-client", () => ({
-	authClient: {
-		useSession: legacy.useSession,
-		organization: { list: legacy.list },
-	},
-}));
-
 vi.mock("next/navigation", () => ({
 	usePathname: () => "/account/organizations",
 	useRouter: () => navigation,
@@ -100,8 +92,7 @@ let disposal: (() => Promise<void>) | undefined;
 
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-	legacy.useSession.mockReset();
-	legacy.list.mockReset();
+
 	navigation.replace.mockReset();
 });
 
@@ -437,23 +428,13 @@ it("runs hosted organization member, team and role management through the first-
 		userId: member.userId,
 		organizationId: organization.id,
 	});
-	expect(legacy.useSession).not.toHaveBeenCalled();
-	expect(legacy.list).not.toHaveBeenCalled();
 });
 
-it("keeps the ordinary organization manager on the legacy client outside the preview", async () => {
-	legacy.useSession.mockReturnValue({ data: session });
-	legacy.list.mockResolvedValue({ data: [], error: null });
+it("waits for the verified account transport before loading organizations", async () => {
 	const requests = network(() => {
-		throw new Error("Hosted network must remain disabled");
+		throw new Error("No account transport was established");
 	});
-	const container = await render("manager", false);
-	expect(container.textContent).toContain("People, teams and access");
-	expect(container.textContent).toContain(
-		"You do not belong to an organization yet.",
-	);
-	expect(legacy.useSession).toHaveBeenCalled();
-	expect(legacy.list).toHaveBeenCalledOnce();
+	await render("manager", false);
 	expect(requests).not.toHaveBeenCalled();
 });
 
@@ -952,7 +933,6 @@ it("manages hosted people, multi-role membership and invitation actions in the s
 		role: ["member"],
 		teamId: team.id,
 	});
-	expect(legacy.useSession).not.toHaveBeenCalled();
 });
 
 it("opens account organizations with the first-party settings navigation in the preview", async () => {
@@ -978,5 +958,4 @@ it("opens account organizations with the first-party settings navigation in the 
 	expect(
 		preview.querySelector(`a[href="/accept-invitation/${invitationId}"]`),
 	).not.toBeNull();
-	expect(legacy.useSession).not.toHaveBeenCalled();
 });

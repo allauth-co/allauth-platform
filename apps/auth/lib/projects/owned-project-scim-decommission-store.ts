@@ -55,6 +55,7 @@ export function ownedSCIMDecommissionStore(
 	actorId: string,
 	connectionId: string,
 	credentialHashSecret: string,
+	auditPendingConsoleAction = false,
 ) {
 	const store = ownedSCIMManagementStore(
 		client,
@@ -94,7 +95,7 @@ export function ownedSCIMDecommissionStore(
 	async function completedReplay(connection: OwnedSCIMManagedConnection) {
 		// The console reports each authorized terminal response to existing
 		// subscribers. The transition audit and managed revision are written once.
-		await store.recordDirectoryEvent("directory.decommissioned", connectionId);
+		await store.audit("directory.decommissioned", connectionId);
 		return {
 			...(await store.state(connection)),
 			decommission: { status: "complete" as const, retryAfter: null },
@@ -155,7 +156,13 @@ export function ownedSCIMDecommissionStore(
 			binding.decommissionLeaseExpiresAt > now
 		) {
 			// The legacy console emits an event for a successful response while the active worker keeps its lease.
-			await store.recordDirectoryEvent("directory.decommissioned", connectionId);
+			if (auditPendingConsoleAction)
+				await store.audit("directory.decommissioned", connectionId);
+			else
+				await store.recordDirectoryEvent(
+					"directory.decommissioned",
+					connectionId,
+				);
 			return {
 				response: {
 					...(await store.state(connection)),

@@ -1,9 +1,10 @@
-import { renderToStaticMarkup } from "react-dom/server";
-import { AuthenticationErrorGuidance } from "../../components/hosted-project-auth-error";
-import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BetterAuthOptions } from "better-auth";
 import { getTestInstance } from "better-auth/test";
-import { createAuthOptions } from "../auth";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthenticationErrorGuidance } from "../../components/hosted-project-auth-error";
+import { createAuthOptions } from "../legacy-auth-fixture";
+
 const platform = "https://allauth.fixture.example",
 	app = "https://staging.fixture.example",
 	basePath = "/api/projects/fixture-development/auth",
@@ -190,8 +191,8 @@ it("renders fixed retry guidance with only a local sign-in link and no provider 
 	expect(html).toContain("Close this window");
 	expect(html).toContain('href="/sign-in"');
 	expect(html).toContain("Return to sign in");
-	expect(Array.from(html.matchAll(/href="([^"]*)"/g), (match) => match[1])).toEqual(["/sign-in"]);
-	expect(html).not.toMatch(
-		/error_description|callbackURL|state=|location[.]/,
-	);
+	expect(
+		Array.from(html.matchAll(/href="([^"]*)"/g), (match) => match[1]),
+	).toEqual(["/sign-in"]);
+	expect(html).not.toMatch(/error_description|callbackURL|state=|location[.]/);
 });

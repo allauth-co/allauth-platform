@@ -17,7 +17,6 @@ import {
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAuthOptions } from "../auth";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import { allauthControl } from "../control";
@@ -25,6 +24,7 @@ import type { ControlPrincipal } from "../control/types";
 import { newWebhookSigningSecret } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks } from "../control/webhooks";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { projectManagement } from "./management-plugin";
 import type { OwnedProjectAdminDeletionOptions } from "./owned-project-admin-deletion";
@@ -1576,7 +1576,11 @@ describe.skipIf(!existsSync(fixturePath))(
 						"198.51.100.138",
 					],
 				] as const;
-				const credentialSignIn = (userId: string, value: string, ip: string) => {
+				const credentialSignIn = (
+					userId: string,
+					value: string,
+					ip: string,
+				) => {
 					const incoming = request(`${alpha.path}/sign-in/email`, undefined, {
 						email: `${userId}@fixture.example`,
 						password: value,

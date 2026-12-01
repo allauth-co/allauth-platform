@@ -12,7 +12,9 @@ import * as z from "zod";
 import { validAvatarPath } from "../avatars/protocol";
 import type { ControlEventInput } from "../control/types";
 import { hostedSocialSignInRequests } from "../domains/hosted-oauth-requests";
+import { isServerTokenRequest } from "../features/helpers";
 import { reservedProjectEmailError } from "../project-email-alias-config";
+import { githubMetadata, githubProfile } from "./github-provider";
 import type { LegacyMfaKeys } from "./legacy-mfa-record";
 import { sealLegacyMfaRecord } from "./legacy-mfa-record";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
@@ -199,6 +201,7 @@ export interface OwnedProjectOAuthOptions {
 		hintGoogle?: boolean;
 	};
 	google?: Credentials;
+	github?: Credentials;
 	microsoft?: Credentials & { tenantId: string };
 	apple?: AppleCredentials;
 	/** Bind a live guest from this project to an authoritative OAuth state record. */
@@ -258,6 +261,19 @@ function safeURL(value: string, base: string, origins: ReadonlySet<string>) {
 	} catch {
 		return null;
 	}
+}
+
+function safeProviderImage(value: unknown) {
+	if (typeof value !== "string" || value.length > 2048 || !URL.canParse(value))
+		return;
+	const url = new URL(value);
+	if (
+		url.protocol === "https:" &&
+		!url.username &&
+		!url.password &&
+		!validAvatarPath(url.pathname)
+	)
+		return url.href;
 }
 
 function publicJSON(body: unknown, status: number, headers = new Headers()) {
@@ -389,10 +405,15 @@ export function createOwnedProjectOAuth(
 	} as const;
 	const issuer = options.broker && new URL(options.broker.issuer);
 	const discoveryURL = options.broker && new URL(options.broker.discoveryURL);
+	// The broker is operator-configured. Permit HTTP only for an exact loopback installation;
+	// discovery still pins every endpoint to that same issuer origin.
+	const loopbackBroker =
+		issuer?.protocol === "http:" &&
+		projectOrigin.safeParse(options.broker?.issuer).success;
 	if (
 		issuer &&
 		discoveryURL &&
-		(issuer.protocol !== "https:" ||
+		((issuer.protocol !== "https:" && !loopbackBroker) ||
 			issuer.username ||
 			issuer.password ||
 			issuer.search ||
@@ -426,6 +447,11 @@ export function createOwnedProjectOAuth(
 	}
 	if (options.broker) checkCredentials("allauth", options.broker);
 	if (options.google) checkCredentials("google", options.google);
+	if (options.github) {
+		if (options.project.schemaName !== "public")
+			throw new Error("GitHub is unavailable in this project.");
+		checkCredentials("github", options.github);
+	}
 	if (options.apple) checkCredentials("apple", options.apple);
 	if (options.microsoft) checkCredentials("microsoft", options.microsoft);
 	const microsoftServer =
@@ -466,6 +492,7 @@ export function createOwnedProjectOAuth(
 
 	function metadata(provider: ProjectOAuthProvider) {
 		if (provider === "google") return Promise.resolve(googleMetadata);
+		if (provider === "github") return Promise.resolve(githubMetadata);
 		if (provider === "apple") return Promise.resolve(appleMetadata);
 		if (provider === "microsoft") {
 			if (!microsoftServer)
@@ -647,7 +674,16 @@ export function createOwnedProjectOAuth(
 				apple ? "code id_token" : "code",
 			);
 			if (apple) authorization.searchParams.set("response_mode", "form_post");
-			const scopes = apple ? ["email", "name"] : ["openid", "profile", "email"];
+			const scopes = apple
+				? ["email", "name"]
+				: body.provider === "github"
+					? ["read:user", "user:email"]
+					: ["openid", "profile", "email"];
+			if (
+				body.provider === "microsoft" &&
+				options.project.schemaName === "public"
+			)
+				scopes.push("User.Read", "offline_access");
 			authorization.searchParams.set(
 				"scope",
 				[...new Set([...scopes, ...(body.scopes ?? [])])].join(" "),
@@ -658,7 +694,8 @@ export function createOwnedProjectOAuth(
 				await oauth.calculatePKCECodeChallenge(codeVerifier),
 			);
 			authorization.searchParams.set("code_challenge_method", "S256");
-			authorization.searchParams.set("nonce", nonce);
+			if (body.provider !== "github")
+				authorization.searchParams.set("nonce", nonce);
 			if (body.loginHint && !apple)
 				authorization.searchParams.set("login_hint", body.loginHint);
 			if (body.provider === "google")
@@ -742,13 +779,13 @@ export function createOwnedProjectOAuth(
 
 	function start(request: Request, input: OwnedProjectOAuthStart) {
 		return input.idToken
-			? directApple(request, input, input.idToken, false)
+			? directToken(request, input, input.idToken, false)
 			: redirectStart(request, input, false);
 	}
 
 	function startLink(request: Request, input: OwnedProjectOAuthStart) {
 		return input.idToken
-			? directApple(request, input, input.idToken, true)
+			? directToken(request, input, input.idToken, true)
 			: redirectStart(request, input, true);
 	}
 
@@ -842,14 +879,35 @@ export function createOwnedProjectOAuth(
 		};
 	}
 
-	async function directApple(
+	async function directToken(
 		request: Request,
 		input: OwnedProjectOAuthStart,
 		token: NonNullable<OwnedProjectOAuthStart["idToken"]>,
 		linking: boolean,
 	) {
-		const operation = linking ? "link-social" : "sign-in/social";
-		if (!browserRequest(request, operation, "POST"))
+		const platformIdentityProvider =
+			options.project.schemaName === "public" &&
+			(input.provider === "google" || input.provider === "microsoft")
+				? input.provider
+				: null;
+		const oneTap =
+			platformIdentityProvider === "google" &&
+			!linking &&
+			route(request, "one-tap/callback");
+		const operation = linking
+			? "link-social"
+			: oneTap
+				? "one-tap/callback"
+				: "sign-in/social";
+		const directServer =
+			platformIdentityProvider &&
+			!linking &&
+			!request.headers.has("cookie") &&
+			!request.headers.has("authorization") &&
+			isServerTokenRequest(request.headers) &&
+			request.method === "POST" &&
+			route(request, operation);
+		if (!directServer && !browserRequest(request, operation, "POST"))
 			return publicFailure(
 				"FORBIDDEN",
 				"This authentication request is not permitted.",
@@ -858,13 +916,13 @@ export function createOwnedProjectOAuth(
 		if (!credentials(input.provider))
 			return publicFailure("PROVIDER_NOT_FOUND", "Provider not found", 404);
 		const config = options.apple;
-		if (input.provider !== "apple" || !config)
+		if (!platformIdentityProvider && (input.provider !== "apple" || !config))
 			return publicFailure(
 				"ID_TOKEN_NOT_SUPPORTED",
 				"id_token not supported",
 				404,
 			);
-		const requestOrigin = request.headers.get("origin")!;
+		const requestOrigin = request.headers.get("origin") ?? origin;
 		const destination = safeURL(
 			input.callbackURL ?? "/",
 			requestOrigin,
@@ -895,38 +953,84 @@ export function createOwnedProjectOAuth(
 
 		let identity: ProjectOAuthIdentity;
 		try {
-			const { clientId, subject, payload } = await verifyAppleToken(
-				token.token,
-				config,
-				token.nonce,
-			);
-			const email =
-				payload.email === undefined || payload.email === ""
-					? undefined
-					: z.email().max(320).parse(payload.email).toLowerCase();
-			identity = {
-				provider: "apple",
-				subject,
-				email,
-				idToken: token.token,
-				emailVerified:
-					payload.email_verified === true || payload.email_verified === "true",
-				name:
-					appleProfileName(token.user) ??
-					(typeof payload.name === "string" ? payload.name.slice(0, 256) : ""),
-				accessToken: token.accessToken,
-			};
-			if (linking && token.refreshToken)
-				Object.assign(
-					identity,
-					await verifiedAppleRefresh(
-						config,
-						subject,
-						clientId,
-						token.refreshToken,
-					),
+			if (platformIdentityProvider) {
+				const provider = platformIdentityProvider;
+				const server = await metadata(provider);
+				const tokenServer = providerTokenServer(
+					provider,
+					server,
+					savedProviderToken(token.token),
 				);
+				const payload = await verifyProviderToken(
+					provider,
+					server,
+					tokenServer,
+					token.token,
+					options[provider]!.clientId,
+				);
+				const subject = provider === "microsoft" ? payload.oid : payload.sub;
+				if (
+					(token.nonce && payload.nonce !== token.nonce) ||
+					typeof subject !== "string" ||
+					!subject ||
+					subject.length > 512 ||
+					originControls.test(subject)
+				)
+					throw new Error("Invalid provider subject or nonce.");
+				identity = {
+					provider,
+					subject,
+					idToken: token.token,
+					accessToken: token.accessToken,
+					email: z.email().max(320).parse(payload.email).toLowerCase(),
+					emailVerified:
+						provider === "microsoft"
+							? microsoftEmailVerified(payload)
+							: payload.email_verified === true ||
+								payload.email_verified === "true",
+					name:
+						typeof payload.name === "string" ? payload.name.slice(0, 256) : "",
+					image: safeProviderImage(payload.picture),
+					scope: oneTap ? "openid,profile,email" : undefined,
+				};
+			} else {
+				const { clientId, subject, payload } = await verifyAppleToken(
+					token.token,
+					config!,
+					token.nonce,
+				);
+				const email =
+					payload.email === undefined || payload.email === ""
+						? undefined
+						: z.email().max(320).parse(payload.email).toLowerCase();
+				identity = {
+					provider: "apple",
+					subject,
+					email,
+					idToken: token.token,
+					emailVerified:
+						payload.email_verified === true ||
+						payload.email_verified === "true",
+					name:
+						appleProfileName(token.user) ??
+						(typeof payload.name === "string"
+							? payload.name.slice(0, 256)
+							: ""),
+					accessToken: token.accessToken,
+				};
+				if (linking && token.refreshToken)
+					Object.assign(
+						identity,
+						await verifiedAppleRefresh(
+							config!,
+							subject,
+							clientId,
+							token.refreshToken,
+						),
+					);
+			}
 		} catch {
+			if (oneTap) return publicFailure("BAD_REQUEST", "invalid id token", 400);
 			return publicFailure("INVALID_TOKEN", "Invalid token", 401);
 		}
 
@@ -959,7 +1063,10 @@ export function createOwnedProjectOAuth(
 						identity,
 						{
 							signUpEnabled: options.signUpEnabled,
-							requireEmailVerification: false,
+							requireEmailVerification: Boolean(
+								platformIdentityProvider === "google" &&
+									options.requireEmailVerification,
+							),
 							denyProfile: linking ? undefined : denyProfile,
 						},
 						link,
@@ -997,7 +1104,7 @@ export function createOwnedProjectOAuth(
 					const response = await options.complete(client, {
 						request,
 						user: account.user,
-						provider: "apple",
+						provider: identity.provider,
 						destination: destination.href,
 						registered: account.registered,
 						transport: "id-token",
@@ -1209,9 +1316,15 @@ export function createOwnedProjectOAuth(
 			refreshToken,
 			{
 				[oauth.customFetch]: providerNetwork,
+				[oauth.allowInsecureRequests]: provider === "allauth" && loopbackBroker,
 				signal: AbortSignal.timeout(7000),
 				...(provider === "microsoft" && {
-					additionalParameters: { scope: "openid profile email" },
+					additionalParameters: {
+						scope:
+							options.project.schemaName === "public"
+								? "openid profile email User.Read offline_access"
+								: "openid profile email",
+					},
 				}),
 			},
 		);
@@ -1478,15 +1591,18 @@ export function createOwnedProjectOAuth(
 				? savedProviderToken(account.idToken)
 				: undefined;
 			const clientId = linkedClientId(provider.data, config, claims);
-			let profile = account.idToken
-				? await linkedIdentityToken(
-						provider.data,
-						as,
-						account.idToken,
-						clientId,
-						provider.data !== "allauth",
-					)
-				: undefined;
+			let profile =
+				provider.data === "github"
+					? await githubProfile(accessToken, providerNetwork)
+					: account.idToken
+						? await linkedIdentityToken(
+								provider.data,
+								as,
+								account.idToken,
+								clientId,
+								provider.data !== "allauth",
+							)
+						: undefined;
 			if (
 				provider.data === "allauth" &&
 				!profile?.email &&
@@ -1499,6 +1615,7 @@ export function createOwnedProjectOAuth(
 					account.accountId,
 					await oauth.userInfoRequest(as, client, accessToken, {
 						[oauth.customFetch]: providerNetwork,
+						[oauth.allowInsecureRequests]: loopbackBroker,
 						signal: AbortSignal.any([
 							request.signal,
 							AbortSignal.timeout(7000),
@@ -1539,7 +1656,17 @@ export function createOwnedProjectOAuth(
 		const as = await metadata(provider);
 		const client: oauth.Client = { client_id: config.clientId };
 		const query = oauth.validateAuthResponse(as, client, url, state);
-		if (provider !== "google" && !flow.idTokenNonce)
+		const historicalMicrosoft =
+			provider === "microsoft" &&
+			options.project.schemaName === "public" &&
+			state.length === 32 &&
+			!flow.serverContext;
+		if (
+			provider !== "google" &&
+			provider !== "github" &&
+			!historicalMicrosoft &&
+			!flow.idTokenNonce
+		)
 			throw new Error("Project provider nonce is missing.");
 		const secret =
 			typeof config.clientSecret === "string"
@@ -1557,10 +1684,39 @@ export function createOwnedProjectOAuth(
 			config.redirectURI,
 			flow.codeVerifier,
 			{
-				[oauth.customFetch]: network,
+				[oauth.customFetch]: providerNetwork,
+				[oauth.allowInsecureRequests]: provider === "allauth" && loopbackBroker,
 				signal: AbortSignal.timeout(7000),
 			},
 		);
+		if (provider === "github") {
+			const tokens = await oauth.processAuthorizationCodeResponse(
+				as,
+				client,
+				response,
+			);
+			if (
+				tokens.token_type !== "bearer" ||
+				!tokens.access_token ||
+				tokens.access_token.length > 32768 ||
+				(tokens.refresh_token?.length ?? 0) > 32768
+			)
+				throw new Error("Invalid provider grant.");
+			const profile = await githubProfile(tokens.access_token, providerNetwork);
+			return {
+				provider,
+				subject: profile.sub,
+				email: profile.email,
+				emailVerified: profile.email_verified,
+				name: profile.name,
+				image: safeProviderImage(profile.picture),
+				accessToken: tokens.access_token,
+				refreshToken: tokens.refresh_token,
+				accessTokenExpiresAt: boundedExpiry(tokens.expires_in),
+				refreshTokenExpiresAt: boundedExpiry(tokens.refresh_token_expires_in),
+				scope: tokens.scope?.split(/[ ,]+/).filter(Boolean).join(","),
+			};
+		}
 		let tokenServer = as;
 		let expectedNonce = flow.idTokenNonce;
 		if (provider !== "allauth" && response.ok) {
@@ -1614,6 +1770,8 @@ export function createOwnedProjectOAuth(
 						payload.sub!,
 						await oauth.userInfoRequest(as, client, tokens.access_token, {
 							[oauth.customFetch]: network,
+							[oauth.allowInsecureRequests]:
+								provider === "allauth" && loopbackBroker,
 							signal: AbortSignal.timeout(7000),
 						}),
 					)
@@ -1634,28 +1792,14 @@ export function createOwnedProjectOAuth(
 				? appleDisplayName(url.searchParams.get("user"))
 				: undefined) ??
 			(typeof profile.name === "string" ? profile.name.slice(0, 256) : "");
-		let image: string | undefined;
-		if (typeof profile.picture === "string" && profile.picture.length <= 2048) {
-			try {
-				const url = new URL(profile.picture);
-				if (
-					url.protocol === "https:" &&
-					!url.username &&
-					!url.password &&
-					!validAvatarPath(url.pathname)
-				)
-					image = url.href;
-			} catch {
-				/* An invalid optional profile image does not prevent authentication. */
-			}
-		}
+
 		return {
 			provider,
 			subject,
 			email,
 			emailVerified,
 			name: displayName,
-			image,
+			image: safeProviderImage(profile.picture),
 			accessToken: tokens.access_token,
 			refreshToken: tokens.refresh_token,
 			idToken: tokens.id_token,
@@ -1726,6 +1870,15 @@ export function createOwnedProjectOAuth(
 					: safeURL(flow.newUserURL, origin, origins);
 			if (!destination || newUser === null)
 				return errorRedirect("invalid_callback_request", flow, true);
+			const providerError = url.searchParams.get("error");
+			if (providerError && options.project.schemaName === "public")
+				return errorRedirect(
+					/^[\w-]{1,128}$/.test(providerError)
+						? providerError
+						: "invalid_callback_request",
+					flow,
+					true,
+				);
 			let identity: Awaited<ReturnType<typeof getIdentity>>;
 			try {
 				identity = await getIdentity(provider, config, url, state, flow);

@@ -8,6 +8,10 @@ export const agentReplayApprovalSetting =
 	"ALLAUTH_PROJECT_ENGINE_AGENT_REPLAY_APPROVAL";
 export const agentReplayBridgeIdSetting =
 	"ALLAUTH_PROJECT_ENGINE_AGENT_BRIDGE_ID";
+export const protectedAgentReplayBridgeIdsSetting =
+	"ALLAUTH_PROJECT_ENGINE_PROTECTED_AGENT_BRIDGE_IDS";
+export const protectedAgentReplayApprovalsSetting =
+	"ALLAUTH_PROJECT_ENGINE_PROTECTED_AGENT_REPLAY_APPROVALS";
 export const productionAgentReplayBridgeIdsSetting =
 	"ALLAUTH_PROJECT_ENGINE_PRODUCTION_AGENT_BRIDGE_IDS";
 export const productionAgentReplayApprovalsSetting =
@@ -21,7 +25,7 @@ const drainWindowMs = 90_000;
 const preparationWindowMs = 15 * 60_000;
 const encoder = new TextEncoder();
 
-/** @param {string | undefined} raw @param {"development" | "production"} scope @returns {Set<string>} */
+/** @param {string | undefined} raw @param {"development" | "production" | "protected"} scope @returns {Set<string>} */
 export function readProjectAgentReplayBridgeIds(raw, scope = "production") {
 	const configured = raw?.trim();
 	if (!configured) return new Set();
@@ -35,7 +39,7 @@ export function readProjectAgentReplayBridgeIds(raw, scope = "production") {
 	return ids;
 }
 
-/** @param {string | undefined} raw @param {string} projectId @param {"development" | "production"} scope */
+/** @param {string | undefined} raw @param {string} projectId @param {"development" | "production" | "protected"} scope */
 export function projectAgentReplayBridgeIdSelected(
 	raw,
 	projectId,

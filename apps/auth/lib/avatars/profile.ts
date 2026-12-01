@@ -1,4 +1,4 @@
-import { APIError } from "better-auth";
+import { httpError } from "../http-error";
 import { validAvatarProfileImage } from "./protocol";
 /** Resolve browser URL aliases before the SQL owner guard; ordinary external images keep their contract. */
 export function guardOwnedAvatarProfileImage(
@@ -7,7 +7,7 @@ export function guardOwnedAvatarProfileImage(
 	baseURL: string,
 ) {
 	if (!validAvatarProfileImage(image, operation, baseURL))
-		throw new APIError("BAD_REQUEST", {
+		throw httpError("BAD_REQUEST", {
 			message:
 				"Choose the original profile photo uploaded for your current account.",
 		});

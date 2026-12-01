@@ -106,9 +106,13 @@ describe("verified public release history", () => {
 			sdkReleases[0].version,
 		]);
 		expect(
-			announcements.filter((release) => release.kind === "sdk").map((release) => release.id),
+			announcements
+				.filter((release) => release.kind === "sdk")
+				.map((release) => release.id),
 		).toEqual([sdkReleases[0].id]);
-		expect(sdkReleases.slice(1).every((release) => !release.announce)).toBe(true);
+		expect(sdkReleases.slice(1).every((release) => !release.announce)).toBe(
+			true,
+		);
 		expect(
 			sdkReleases.find((release) => release.version === "1.4.6"),
 		).toMatchObject({
@@ -131,6 +135,7 @@ describe("verified public release history", () => {
 				.filter((release) => release.kind === "platform")
 				.map((release) => release.id),
 		).toEqual([
+			"platform-native-auth-2026-12-01",
 			"platform-in-app-mfa-2026-11-07",
 			"platform-support-cleanup-2026-11-06",
 			"platform-support-introspection-2026-11-06",

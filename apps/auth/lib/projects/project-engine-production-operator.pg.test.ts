@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -10,7 +10,15 @@ import {
 	productionAgentReplayBridgeIdsSetting,
 } from "../../scripts/project-agent-replay-evidence.mjs";
 import { productionProjectEngineRevisionsSetting } from "../../scripts/project-engine-rollout-selection.mjs";
+import { sealLegacyUnversionedRecord } from "../legacy-encrypted-record";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { platformWorkspaceId } from "../workspaces/types";
+import { getProject, projectRegistryPool } from "./registry";
+import {
+	closeProjectInstances,
+	projectSecret,
+	withHostedProjectAuthEngine,
+} from "./runtime";
 
 const fixturePath = new URL(
 	"../../../../.secrets/local-postgres.json",
@@ -191,7 +199,7 @@ describe.skipIf(!existsSync(fixturePath))(
 
 			const { stdout } = await script("auth-engine-inventory", [], exact);
 			expect(JSON.parse(stdout)).toMatchObject({
-				platform: legacy,
+				platform: { writer: "allauth", revision: 1 },
 				allWritersOnAllAuth: false,
 				projects: expect.arrayContaining([
 					{
@@ -239,6 +247,175 @@ describe.skipIf(!existsSync(fixturePath))(
 				revision: 2,
 			});
 		}, 30_000);
+
+		it("switches each existing protected development realm at its exact preparation revision", async () => {
+			const first = project();
+			const second = project();
+			for (const realm of [first, second]) {
+				await database!.query(`CREATE SCHEMA "${realm.schema}"`);
+				await database!.query(
+					`INSERT INTO public."allauthProject"(id,name,slug,"schemaName","primaryOrigin","brokerClientId","brokerSecret","proxyVersion","createdBy","applicationId",environment,"workspaceId")
+					 VALUES ($1,'Internal fixture',$2,$3,'https://writer.fixture.example','fixture','fixture',$4,'fixture',$1,'development',$5)`,
+					[
+						realm.id,
+						"protected-" + realm.id.slice(0, 8),
+						realm.schema,
+						randomUUID(),
+						platformWorkspaceId,
+					],
+				);
+			}
+			await script("database", ["migrate"]);
+			const env = {
+				DATABASE_URL: databaseUrl,
+				ALLAUTH_DEPLOYMENT_MODE: "self-hosted",
+				ALLAUTH_AUTH_URL: "https://issuer.fixture.example",
+				ALLAUTH_AUTH_SECRET: signingSecret,
+				SCIM_CREDENTIAL_HASH_SECRET: signingSecret,
+				ALLAUTH_PROJECT_ENGINE_PROTECTED_REVISIONS: JSON.stringify({
+					[first.id]: 0,
+					[second.id]: 0,
+				}),
+			};
+			const slug = "protected-" + first.id.slice(0, 8);
+			await database!.query(
+				'UPDATE public."allauthProject" SET "brokerSecret"=$2 WHERE id=$1',
+				[
+					first.id,
+					sealLegacyUnversionedRecord(
+						"fixture-broker-credential",
+						signingSecret,
+					),
+				],
+			);
+			const cookies: string[] = [];
+			for (const name of ["Agent owner", "Other account"]) {
+				const id = randomUUID(),
+					token = randomUUID();
+				await database!.query(
+					`INSERT INTO "${first.schema}"."user"(id,name,email,"emailVerified") VALUES ($1,$2,$3,TRUE)`,
+					[id, name, id + "@fixture.example"],
+				);
+				await database!.query(
+					`INSERT INTO "${first.schema}".session(id,"userId",token,"expiresAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now())`,
+					[randomUUID(), id, token],
+				);
+				const signature = createHmac("sha256", projectSecret(env, first.id))
+					.update(token)
+					.digest("base64");
+				cookies.push(
+					`__Secure-allauth_project_${slug}.session_token=${encodeURIComponent(token + "." + signature)}`,
+				);
+			}
+			for (const realm of [first, second]) {
+				await expect(
+					command(
+						["--protected", realm.id, "switch", "legacy", "0", "allauth"],
+						env,
+					),
+				).resolves.toEqual({ writer: "allauth", revision: 1 });
+			}
+			const selected = await getProject(slug, env);
+			expect(selected.projectEngineNativeFromCreation).toBe(false);
+			const hostname = `${slug}-accounts.allauth.co`;
+			const request = (path: string, cookie: string, body?: object) =>
+				withHostedProjectAuthEngine(
+					selected,
+					hostname,
+					async (engine) =>
+						engine.dispatch(
+							new Request(`https://${hostname}/api/auth/${path}`, {
+								method: body ? "POST" : "GET",
+								headers: {
+									origin: `https://${hostname}`,
+									cookie,
+									"content-type": "application/json",
+									"x-real-ip": "192.0.2.99",
+								},
+								body: body ? JSON.stringify(body) : undefined,
+							}),
+						),
+					env,
+				);
+			try {
+				const createdHost = await request("host/create", cookies[0]!, {
+					name: "Upgraded host",
+				});
+				expect(createdHost.status, await createdHost.clone().text()).toBe(200);
+				const { hostId } = (await createdHost.json()) as { hostId: string };
+				const list = async (cookie: string) => {
+					const response = await request("host/list", cookie);
+					expect(response.status).toBe(200);
+					return ((await response.json()) as { hosts: { id: string }[] }).hosts;
+				};
+				expect(await list(cookies[0]!)).toEqual([
+					expect.objectContaining({ id: hostId }),
+				]);
+				expect(await list(cookies[1]!)).toEqual([]);
+				await closeProjectInstances();
+				expect(await list(cookies[0]!)).toHaveLength(1);
+				await expect(
+					command(
+						["--protected", first.id, "switch", "allauth", "1", "legacy"],
+						env,
+					),
+				).rejects.toThrow(/replay bridge/);
+			} finally {
+				await closeProjectInstances();
+				await projectRegistryPool(env).end();
+			}
+			// A previous-release operator may call the DB transition directly. A live
+			// replay record still prevents admission, including without a remaining host.
+			await command(
+				["--protected", second.id, "switch", "allauth", "1", "legacy"],
+				env,
+			);
+			await database!.query(`INSERT INTO "${second.schema}".verification (id,identifier,value,"expiresAt")
+				VALUES ('proof','host-registration-jti:proof','proof',now()+interval '90 seconds')`);
+			await database!.query(
+				"SELECT * FROM public.allauth_switch_project_engine_writer($1,'legacy',2,'allauth')",
+				[second.id],
+			);
+			expect(
+				(
+					await database!.query(
+						'SELECT "nativeAgentRevision" FROM public."allauthProjectEngineWriter" WHERE "projectId"=$1',
+						[second.id],
+					)
+				).rows[0].nativeAgentRevision,
+			).toBeNull();
+			await expect(
+				command(["--protected", target.id, "status"], env),
+			).rejects.toThrow(/protected internal project/);
+			await expect(
+				command(["--protected", first.id, "switch", "allauth", "1", "legacy"], {
+					...env,
+					ALLAUTH_PROJECT_ENGINE_PROTECTED_AGENT_BRIDGE_IDS: first.id,
+				}),
+			).resolves.toEqual({ writer: "legacy", revision: 2 });
+			expect(
+				(
+					await database!.query(
+						'SELECT "nativeAgentRevision" FROM public."allauthProjectEngineWriter" WHERE "projectId"=$1',
+						[first.id],
+					)
+				).rows[0].nativeAgentRevision,
+			).toBeNull();
+			await expect(
+				command(["--protected", first.id, "switch", "legacy", "2", "allauth"], {
+					...env,
+					ALLAUTH_PROJECT_ENGINE_PROTECTED_REVISIONS: JSON.stringify({
+						[first.id]: 2,
+					}),
+				}),
+			).rejects.toThrow(/replay bridge/);
+			await expect(
+				command(
+					["--protected", first.id, "switch", "legacy", "2", "allauth"],
+					env,
+				),
+			).rejects.toThrow(/exact legacy revision/);
+		});
 
 		it("rechecks production grant and Agent state before changing the writer", async () => {
 			const args = ["--project", guarded.id];

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { APIError } from "better-auth";
+import type { ValidatedBrandingAsset } from "../branding/types";
+import { brandingAssetOrigin } from "../branding/validation";
 import type { AuthEnvironment } from "../configuration";
 import { setting } from "../configuration";
-import { brandingAssetOrigin } from "../branding/validation";
-import type { ValidatedBrandingAsset } from "../branding/types";
+import { httpError, isHttpError } from "../http-error";
 import { checkedProjectSchema } from "../projects/validation";
 import {
 	avatarCapabilityPath,
@@ -31,11 +31,11 @@ interface AssetRow {
 }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const unavailable = () =>
-	new APIError("SERVICE_UNAVAILABLE", {
+	httpError("SERVICE_UNAVAILABLE", {
 		message: "Owned profile photo storage is unavailable. Try again.",
 	});
 const pending = () =>
-	new APIError("SERVICE_UNAVAILABLE", {
+	httpError("SERVICE_UNAVAILABLE", {
 		message:
 			"Profile photo erasure is pending. Retry account deletion shortly.",
 	});
@@ -234,7 +234,7 @@ async function storeOwnedAvatarInternal(
 			).rows[0]?.count,
 		);
 		if (count >= 10)
-			throw new APIError("TOO_MANY_REQUESTS", {
+			throw httpError("TOO_MANY_REQUESTS", {
 				message: "Too many unfinished profile photos. Try again after cleanup.",
 			});
 		await client.query(
@@ -283,7 +283,7 @@ async function storeOwnedAvatarInternal(
 				`UPDATE ${table.asset} SET state='delete_pending',"availableAt"=NOW() WHERE id=$1 AND state<>'deleted'`,
 				[id],
 			);
-		if (error instanceof APIError && error.statusCode === 429) throw error;
+		if (isHttpError(error) && error.statusCode === 429) throw error;
 		throw unavailable();
 	} finally {
 		client.release();
@@ -455,7 +455,7 @@ export async function storeOwnedAvatar(
 	try {
 		return await storeOwnedAvatarInternal(asset, userId, scope, pool, env);
 	} catch (error) {
-		if (error instanceof APIError && error.statusCode === 429) throw error;
+		if (isHttpError(error) && error.statusCode === 429) throw error;
 		throw unavailable();
 	}
 }

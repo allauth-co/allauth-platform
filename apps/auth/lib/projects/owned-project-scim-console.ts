@@ -5,6 +5,7 @@ import type { ControlPrincipal } from "../control/types";
 import type { HostedBinding } from "../domains/hosting";
 import { canonicalHostname } from "../domains/validation";
 import { requireWorkspaceActor } from "../workspaces/authorization";
+import { platformCredentialRealm } from "./credential-realm";
 import { createOwnedProjectSCIMDecommission } from "./owned-project-scim-decommission";
 import type { OwnedSCIMManagementAuthorization } from "./owned-project-scim-management";
 import {
@@ -70,7 +71,7 @@ function bindStandaloneConsoleRequest(request: Request, origin: string) {
 function matchingRoute(
 	request: Request,
 	route: OwnedProjectSCIMConsoleRoute,
-	project: ProjectIdentity,
+	project: ProjectIdentity | typeof platformCredentialRealm,
 	origin: string,
 ) {
 	const url = new URL(request.url);
@@ -82,8 +83,9 @@ function matchingRoute(
 	if (
 		!parts ||
 		url.origin !== origin ||
-		selected.length !== 1 ||
-		selected[0] !== project.slug ||
+		(project === platformCredentialRealm
+			? selected.length !== 0
+			: selected.length !== 1 || selected[0] !== project.slug) ||
 		ownedSCIMManagementPathId(parts[1]!, 242) !== route.organizationId ||
 		request.method !== (route.operation === "list" ? "GET" : "POST")
 	)
@@ -157,26 +159,32 @@ async function projectDirectoryRole(
 export function createOwnedProjectSCIMConsole(options: {
 	database: Pool;
 	env: AuthEnvironment;
-	project: ProjectIdentity;
+	project: ProjectIdentity | typeof platformCredentialRealm;
 	connector: OwnedProjectSCIMConnector;
 	credentialHashSecret: string;
 	/** Trusted browser-session readers for the platform and this project. */
 	readWorkspacePrincipal: PrincipalReader;
 	readProjectPrincipal: PrincipalReader;
 }): OwnedProjectSCIMConsole {
-	const project = {
-		id: options.project.id,
-		workspaceId: options.project.workspaceId,
-		slug: projectSlug.parse(options.project.slug),
-		schemaName: checkedProjectSchema(options.project.schemaName),
-	};
+	const project =
+		options.project === platformCredentialRealm
+			? platformCredentialRealm
+			: {
+					id: options.project.id,
+					workspaceId: options.project.workspaceId,
+					slug: projectSlug.parse(options.project.slug),
+					schemaName: checkedProjectSchema(options.project.schemaName),
+				};
 	const managementOrigin = authOrigin(options.env);
 	const common = {
 		database: options.database,
-		schemaName: project.schemaName,
+		schemaName:
+			project === platformCredentialRealm
+				? platformCredentialRealm
+				: project.schemaName,
 		credentialHashSecret: options.credentialHashSecret,
 		managementOrigin,
-	};
+	} as const;
 
 	return async (incoming, route) => {
 		const request = bindStandaloneConsoleRequest(incoming, managementOrigin);
@@ -194,7 +202,9 @@ export function createOwnedProjectSCIMConsole(options: {
 		try {
 			// Resolve cookies before holding a pool slot. Each operation checks persisted authority in its own transaction.
 			const [workspace, local] = await Promise.all([
-				options.readWorkspacePrincipal(request.headers),
+				project === platformCredentialRealm
+					? null
+					: options.readWorkspacePrincipal(request.headers),
 				options.readProjectPrincipal(request.headers),
 			]);
 			if (!workspace && !local) return unauthorized();
@@ -208,6 +218,11 @@ export function createOwnedProjectSCIMConsole(options: {
 					operation !== route.operation
 				)
 					return forbidden();
+				if (project === platformCredentialRealm) {
+					if (!local || local.session.userId !== local.user.id)
+						return unauthorized();
+					return projectDirectoryRole(client, local, organizationId);
+				}
 				const bound = await client.query(
 					`SELECT 1 FROM public."allauthProject" WHERE id = $1 AND slug = $2 AND "schemaName" = $3 AND "workspaceId" = $4`,
 					[project.id, project.slug, project.schemaName, project.workspaceId],
@@ -241,7 +256,7 @@ export function createOwnedProjectSCIMConsole(options: {
 			// Check authority before resolving a connector or reading the body. The operation checks it again with its own scoped transaction.
 			const admission = await withOwnedSCIMManagementTransaction(
 				options.database,
-				project.schemaName,
+				common.schemaName,
 				true,
 				(client) =>
 					authorize({
@@ -254,17 +269,24 @@ export function createOwnedProjectSCIMConsole(options: {
 			if (admission instanceof Response) return admission;
 			const handle =
 				route.operation === "decommission"
-					? createOwnedProjectSCIMDecommission({ ...common, authorize })
+					? createOwnedProjectSCIMDecommission({
+							...common,
+							authorize,
+							auditPendingConsoleAction: true,
+						})
 					: createOwnedProjectSCIMManagement({
 							...common,
 							authorize,
-							baseURL: await connectorURL(
-								route.operation === "revoke"
-									? { kind: "project-path" }
-									: options.connector,
-								project,
-								managementOrigin,
-							),
+							baseURL:
+								project === platformCredentialRealm
+									? managementOrigin + "/api/auth/scim/v2"
+									: await connectorURL(
+											route.operation === "revoke"
+												? { kind: "project-path" }
+												: options.connector,
+											project,
+											managementOrigin,
+										),
 						});
 			return (await handle(request)) ?? forbidden();
 		} catch (error) {

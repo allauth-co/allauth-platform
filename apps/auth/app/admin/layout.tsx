@@ -2,7 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { ConsoleShell } from "@/components/console/shell";
-import { withAuth } from "@/lib/auth";
+import { getAuthEnvironment } from "@/lib/auth-environment";
 import {
 	requireWorkspacePrincipal,
 	storedWorkspacePrincipal,
@@ -14,15 +14,13 @@ export default async function Layout({
 	children: React.ReactNode;
 }) {
 	const requestHeaders = await headers();
-	const session = await withAuth(async (_instance, env) => {
-		try {
-			const principal = await requireWorkspacePrincipal(requestHeaders, env);
+	const env = await getAuthEnvironment();
+	const session = await requireWorkspacePrincipal(requestHeaders, env)
+		.then(async (principal) => {
 			await storedWorkspacePrincipal(principal, env);
 			return principal;
-		} catch {
-			return null;
-		}
-	});
+		})
+		.catch(() => null);
 	if (!session) redirect("/sign-in?callbackUrl=%2Fadmin%2Fworkspaces");
 	return (
 		<Suspense

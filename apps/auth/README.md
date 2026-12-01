@@ -22,11 +22,11 @@ Free includes AllAuth attribution, up to 20 members per application end-user org
 
 AllAuth React SDK 2.0.0 owns the client, components and signed proxy integration. Its package has zero Better Auth dependencies and works with the existing platform endpoints. Customers choose when to upgrade their applications. [Integration guide](INTEGRATION.md) · [SDK 2.0.0 release notes](https://allauth.co/releases/sdk-2-0-0)
 
-The platform supports first-party project authentication, hosted sign-in and a shared OAuth/OIDC issuer. Writer selections govern rollout per deployment and project. The server includes a Better Auth compatibility adapter for realms and routes that still rely on it. [Engine interface](lib/auth-engine.ts) · [Server adapter](lib/legacy-auth-engine.ts) · [Provider inventory](PLUGINS.md) · [Engine migration and rollout](docs/allauth-engine-migration.md)
+The platform and self-hosted server use AllAuth for project authentication, hosted sign-in and the shared OAuth/OIDC issuer. A database writer lease keeps concurrent requests on the admitted revision. Previously issued sessions, credentials and installed SDKs retain their wire formats. Historical implementations run in development fixtures for migration comparisons. [Engine interface](lib/auth-engine.ts) · [Platform issuer](lib/platform-issuer.ts) · [Provider inventory](PLUGINS.md) · [Self-hosted upgrades](../../docs/SELF_HOSTING.md)
 
 ## Source development
 
-Use pnpm. Install and build the root packages, then install the separate service workspace with its frozen lockfile. The [self-hosting guide](../../docs/SELF_HOSTING.md#develop-from-source) describes local configuration. The service uses isolated PostgreSQL; public product pages render independently of account sessions.
+Use pnpm. The production image builds from the service workspace and its frozen lockfile. Local development also installs and builds the root packages for historical compatibility tests. The [self-hosting guide](../../docs/SELF_HOSTING.md#develop-from-source) describes local configuration. The service uses isolated PostgreSQL; public product pages render independently of account sessions.
 
 ```sh
 pnpm --dir apps/auth typecheck
@@ -34,4 +34,4 @@ pnpm exec vitest run --root apps/auth --config vitest.config.ts lib/commercial/p
 pnpm --dir apps/auth build
 ```
 
-Run focused tests appropriate to each change. The SDK follows the immutable archive, version, checksum and notification requirements in `RELEASING.md`; existing integrations must remain compatible.
+Database changes use ordered SQL files in `migrations/` and `pnpm --dir apps/auth db:migrate`. Run focused tests appropriate to each change. The SDK follows the immutable archive, version, checksum and notification requirements in `RELEASING.md`; existing integrations must remain compatible.

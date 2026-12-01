@@ -1,6 +1,5 @@
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { Settings } from "@/components/better-auth-ui/settings/settings";
 import { PageHeading } from "@/components/console/common";
 import { HostedAccountSecurity } from "@/components/hosted-account-security";
 import { HostedAccountOrganizations } from "@/components/hosted-account-settings";
@@ -15,7 +14,6 @@ export default async function Page({
 	const session = await portalSession(await headers());
 	if (!session)
 		redirect(`/sign-in?callbackUrl=${encodeURIComponent(`/account/${view}`)}`);
-	const legacy = <Settings view={view} className="account-settings" />;
 	return (
 		<div className="account-page account-surface">
 			<PageHeading
@@ -27,9 +25,9 @@ export default async function Page({
 				}
 			/>
 			{view === "organizations" ? (
-				<HostedAccountOrganizations>{legacy}</HostedAccountOrganizations>
+				<HostedAccountOrganizations />
 			) : (
-				<HostedAccountSecurity>{legacy}</HostedAccountSecurity>
+				<HostedAccountSecurity />
 			)}
 		</div>
 	);

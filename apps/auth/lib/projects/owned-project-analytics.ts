@@ -5,9 +5,9 @@ import {
 	isControlActivityMutation,
 } from "../control/analytics-activity";
 import {
+	AnalyticsQueryError,
 	analyticsEntitiesQuery,
 	analyticsQuery,
-	AnalyticsQueryError,
 	queryControlAnalytics,
 	queryControlAnalyticsEntities,
 } from "../control/analytics-queries";
@@ -18,12 +18,17 @@ import type {
 import { isPrimaryAuthenticationPath } from "../control/event-contract";
 import { canonicalIP } from "../control/security-policy";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
+import type { CredentialRealm, ManagedRealm } from "./credential-realm";
+import {
+	credentialNamespace,
+	credentialSchema,
+	managementPath,
+	platformCredentialRealm,
+} from "./credential-realm";
 import { accountLinkJson } from "./owned-project-account-links";
 import { lockOwnedProjectWorkspaceAdministrator } from "./owned-project-admin-authority";
 import { createProjectEngineStore } from "./owned-project-engine-store";
 import { admitOwnedProjectNativeRoute } from "./owned-project-native-admission";
-import type { Project } from "./registry";
-import { checkedProjectSchema } from "./validation";
 
 const summaryPath = "/control/analytics";
 const entitiesPath = "/control/analytics/entities";
@@ -54,9 +59,9 @@ export function isOwnedProjectActivityMutation(path: string, method: string) {
 /** Project analytics reads and collection share the scope used by the selected writer. */
 export function createOwnedProjectAnalytics(options: {
 	database: Pool;
-	project: Pick<Project, "slug" | "schemaName">;
+	project: CredentialRealm;
 	workspace?: {
-		project: Pick<Project, "id" | "slug" | "schemaName" | "workspaceId">;
+		project: ManagedRealm;
 		platformOrigin: string;
 		readWorkspacePrincipal(headers: Headers): Promise<ControlPrincipal | null>;
 	};
@@ -64,12 +69,15 @@ export function createOwnedProjectAnalytics(options: {
 	basePath: string;
 	trustedIP(request: Request): string | null;
 }) {
-	const schema = checkedProjectSchema(options.project.schemaName);
-	const direct = `/api/projects/${options.project.slug}/auth`;
+	const schema = credentialSchema(credentialNamespace(options.project));
+	const direct = managementPath(options.project);
 	if (
 		options.workspace &&
-		(options.workspace.project.schemaName !== schema ||
-			options.workspace.project.slug !== options.project.slug)
+		(options.workspace.project === platformCredentialRealm ||
+		options.project === platformCredentialRealm
+			? options.workspace.project !== options.project
+			: options.workspace.project.schemaName !== schema ||
+				options.workspace.project.slug !== options.project.slug)
 	)
 		throw new Error("Analytics workspace does not match its project.");
 	const store = createProjectEngineStore(options.database, schema);

@@ -39,7 +39,6 @@ export type HostedSdkSearchParams = Record<
 
 type HostedViewRequest = {
 	destination: string;
-	legacyPath: string;
 	oauthQuery?: string;
 	resetStatus?: HostedPasswordResetStatus;
 	callbackStatus?: HostedAuthCallbackStatus;
@@ -118,21 +117,11 @@ function hostedOAuthRequest(
 		: oauthBrowserQuery(direct);
 	if (!signed) return null;
 	const oauthQuery = signed.toString();
-	const fallback = new URL(views[view], localOrigin);
-	fallback.search = oauthQuery;
-	fallback.searchParams.set("interface", "legacy");
-	if (params.method === "username")
-		fallback.searchParams.set("method", "username");
-	if (view === "resetPassword" && typeof params.token === "string")
-		fallback.searchParams.set("token", params.token);
-	if (resetStatus === "invalid")
-		fallback.searchParams.set("error", "INVALID_TOKEN");
 	return {
 		destination:
 			view === "signOut"
 				? `/sign-in?${oauthQuery}`
 				: `/oauth2/continue?${oauthQuery}`,
-		legacyPath: fallback.pathname + fallback.search,
 		oauthQuery,
 		resetStatus,
 		username: params.method === "username",
@@ -158,10 +147,22 @@ const callbackSuccessFlows = new Map<string, HostedAuthCallbackStatus>([
 	["password_reset", "passwordReset"],
 	["reset_password", "passwordReset"],
 ]);
-const callbackParameters = new Set(["result", "status", "flow", "source", "redirectTo", "returnTo"]);
+const callbackParameters = new Set([
+	"result",
+	"status",
+	"flow",
+	"source",
+	"redirectTo",
+	"returnTo",
+]);
 
 function normalizedCallbackValue(value: string | string[] | undefined) {
-	return typeof value === "string" ? value.trim().toLowerCase().replace(/[\s-]+/g, "_") : "";
+	return typeof value === "string"
+		? value
+				.trim()
+				.toLowerCase()
+				.replace(/[\s-]+/g, "_")
+		: "";
 }
 
 function hostedCallbackRequest(
@@ -204,7 +205,6 @@ function hostedCallbackRequest(
 			new URL(destination, localOrigin).pathname === "/console"
 				? "/account"
 				: destination,
-		legacyPath: "/auth-callback?interface=legacy",
 		callbackStatus,
 	};
 }
@@ -229,6 +229,7 @@ export function hostedAuthRedirectRequest(
 	params: HostedSdkSearchParams,
 	origin: string,
 	kind: DomainKind = "accounts",
+	platformReturn?: (destination: string) => string,
 ): HostedAuthRedirectRequest | null {
 	const raw = params.redirectTo;
 	if (raw === undefined && params.client_id !== undefined) {
@@ -283,6 +284,11 @@ export function hostedAuthRedirectRequest(
 			target.searchParams.get("client_id")
 		)
 			return { destination, issuer: true };
+		if (platformReturn && platformReturn(destination) === destination)
+			return {
+				destination,
+				signIn: `/sign-in?${new URLSearchParams({ callbackUrl: destination })}`,
+			};
 		return hostedSdkReturnPath(destination) === destination
 			? signInForRedirect(hostedSdkReturnPath(destination, kind))
 			: null;
@@ -340,30 +346,20 @@ export function hostedSdkViewRequest(
 		typeof raw === "string" ? raw : undefined,
 		kind,
 	);
-	const fallback = new URL(views[view], localOrigin);
-	fallback.searchParams.set("interface", "legacy");
 	if (view === "signOut") {
 		const next = new URL("/sign-in", localOrigin);
 		if (typeof raw === "string") {
 			if (raw && raw !== destination) return null;
 			next.searchParams.set("callbackUrl", raw);
-			fallback.searchParams.set("callbackUrl", raw);
 		}
 		return {
 			destination: next.pathname + next.search,
-			legacyPath: fallback.pathname + fallback.search,
 			oauthQuery: undefined,
 			username: false,
 		};
 	}
-	fallback.searchParams.set("callbackUrl", destination);
-	if (view === "resetPassword" && typeof params.token === "string")
-		fallback.searchParams.set("token", params.token);
-	if (resetStatus === "invalid")
-		fallback.searchParams.set("error", "INVALID_TOKEN");
 	return {
 		destination,
-		legacyPath: fallback.pathname + fallback.search,
 		resetStatus,
 		...(params.method === "username" ? { username: true } : {}),
 		oauthQuery: undefined,

@@ -6,12 +6,13 @@ import type { AuthPolicy } from "../auth-policy/policy";
 import { authPolicySchema } from "../auth-policy/policy";
 import { validAvatarPath } from "../avatars/protocol";
 import { clerkCompatiblePasswords } from "../clerk-password";
-import type { OwnedEmailCallbackPolicy } from "./owned-project-email-callback";
+import type { CredentialRealm } from "./credential-realm";
+import { credentialRoute } from "./credential-realm";
 import type { OwnedProjectEmailAliases } from "./owned-project-email-aliases";
+import type { OwnedEmailCallbackPolicy } from "./owned-project-email-callback";
 import { createProjectEngineStore } from "./owned-project-engine-store";
-import type { Project } from "./registry";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
-import { checkedProjectSchema, projectOrigin, projectSlug } from "./validation";
+import { projectOrigin } from "./validation";
 
 const alphabet =
 	"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -65,7 +66,7 @@ export function scheduleOwnedSignUpVerification(
 export interface OwnedSignUpOptions {
 	database: Pool;
 	emailAliases?: OwnedProjectEmailAliases;
-	project: Pick<Project, "schemaName" | "slug">;
+	project: CredentialRealm;
 	baseURL: string;
 	basePath: string;
 	trustedOrigins: readonly string[];
@@ -192,10 +193,7 @@ async function readBody(request: Request, form: boolean): Promise<unknown> {
 /** Own signup for the already authenticated ingress/realm without minting a session. */
 export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 	const origin = projectOrigin.parse(options.baseURL);
-	const slug = projectSlug.parse(options.project.slug);
-	const schema = checkedProjectSchema(options.project.schemaName);
-	if (!["/api/auth", `/api/projects/${slug}/auth`].includes(options.basePath))
-		throw new Error("Invalid owned sign-up route.");
+	const schema = credentialRoute(options.project, options.basePath);
 	const origins = new Set([
 		origin,
 		...options.trustedOrigins.map((value) => projectOrigin.parse(value)),
@@ -226,7 +224,9 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 				"Email and password sign up is not enabled",
 			);
 		const raw = await readBody(request, true);
-		const parsed = signUpInput.safeParse(options.emailAliases?.normalizeInput(raw) ?? raw);
+		const parsed = signUpInput.safeParse(
+			options.emailAliases?.normalizeInput(raw) ?? raw,
+		);
 		if (!parsed.success)
 			return failure(
 				400,
@@ -296,7 +296,11 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 		const address = input.email.toLowerCase();
 		const reserved = options.emailAliases?.reserved(address);
 		if (reserved && !(await options.emailAliases?.resolve(address)))
-			return failure(401, "INVALID_EMAIL_OR_PASSWORD", "Invalid email or password");
+			return failure(
+				401,
+				"INVALID_EMAIL_OR_PASSWORD",
+				"Invalid email or password",
+			);
 		const decision = await options.admit(request, "sign-up/email", address);
 		if (decision instanceof Response) return decision;
 		if (!decision.allowed && decision.retryAfter !== 0)

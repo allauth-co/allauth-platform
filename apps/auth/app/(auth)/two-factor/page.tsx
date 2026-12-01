@@ -1,7 +1,6 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { HostedProjectAuthPage } from "@/components/hosted-project-auth-page";
-import { withAuth } from "@/lib/auth";
 import { withPortalHeadersEngine } from "@/lib/domains/hosting";
 import { withPlatformIssuerRuntime } from "@/lib/platform-issuer-runtime";
 
@@ -20,19 +19,19 @@ export default async function Page({
 		}
 		const handoff = await withPortalHeadersEngine(
 			new Headers(await headers()),
-			async (_engine, bound, binding) =>
+			async (_engine, bound, binding, env) =>
 				binding
 					? null
-					: withAuth((instance, env) =>
-							withPlatformIssuerRuntime(env, ({ candidate }) =>
-								candidate
-									? candidate.brokerMfa.browserHandoff(bound, query.toString())
-									: instance.api.brokerTwoFactorBrowserHandoff({
-											headers: bound,
-											query: { oauth_query: query.toString() },
-										}),
-							),
-						),
+					: withPlatformIssuerRuntime(env, ({ candidate }) => {
+							if (!candidate)
+								throw new Error(
+									"The platform issuer requires a writer migration.",
+								);
+							return candidate.brokerMfa.browserHandoff(
+								bound,
+								query.toString(),
+							);
+						}),
 		);
 		if (handoff?.url) redirect(handoff.url);
 	}

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAuth } from "./auth";
+import { createAuth } from "./legacy-auth-fixture";
 import { readPlatformIssuerJwks } from "./platform-issuer-jwks";
 import { createPlatformIssuerLogout } from "./platform-issuer-logout";
 import { createPlatformIssuerSigner } from "./platform-issuer-signing";

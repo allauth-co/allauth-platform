@@ -1,9 +1,9 @@
-import { APIError } from "better-auth";
 import { admin } from "better-auth/plugins";
 import { getTestInstance } from "better-auth/test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isPlatformAdmin } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
+import { httpError } from "../http-error";
 import type { ConfigurationProviders, ConfigurationScope } from "./api";
 import { configurationHandler } from "./api";
 import { defaultAuthPolicy, defaultStoredAuthPolicy } from "./policy";
@@ -77,7 +77,7 @@ async function setup() {
 				query: { disableCookieCache: true },
 			});
 			if (current && !isPlatformAdmin(current.user, current.session))
-				throw new APIError("FORBIDDEN");
+				throw httpError("FORBIDDEN");
 			return current as ControlPrincipal | null;
 		},
 		resolveScope,
@@ -273,7 +273,7 @@ describe("configuration console authority and admission", () => {
 		expect((await state.request("PATCH", { version: 0, policy })).status).toBe(
 			200,
 		);
-		state.update.mockRejectedValue(new APIError("CONFLICT"));
+		state.update.mockRejectedValue(httpError("CONFLICT"));
 		await expect(
 			state.request("PATCH", { version: 0, policy }),
 		).rejects.toMatchObject({ statusCode: 409 });

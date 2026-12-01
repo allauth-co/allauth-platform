@@ -3,7 +3,10 @@ import { symmetricDecrypt } from "better-auth/crypto";
 import { admin, emailOTP, magicLink, username } from "better-auth/plugins";
 import { getTestInstance } from "better-auth/test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { GET as authGet, OPTIONS as authOptions } from "../../app/api/auth/[...all]/route";
+import {
+	GET as authGet,
+	OPTIONS as authOptions,
+} from "../../app/api/auth/[...all]/route";
 import { GET, POST } from "../../app/api/auth/hosted-ui/[...all]/route";
 import { productionTwoFactor } from "../mfa";
 import { projectWriterUnavailable } from "../projects/project-engine-unavailable";
@@ -74,7 +77,9 @@ function verifiedFixture(
 	gateway.withPortalAuthEngine.mockImplementation(
 		async (incoming: Request, callback) => {
 			const url = new URL(incoming.url);
-			url.host = new URL(kind === "frontend-api" ? frontendOrigin : origin).host;
+			url.host = new URL(
+				kind === "frontend-api" ? frontendOrigin : origin,
+			).host;
 			return callback(
 				{ dispatch: gateway.dispatch },
 				{ [envKey]: configured },
@@ -122,10 +127,6 @@ describe("first-party hosted SDK selection", () => {
 		const target = "/account/security?invite=keep%2Bthis#factor";
 		const options = hostedSdkViewRequest("signIn", { callbackUrl: target });
 		expect(options?.destination).toBe(target);
-		const legacy = new URL(options!.legacyPath, origin);
-		expect(legacy.pathname).toBe("/sign-in");
-		expect(legacy.searchParams.get("interface")).toBe("legacy");
-		expect(legacy.searchParams.get("callbackUrl")).toBe(target);
 		expect(hostedSdkViewRequest("signIn", {})?.destination).toBe("/console");
 	});
 
@@ -133,11 +134,6 @@ describe("first-party hosted SDK selection", () => {
 		for (const params of [{}, { callbackUrl: "/console?view=apps" }]) {
 			const view = hostedSdkViewRequest("signIn", params, "frontend-api");
 			expect(view?.destination).toBe("/account");
-			expect(
-				new URL(view!.legacyPath, frontendOrigin).searchParams.get(
-					"callbackUrl",
-				),
-			).toBe("/account");
 		}
 		expect(
 			hostedSdkViewRequest(
@@ -199,9 +195,8 @@ describe("first-party hosted SDK selection", () => {
 			token: "legacy-token",
 			returnTo: "/account/security",
 		});
-		expect(new URL(options!.legacyPath, origin).searchParams.get("token")).toBe(
-			"legacy-token",
-		);
+		expect(options?.destination).toBe("/account/security");
+		expect(JSON.stringify(options)).not.toContain("legacy-token");
 	});
 });
 
@@ -219,8 +214,11 @@ describe("hosted SDK transport", () => {
 		expect(await response.json()).toEqual({ emailPassword: true });
 		expect(gateway.dispatch).toHaveBeenCalledOnce();
 		verifiedFixture("", kind, otherId, environment);
-		expect((await GET(request("sdk/config"))).status).toBe(404);
-		expect(gateway.dispatch).toHaveBeenCalledOnce();
+		gateway.dispatch.mockResolvedValueOnce(
+			Response.json({ emailPassword: true }),
+		);
+		expect((await GET(request("sdk/config"))).status).toBe(200);
+		expect(gateway.dispatch).toHaveBeenCalledTimes(2);
 	});
 
 	it("binds enrolled frontend API sign-in to its verified browser origin", async () => {
@@ -246,11 +244,15 @@ describe("hosted SDK transport", () => {
 
 	it("returns a private 503 without fallback when the active project writer is unavailable", async () => {
 		gateway.withPortalAuthEngine.mockRejectedValue(projectWriterUnavailable());
-		gateway.withPortalAuthDispatch.mockRejectedValue(projectWriterUnavailable());
+		gateway.withPortalAuthDispatch.mockRejectedValue(
+			projectWriterUnavailable(),
+		);
 		const responses = await Promise.all([
 			GET(request("sdk/config")),
 			authGet(new Request(`${origin}/api/auth/get-session`)),
-			authOptions(new Request(`${origin}/api/auth/get-session`, { method: "OPTIONS" })),
+			authOptions(
+				new Request(`${origin}/api/auth/get-session`, { method: "OPTIONS" }),
+			),
 		]);
 		for (const response of responses) {
 			expect(response.status).toBe(503);
@@ -572,10 +574,13 @@ describe("hosted SDK transport", () => {
 		[id, "frontend-api", id, "development"],
 		[id, "accounts", otherId, "development"],
 		[id, "accounts", id, "production"],
-	])("declines an unavailable project view", async (configured, kind, projectId, environment) => {
+	])("serves verified account pages independently of writer enrollment", async (configured, kind, projectId, environment) => {
 		verifiedFixture(configured, kind, projectId, environment);
-		expect((await GET(request("sdk/config"))).status).toBe(404);
-		expect(gateway.dispatch).not.toHaveBeenCalled();
+		gateway.dispatch.mockResolvedValueOnce(
+			Response.json({ emailPassword: true }),
+		);
+		expect((await GET(request("sdk/config"))).status).toBe(200);
+		expect(gateway.dispatch).toHaveBeenCalledOnce();
 	});
 
 	it("rewrites only the endpoint after binding, and refuses foreign browser writes", async () => {

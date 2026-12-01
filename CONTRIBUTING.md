@@ -11,7 +11,7 @@ This repository contains the AllAuth service in `apps/auth`, its self-hosting co
 
 ## Develop locally
 
-Fork and clone [AllAuth Platform](https://github.com/allauth-co/allauth-platform). Use the Node.js version in [`.nvmrc`](.nvmrc) and the pnpm version in [`package.json`](package.json). From the repository root, install and build the framework packages, then install the service workspace.
+Fork and clone [AllAuth Platform](https://github.com/allauth-co/allauth-platform). Use the Node.js version in [`.nvmrc`](.nvmrc) and the pnpm version in [`package.json`](package.json). The platform service uses its own frozen lockfile. The root workspace supplies the historical packages used to test compatibility with existing installations and SDKs. Install both for development.
 
 ```sh
 pnpm install --frozen-lockfile

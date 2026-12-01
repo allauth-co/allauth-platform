@@ -9,13 +9,13 @@ import type { AuthPolicy } from "../auth-policy/policy";
 import { authPolicySchema } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import type { ControlEventInput } from "../control/types";
+import { credentialSchema, platformCredentialRealm } from "./credential-realm";
 import type { ProjectSession, ProjectUser } from "./owned-project-engine-store";
 import {
 	createProjectEngineStore,
 	projectUserResponse,
 } from "./owned-project-engine-store";
 import type { Project } from "./registry";
-import { checkedProjectSchema } from "./validation";
 
 const changeInput = z.object({
 	newPassword: z.string(),
@@ -46,7 +46,7 @@ export interface ProjectPasswordAuthority {
 }
 export interface OwnedProjectPasswordChangeOptions {
 	database: Pool;
-	project: Pick<Project, "schemaName">;
+	project: Pick<Project, "schemaName"> | typeof platformCredentialRealm;
 	policy: AuthPolicy;
 	checkPasswordSafety(password: string): Promise<PasswordSafety>;
 	auditContext(
@@ -104,7 +104,11 @@ function alreadyEnrolled() {
 export function createOwnedProjectPasswordChange(
 	options: OwnedProjectPasswordChangeOptions,
 ) {
-	const schema = checkedProjectSchema(options.project.schemaName);
+	const schema = credentialSchema(
+		options.project === platformCredentialRealm
+			? options.project
+			: options.project.schemaName,
+	);
 	const policy = authPolicySchema.parse(options.policy);
 	const store = createProjectEngineStore(options.database, schema);
 

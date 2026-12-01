@@ -1,5 +1,3 @@
-import { requireAdmin, requireSameOrigin } from "@/lib/api";
-import { rejectProjectConsoleApplicationWrite } from "@/lib/applications";
 import { consoleApplicationRoute } from "@/lib/console/application-route";
 import { writePlatformConsoleApplication } from "@/lib/console/platform-application-writes";
 
@@ -10,12 +8,8 @@ async function write(
 	context: Context,
 	operation: "update" | "delete",
 ) {
-	if (new URL(request.url).searchParams.get("project"))
-		return consoleApplicationRoute(request, async (instance, env) => {
-			requireSameOrigin(request, env);
-			await requireAdmin(instance, request.headers, env);
-			return rejectProjectConsoleApplicationWrite(false);
-		});
+	const slug = new URL(request.url).searchParams.get("project");
+	if (slug) return consoleApplicationRoute(request, slug);
 	return writePlatformConsoleApplication(
 		request,
 		operation,

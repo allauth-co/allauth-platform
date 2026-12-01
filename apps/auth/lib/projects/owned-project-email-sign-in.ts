@@ -9,6 +9,8 @@ import { hostedMagicLinkCallbacks } from "../domains/hosted-sdk-policy";
 import { authenticationEmail } from "../email/authentication";
 import type { EmailEnvironment } from "../email/send";
 import { emailConfigured, sendAuthEmail } from "../email/send";
+import type { CredentialRealm } from "./credential-realm";
+import { credentialRoute, platformCredentialRealm } from "./credential-realm";
 import type { OwnedProjectEmailAliases } from "./owned-project-email-aliases";
 import type { OwnedEmailCallbackPolicy } from "./owned-project-email-callback";
 import { scheduleOwnedEmailDelivery } from "./owned-project-email-delivery";
@@ -19,9 +21,8 @@ import {
 } from "./owned-project-email-proof-body";
 import type { CompleteProjectEmailSignIn } from "./owned-project-email-sign-in-store";
 import { createProjectEmailSignInStore } from "./owned-project-email-sign-in-store";
-import type { Project } from "./registry";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
-import { projectOrigin, projectSlug } from "./validation";
+import { projectOrigin } from "./validation";
 
 const email = z.email().max(320);
 const maximumCallbackLength = 2048;
@@ -72,7 +73,7 @@ export type ProjectEmailSignInOperation =
 export interface OwnedProjectEmailSignInOptions {
 	database: Pool;
 	emailAliases?: OwnedProjectEmailAliases;
-	project: Pick<Project, "schemaName" | "slug">;
+	project: CredentialRealm;
 	policy: AuthPolicy;
 	baseURL: string;
 	basePath: string;
@@ -165,9 +166,7 @@ export function createOwnedProjectEmailSignIn(
 	options: OwnedProjectEmailSignInOptions,
 ) {
 	const origin = projectOrigin.parse(options.baseURL);
-	const slug = projectSlug.parse(options.project.slug);
-	if (!["/api/auth", `/api/projects/${slug}/auth`].includes(options.basePath))
-		throw new Error("Invalid project email sign-in route.");
+	const schema = credentialRoute(options.project, options.basePath);
 	const origins = new Set([
 		origin,
 		...options.trustedOrigins.map((item) => projectOrigin.parse(item)),
@@ -218,7 +217,7 @@ export function createOwnedProjectEmailSignIn(
 
 	const store = createProjectEmailSignInStore({
 		...options,
-		schemaName: options.project.schemaName,
+		schemaName: schema,
 		policy,
 		async completeSignIn(input) {
 			const response = await options.completeSignIn(input);
@@ -252,7 +251,12 @@ export function createOwnedProjectEmailSignIn(
 	) {
 		if (value === undefined) return new URL(fallback);
 		const url = normalizeURL(value, caller);
-		return url && approved.includes(url.href) ? url : null;
+		return url &&
+			(approved.includes(url.href) ||
+				(options.project === platformCredentialRealm &&
+					origins.has(url.origin)))
+			? url
+			: null;
 	}
 
 	function selectHostedMagicCallbacks(
@@ -326,7 +330,11 @@ export function createOwnedProjectEmailSignIn(
 			caller,
 			destination.href,
 		);
-		const error = selectCallback(input.errorCallbackURL, caller, destination.href);
+		const error = selectCallback(
+			input.errorCallbackURL,
+			caller,
+			destination.href,
+		);
 		return created && error
 			? {
 					destination,
@@ -380,12 +388,18 @@ export function createOwnedProjectEmailSignIn(
 	}
 
 	function invalidAlias() {
-		return failure(401, "INVALID_EMAIL_OR_PASSWORD", "Invalid email or password");
+		return failure(
+			401,
+			"INVALID_EMAIL_OR_PASSWORD",
+			"Invalid email or password",
+		);
 	}
 
 	function resolveEmail(email: string) {
 		const address = email.toLowerCase();
-		return options.emailAliases ? options.emailAliases.resolve(address) : { email: address };
+		return options.emailAliases
+			? options.emailAliases.resolve(address)
+			: { email: address };
 	}
 
 	async function proofBody(request: Request, maximumBytes?: number) {
@@ -421,7 +435,11 @@ export function createOwnedProjectEmailSignIn(
 			return forbidden();
 		const identity = await resolveEmail(body.email);
 		if (!identity) return invalidAlias();
-		const limited = await admission(request, "sign-in/magic-link", identity.email);
+		const limited = await admission(
+			request,
+			"sign-in/magic-link",
+			identity.email,
+		);
 		if (limited) return limited;
 		const scheduled = await schedule("sign-in/magic-link", async () => {
 			const token = await store.issueMagic({ ...identity, name: body.name });
@@ -447,7 +465,9 @@ export function createOwnedProjectEmailSignIn(
 
 	async function sendOtp(request: Request) {
 		const body = await readSharedProjectEmailOtpBody(request);
-		const parsed = otpSend.safeParse(options.emailAliases?.normalizeInput(body) ?? body);
+		const parsed = otpSend.safeParse(
+			options.emailAliases?.normalizeInput(body) ?? body,
+		);
 		if (!parsed.success)
 			return failure(
 				400,
@@ -498,11 +518,15 @@ export function createOwnedProjectEmailSignIn(
 		const callbackURL = url.searchParams.get("callbackURL") ?? undefined;
 		const newUserCallback =
 			url.searchParams.get("newUserCallbackURL") ?? undefined;
-		const callbacks = magicCallbacks({
-			callbackURL,
-			newUserCallbackURL: newUserCallback,
-			errorCallbackURL: url.searchParams.get("errorCallbackURL") ?? undefined,
-		}, linkOrigin, "consume");
+		const callbacks = magicCallbacks(
+			{
+				callbackURL,
+				newUserCallbackURL: newUserCallback,
+				errorCallbackURL: url.searchParams.get("errorCallbackURL") ?? undefined,
+			},
+			linkOrigin,
+			"consume",
+		);
 		if (!callbacks) return forbidden();
 		const { destination, created, error } = callbacks;
 		const limited = await admission(request, "magic-link/verify");
@@ -556,7 +580,11 @@ export function createOwnedProjectEmailSignIn(
 		}
 		const identity = await resolveEmail(email);
 		if (!identity) return invalidAlias();
-		const limited = await admission(request, "sign-in/email-otp", identity.email);
+		const limited = await admission(
+			request,
+			"sign-in/email-otp",
+			identity.email,
+		);
 		if (limited) return limited;
 		const result = await store.verifyOtp(
 			{ ...identity, name, image },

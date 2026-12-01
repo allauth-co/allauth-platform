@@ -1,10 +1,6 @@
-import { apiResponse, json, requireAdmin, requireSameOrigin } from "@/lib/api";
+import { apiResponse, json } from "@/lib/api";
 import type { ProjectApplicationRecord } from "@/lib/applications";
-import {
-	publicApplication,
-	publicProjectApplication,
-	rejectProjectConsoleApplicationWrite,
-} from "@/lib/applications";
+import { publicApplication } from "@/lib/applications";
 import { getAuthEnvironment } from "@/lib/auth";
 import { consoleApplicationRoute } from "@/lib/console/application-route";
 import { writePlatformConsoleApplication } from "@/lib/console/platform-application-writes";
@@ -12,7 +8,8 @@ import { projectRegistryPool } from "@/lib/projects/registry";
 import { requirePlatformDirectoryAdmin } from "@/lib/workspaces/authorization";
 
 export const GET = (request: Request) => {
-	if (!new URL(request.url).searchParams.get("project")) {
+	const slug = new URL(request.url).searchParams.get("project");
+	if (!slug) {
 		return apiResponse(async () => {
 			const env = await getAuthEnvironment();
 			await requirePlatformDirectoryAdmin(request.headers, env);
@@ -40,20 +37,12 @@ export const GET = (request: Request) => {
 			});
 		});
 	}
-	return consoleApplicationRoute(request, async (instance, env) => {
-		await requireAdmin(instance, request.headers, env);
-		const clients = await (
-			await instance.$context
-		).adapter.findMany<ProjectApplicationRecord>({ model: "oauthClient" });
-		return json({ applications: clients.map(publicProjectApplication) });
-	});
+	return consoleApplicationRoute(request, slug);
 };
 
-export const POST = (request: Request) =>
-	new URL(request.url).searchParams.get("project")
-		? consoleApplicationRoute(request, async (instance, env) => {
-				requireSameOrigin(request, env);
-				await requireAdmin(instance, request.headers, env);
-				return rejectProjectConsoleApplicationWrite(true);
-			})
+export const POST = (request: Request) => {
+	const slug = new URL(request.url).searchParams.get("project");
+	return slug
+		? consoleApplicationRoute(request, slug)
 		: writePlatformConsoleApplication(request, "create");
+};

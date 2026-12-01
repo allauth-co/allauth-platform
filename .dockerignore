@@ -1,16 +1,7 @@
-# Send only the production service and the official packages it builds.
+# Use the service workspace as the complete build input.
 **
-!package.json
-!pnpm-lock.yaml
-!pnpm-workspace.yaml
-!turbo.json
-!tsconfig*.json
 !LICENSE.md
 !THIRD_PARTY_NOTICES.md
-!patches/
-!patches/**
-!packages/
-!packages/**
 !apps/
 !apps/auth/
 !apps/auth/**

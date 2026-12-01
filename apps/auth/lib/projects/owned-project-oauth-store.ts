@@ -14,6 +14,7 @@ export const maximumProjectOAuthReturnLength = 16_384;
 export const projectOAuthProvider = z.enum([
 	"allauth",
 	"google",
+	"github",
 	"microsoft",
 	"apple",
 ]);
@@ -68,7 +69,7 @@ export type ProjectOAuthIdentity = {
 	image?: string;
 	accessToken?: string;
 	refreshToken?: string;
-	idToken: string;
+	idToken?: string;
 	accessTokenExpiresAt?: Date;
 	refreshTokenExpiresAt?: Date;
 	scope?: string;
@@ -249,8 +250,8 @@ export function createProjectOAuthStore(
 			if (reservedEmail?.(email))
 				return { error: reservedProjectEmailError.code };
 			const created = await client.query<{ id: string }>(
-				`INSERT INTO "${schema}"."user" (id, email, name, image, "emailVerified", "twoFactorEnabled", "isAnonymous")
-				VALUES ($1,$2,$3,$4,$5,FALSE,FALSE) ON CONFLICT (email) DO NOTHING RETURNING id`,
+				`INSERT INTO "${schema}"."user" (id, email, name, image, "emailVerified", "twoFactorEnabled", "isAnonymous", role)
+				VALUES ($1,$2,$3,$4,$5,FALSE,FALSE,'user') ON CONFLICT (email) DO NOTHING RETURNING id`,
 				[
 					randomUUID(),
 					email,

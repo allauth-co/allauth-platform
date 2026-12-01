@@ -8,4 +8,4 @@ AllAuth provides authentication, account security and organization management wi
 - **Self-host AllAuth.** Run the service with Docker Compose, PostgreSQL and optional Caddy HTTPS. Self-hosted mode includes all features without a hosted subscription. [Self-hosting, backups and upgrades](docs/SELF_HOSTING.md)
 - **Work on the platform.** The service lives in `apps/auth`. Its Dockerfile builds from the repository root. [Service overview](apps/auth/README.md) · [Contributing](CONTRIBUTING.md) · [Release requirements](apps/auth/RELEASING.md)
 
-The platform source is available under the MIT license. The project authentication engine, hosted sign-in UI and shared issuer still use Better Auth. [MIT license](LICENSE.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security reporting](SECURITY.md)
+The platform source is available under the MIT license. AllAuth implements the project authentication engine, hosted sign-in UI and shared issuer. [MIT license](LICENSE.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security reporting](SECURITY.md)

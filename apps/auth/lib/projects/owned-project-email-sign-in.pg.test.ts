@@ -7,12 +7,12 @@ import { getTestInstance } from "better-auth/test";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAuthOptions } from "../auth";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import { newWebhookSigningSecret } from "../control/webhook-contract";
 import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks, webhookSignature } from "../control/webhooks";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import { productionTwoFactor } from "../mfa";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { sealLegacyMfaRecord } from "./legacy-mfa-record";
@@ -524,9 +524,13 @@ describe.skipIf(!existsSync(fixturePath))(
 		it("preserves the installed refusals for email changes by code", async () => {
 			const email = "otp-change-refusal@email-proof-fixture.example";
 			await seed(email);
-			const signedIn = await native.auth.handler(post("sign-in/email", { email, password }));
-			const cookie = signedIn.headers.getSetCookie()
-				.find((value) => value.includes(".session_token="))?.split(";", 1)[0];
+			const signedIn = await native.auth.handler(
+				post("sign-in/email", { email, password }),
+			);
+			const cookie = signedIn.headers
+				.getSetCookie()
+				.find((value) => value.includes(".session_token="))
+				?.split(";", 1)[0];
 			expect(cookie).toBeTruthy();
 			const candidate = verificationEngine();
 			const type = "change-email";
@@ -1208,34 +1212,50 @@ describe.skipIf(!existsSync(fixturePath))(
 			const alias = "alias-proof-legacy@email-proof-fixture.example";
 			const user = await seed(email);
 			const owner = fixture({
-				emailAliases: createOwnedProjectEmailAliases(database, schema, { [alias]: user.id }),
+				emailAliases: createOwnedProjectEmailAliases(database, schema, {
+					[alias]: user.id,
+				}),
 			});
-			const magic = await owner.handler(post("sign-in/magic-link", { email: alias }));
+			const magic = await owner.handler(
+				post("sign-in/magic-link", { email: alias }),
+			);
 			expect(magic?.status).toBe(200);
-			const issued = await owner.handler(post("email-otp/send-verification-otp", {
-				email: `  ${alias.toUpperCase()}  `, type: "sign-in",
-			}));
+			const issued = await owner.handler(
+				post("email-otp/send-verification-otp", {
+					email: `  ${alias.toUpperCase()}  `,
+					type: "sign-in",
+				}),
+			);
 			expect(issued?.status).toBe(200);
 			await owner.flush();
 			expect(owner.deliveries.map((item) => item.to)).toEqual([email, email]);
 			const link = new URL(magicLinkFromEmail(owner.deliveries[0].html));
 			const token = link.searchParams.get("token")!;
 			const legacy = await native.auth.api.magicLinkVerify({
-				query: { token }, headers: new Headers({ Origin: appOrigin }),
+				query: { token },
+				headers: new Headers({ Origin: appOrigin }),
 			});
 			expect(legacy.user).toMatchObject({ id: user.id, email });
 			const code = otpFromEmail(owner.deliveries[1].html);
-			const verified = await owner.handler(post("sign-in/email-otp", { email: alias, otp: code }));
-			expect(await verified?.json()).toMatchObject({ user: { id: user.id, email } });
+			const verified = await owner.handler(
+				post("sign-in/email-otp", { email: alias, otp: code }),
+			);
+			expect(await verified?.json()).toMatchObject({
+				user: { id: user.id, email },
+			});
 			const legacyReserved = await database.query(
-				`SELECT id FROM "${schema}"."user" WHERE email=$1`, [alias],
+				`SELECT id FROM "${schema}"."user" WHERE email=$1`,
+				[alias],
 			);
 			expect(legacyReserved.rowCount).toBe(0);
 
 			await seed(alias);
-			const rejected = await owner.handler(post("email-otp/send-verification-otp", {
-				email: alias, type: "sign-in",
-			}));
+			const rejected = await owner.handler(
+				post("email-otp/send-verification-otp", {
+					email: alias,
+					type: "sign-in",
+				}),
+			);
 			expect(rejected?.status).toBe(401);
 			expect(owner.queued).toHaveLength(0);
 		});

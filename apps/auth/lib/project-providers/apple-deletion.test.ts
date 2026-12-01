@@ -1,15 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { exportPKCS8, generateKeyPair, jwtVerify, SignJWT } from "jose";
-import { getTestInstance } from "better-auth/test";
-import { APIError } from "better-auth";
 import type { BetterAuthOptions } from "better-auth";
-import { guardAvatarUserDeletion } from "../avatars/deletion";
+import { APIError } from "better-auth";
 import { setTokenUtil } from "better-auth/oauth2";
+import { getTestInstance } from "better-auth/test";
+import { exportPKCS8, generateKeyPair, jwtVerify, SignJWT } from "jose";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { guardAvatarUserDeletion } from "../avatars/deletion";
+import { createAuthOptions } from "../legacy-auth-fixture";
 import {
 	guardAppleUserDeletion,
 	revokeAppleBeforeUserDeletion,
 } from "./apple-deletion";
-import { createAuthOptions } from "../auth";
 
 const origin = "http://localhost:3000";
 const subject = "fixture-apple-subject";
@@ -317,7 +317,10 @@ describe("owning-realm Apple revocation before deletion", () => {
 	it("pending owned-photo erasure preserves Apple grants and retry credentials on the actual delete endpoint", async () => {
 		let pending = true;
 		const ownedCleanup = vi.fn(async (_userId: string) => {
-			if (pending) throw new APIError("SERVICE_UNAVAILABLE", { message: "Profile photo erasure is pending." });
+			if (pending)
+				throw new APIError("SERVICE_UNAVAILABLE", {
+					message: "Profile photo erasure is pending.",
+				});
 		});
 		const f = await fixture({ productionHook: true, ownedCleanup });
 		expect((await f.callDelete()).status).toBe(503);
@@ -336,11 +339,16 @@ describe("owning-realm Apple revocation before deletion", () => {
 		const f = await fixture();
 		let pending = true;
 		const ownedCleanup = vi.fn(async (_userId: string) => {
-			if (pending) throw new APIError("SERVICE_UNAVAILABLE", { message: "Profile photo erasure is pending." });
+			if (pending)
+				throw new APIError("SERVICE_UNAVAILABLE", {
+					message: "Profile photo erasure is pending.",
+				});
 		});
 		guardAppleUserDeletion(f.ctx, f.configured);
 		guardAvatarUserDeletion(f.ctx.internalAdapter, ownedCleanup);
-		await expect(f.ctx.internalAdapter.deleteUser(f.userId)).rejects.toMatchObject({ statusCode: 503 });
+		await expect(
+			f.ctx.internalAdapter.deleteUser(f.userId),
+		).rejects.toMatchObject({ statusCode: 503 });
 		expect(f.requests).toHaveLength(0);
 		expect(await f.ctx.internalAdapter.findAccounts(f.userId)).toHaveLength(2);
 		pending = false;

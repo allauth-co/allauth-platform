@@ -1,3 +1,7 @@
+export const protectedProjectEngineRevisionsSetting =
+	"ALLAUTH_PROJECT_ENGINE_PROTECTED_REVISIONS";
+export const protectedEncryptedSamlApprovalsSetting =
+	"ALLAUTH_PROJECT_ENGINE_PROTECTED_SAML_APPROVALS";
 export const productionProjectEngineRevisionsSetting =
 	"ALLAUTH_PROJECT_ENGINE_PRODUCTION_REVISIONS";
 export const developmentProjectEngineRevisionsSetting =
@@ -11,11 +15,8 @@ export const developmentEncryptedSamlApprovalsSetting =
 export const projectEngineIdPattern =
 	/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 
-/** @param {string | undefined} raw @param {"development" | "production"} scope @returns {Map<string, number>} */
-export function readProjectEngineRevisions(
-	raw,
-	scope = "production",
-) {
+/** @param {string | undefined} raw @param {"development" | "production" | "protected"} scope @returns {Map<string, number>} */
+export function readProjectEngineRevisions(raw, scope = "production") {
 	const configured = raw?.trim();
 	if (!configured) return new Map();
 	const invalid = () =>

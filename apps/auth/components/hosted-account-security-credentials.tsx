@@ -5,13 +5,13 @@ import type { FormEvent } from "react";
 import { useId, useState } from "react";
 import * as z from "zod";
 import type { Configuration } from "@/lib/configuration-client";
-import { hostedAccountRequest } from "@/lib/domains/hosted-account-transport";
 import type { AllAuthClient } from "@/sdk/client";
 import {
 	defaultPasswordPolicy,
 	passwordPolicyDescription,
 	passwordPolicyError,
 } from "@/sdk/password-policy";
+import { useAccountRequest } from "./hosted-organization-client";
 import { useHostedOrganizationAction } from "./hosted-organization-management";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -269,12 +269,13 @@ function LinkedAccountName({
 	account: LinkedAccount;
 	userId: string;
 }) {
+	const accountRequest = useAccountRequest();
 	const profile = useQuery({
 		queryKey: ["hosted-linked-account", userId, account.id],
 		retry: false,
 		queryFn: async ({ signal }) =>
 			linkedDisplay.parse(
-				await hostedAccountRequest(
+				await accountRequest(
 					"account-info",
 					undefined,
 					signal,
@@ -308,6 +309,7 @@ export function HostedLinkedAccounts({
 }) {
 	const action = useHostedOrganizationAction();
 	const [reauth, setReauth] = useState(false);
+	const accountRequest = useAccountRequest();
 	const linked = accounts.filter(
 		(account) => account.providerId !== "credential",
 	);
@@ -315,7 +317,7 @@ export function HostedLinkedAccounts({
 		void action.run(async () => {
 			setReauth(false);
 			try {
-				const result = await hostedAccountRequest("unlink-account", {
+				const result = await accountRequest("unlink-account", {
 					accountId,
 				});
 				z.object({ status: z.literal(true) }).parse(result);

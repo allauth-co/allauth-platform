@@ -1,15 +1,14 @@
-import { getCurrentAdapter, runWithAdapter } from "@better-auth/core/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AuthInstance } from "../api";
 import { createAllAuthProxy } from "../../sdk/next";
 import { projectBrokerTwoFactor } from "./broker-two-factor";
 import { projectProxySecret } from "./proxy";
-import { handleProjectAuthentication } from "./session-introspection";
 import type { Project } from "./registry";
+import { handleProjectAuthentication } from "./session-introspection";
 
 const native = vi.hoisted(() => ({ verify: vi.fn() }));
-vi.mock("../broker-two-factor", () => ({
-	verifyBrokerTwoFactor: native.verify,
+vi.mock("../platform-issuer-runtime", () => ({
+	withPlatformIssuerRuntime: (_env: unknown, fn: (scope: unknown) => unknown) =>
+		fn({ candidate: { brokerMfa: { verify: native.verify } } }),
 }));
 const origin = "https://app.example";
 const env = {
@@ -32,12 +31,10 @@ const project: Project = {
 	createdAt: new Date(0),
 	updatedAt: new Date(0),
 };
-const platform = { $context: Promise.resolve({ adapter: {} }) } as AuthInstance;
 const dependencies = {
 	consume: async () => ({ allowed: true, retryAfter: 0 }),
 	session: async () => Response.json(null),
-	fallback: (request: Request) =>
-		projectBrokerTwoFactor(request, project, platform, "https://allauth.co"),
+	fallback: (request: Request) => projectBrokerTwoFactor(request, project, env),
 };
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -94,10 +91,7 @@ describe("signed project broker MFA boundary", () => {
 		expect(native.verify).not.toHaveBeenCalled();
 	});
 	it("uses the stored broker and signed app origin, preserving only this project's browser proof", async () => {
-		const platformAdapter = (await platform.$context).adapter;
-		const foreignAdapter = { ...platformAdapter };
 		native.verify.mockImplementation(async () => {
-			expect(await getCurrentAdapter(foreignAdapter)).toBe(platformAdapter);
 			return {
 				url: `https://allauth.co/api/broker-two-factor/complete?receipt=${"e".repeat(64)}`,
 			};
@@ -105,14 +99,12 @@ describe("signed project broker MFA boundary", () => {
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (input: string | URL | Request, init?: RequestInit) =>
-				runWithAdapter(foreignAdapter, () =>
-					handleProjectAuthentication(
-						new Request(input, init),
-						project,
-						env,
-						"unused",
-						dependencies,
-					),
+				handleProjectAuthentication(
+					new Request(input, init),
+					project,
+					env,
+					"unused",
+					dependencies,
 				),
 			),
 		);
@@ -139,19 +131,19 @@ describe("signed project broker MFA boundary", () => {
 		expect(response.status).toBe(200);
 		expect(native.verify).toHaveBeenCalledOnce();
 		const args = native.verify.mock.calls[0]!;
-		expect(args[2]).toEqual({
+		expect(args[0]).toEqual({
 			clientId: "stored-broker",
 			slug: project.slug,
 			origin,
 		});
-		expect(args[3]).toEqual({
+		expect(args[1]).toEqual({
 			code: "123456",
 			method: "totp",
 			ticket: "a".repeat(64),
 			binding: "b".repeat(64),
 		});
-		expect(args[4].get("x-real-ip")).toBe("192.0.2.41");
-		expect(args[4].get("cookie")).not.toMatch(/platform-secret|foreign-secret/);
+		expect(args[2].get("x-real-ip")).toBe("192.0.2.41");
+		expect(args[2].get("cookie")).not.toMatch(/platform-secret|foreign-secret/);
 	});
 });
 

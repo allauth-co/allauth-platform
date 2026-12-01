@@ -2,9 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 import { JWTExpired } from "jose/errors";
 import type { PoolClient } from "pg";
-import type { ControlEventInput } from "../control/types";
 import { DatabaseError } from "pg";
 import * as z from "zod";
+import type { ControlEventInput } from "../control/types";
+import { credentialRoute } from "./credential-realm";
 import type {
 	ProjectAccountAuthority,
 	ProjectAccountLinkOptions,
@@ -100,7 +101,7 @@ export function createOwnedProjectEmailChange(
 	const links = createProjectAccountLinks(options);
 	const store = createProjectEngineStore(
 		options.database,
-		options.project.schemaName,
+		credentialRoute(options.project, options.basePath),
 	);
 	if (options.signingSecret.length < 32)
 		throw new Error("Invalid email change signing secret.");

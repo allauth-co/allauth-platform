@@ -5,7 +5,8 @@ import {
 	timingSafeEqual,
 } from "node:crypto";
 import type { PoolClient } from "pg";
-import { checkedProjectSchema } from "./validation";
+import type { CredentialNamespace } from "./credential-realm";
+import { credentialSchema } from "./credential-realm";
 
 export type ProjectEmailOtpPurpose =
 	| "email-verification"
@@ -29,8 +30,10 @@ function digest(code: string) {
 }
 
 /** Use the installed realm's native SHA-256 proof rows and three-attempt budget. */
-export function createOwnedProjectEmailOtpProof(schemaName: string) {
-	const schema = checkedProjectSchema(schemaName);
+export function createOwnedProjectEmailOtpProof(
+	schemaName: CredentialNamespace,
+) {
+	const schema = credentialSchema(schemaName);
 
 	async function lock(client: PoolClient, identifier: string) {
 		await client.query(

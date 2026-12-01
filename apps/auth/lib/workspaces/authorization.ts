@@ -1,9 +1,9 @@
-import { APIError } from "better-auth";
 import type { Pool, PoolClient } from "pg";
 import { authPolicyRepository } from "../auth-policy/storage";
 import type { AuthEnvironment } from "../configuration";
 import { rolesInclude } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
+import { httpError, isHttpError } from "../http-error";
 import { createPlatformIssuerSessionReader } from "../platform-issuer-session";
 import type { Project } from "../projects/registry";
 import { projectRegistryPool } from "../projects/registry";
@@ -19,14 +19,14 @@ export async function requireWorkspacePrincipal(
 	headers: Headers,
 	env: AuthEnvironment,
 ): Promise<ControlPrincipal> {
-	if (headers.has("authorization")) throw new APIError("FORBIDDEN");
-	if (!headers.has("cookie")) throw new APIError("UNAUTHORIZED");
+	if (headers.has("authorization")) throw httpError("FORBIDDEN");
+	if (!headers.has("cookie")) throw httpError("UNAUTHORIZED");
 	const database = projectRegistryPool(env);
 	const principal = await createPlatformIssuerSessionReader(env)(
 		headers,
 		database,
 	);
-	if (!principal) throw new APIError("UNAUTHORIZED");
+	if (!principal) throw httpError("UNAUTHORIZED");
 	if (
 		!principal.user.emailVerified ||
 		principal.user.banned ||
@@ -34,10 +34,10 @@ export async function requireWorkspacePrincipal(
 		principal.user.isAnonymous ||
 		principal.user.directoryDisabled
 	)
-		throw new APIError("FORBIDDEN");
+		throw httpError("FORBIDDEN");
 	const { policy } = await authPolicyRepository(database).read("platform");
 	if (policy.mfaMode === "required" && !principal.user.twoFactorEnabled)
-		throw new APIError("FORBIDDEN");
+		throw httpError("FORBIDDEN");
 	return {
 		user: {
 			id: principal.user.id,
@@ -61,7 +61,7 @@ export async function storedWorkspacePrincipal(
 		principal.user.banned ||
 		principal.session.impersonatedBy
 	)
-		throw new APIError("FORBIDDEN");
+		throw httpError("FORBIDDEN");
 	const stored = (
 		await database.query<StoredPrincipal>(
 			'SELECT u.id,u.role FROM public."user" u JOIN public.session s ON s."userId"=u.id WHERE u.id=$1 AND s.id=$2 AND s."userId"=$1 AND s."expiresAt">NOW() AND s."impersonatedBy" IS NULL AND u."emailVerified"=true AND COALESCE(u.banned,false)=false AND COALESCE(u."directoryDisabled",false)=false AND COALESCE(u."isAnonymous",false)=false',
@@ -69,7 +69,7 @@ export async function storedWorkspacePrincipal(
 		)
 	).rows[0];
 	if (!stored || principal.session.userId !== stored.id)
-		throw new APIError("FORBIDDEN");
+		throw httpError("FORBIDDEN");
 	return { platformAdmin: rolesInclude(stored.role, "admin") };
 }
 /** Platform directory reads require an admitted root session and a current stored platform-admin role. */
@@ -79,7 +79,7 @@ export async function requirePlatformDirectoryAdmin(
 ): Promise<ControlPrincipal> {
 	const principal = await requireWorkspacePrincipal(headers, env);
 	const { platformAdmin } = await storedWorkspacePrincipal(principal, env);
-	if (!platformAdmin) throw new APIError("FORBIDDEN");
+	if (!platformAdmin) throw httpError("FORBIDDEN");
 	return principal;
 }
 /** A workspace identifier is only a lookup key; membership grants authority. */
@@ -107,7 +107,7 @@ export async function requireWorkspaceActor(
 		)
 	).rows[0];
 	if (!workspace)
-		throw new APIError("NOT_FOUND", { message: "Workspace not found." });
+		throw httpError("NOT_FOUND", { message: "Workspace not found." });
 	if (authority.platformAdmin)
 		return {
 			principal,
@@ -126,7 +126,7 @@ export async function requireWorkspaceActor(
 		!member ||
 		(options.manage !== false && member.role === "member")
 	)
-		throw new APIError("FORBIDDEN");
+		throw httpError("FORBIDDEN");
 	return { principal, workspace, role: member.role, platformAdmin: false };
 }
 /** Selected-project console authority is a real root session with fresh workspace ownership. */
@@ -140,7 +140,7 @@ export async function projectAdministrator(
 		await requireWorkspaceActor(principal, project.workspaceId, env);
 		return principal;
 	} catch (error) {
-		if (error instanceof APIError) return null;
+		if (isHttpError(error)) return null;
 		throw error;
 	}
 }
@@ -157,7 +157,7 @@ export async function assertWorkspaceAccountDeletion(
 		)
 	).rows.length;
 	if (orphaned)
-		throw new APIError("CONFLICT", {
+		throw httpError("CONFLICT", {
 			message: "Transfer workspace ownership before deleting this account.",
 		});
 }

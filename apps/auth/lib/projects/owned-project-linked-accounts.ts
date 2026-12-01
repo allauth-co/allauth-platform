@@ -5,7 +5,13 @@ import type { ProjectUser } from "./owned-project-engine-store";
 import { createProjectEngineStore } from "./owned-project-engine-store";
 import { checkedProjectSchema } from "./validation";
 
-const supportedProvider = z.enum(["allauth", "google", "microsoft", "apple"]);
+const supportedProvider = z.enum([
+	"allauth",
+	"google",
+	"github",
+	"microsoft",
+	"apple",
+]);
 const oneDay = 86_400_000;
 
 export const ownedProjectOAuthUnlinkInput = z

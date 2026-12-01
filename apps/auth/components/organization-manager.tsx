@@ -1,17 +1,17 @@
 "use client";
 
-import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
-import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { authClient } from "@/lib/auth-client";
+import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 import { errorMessage } from "@/lib/shared";
 import type { AllAuthClient } from "@/sdk/client";
 import {
 	selectHostedOrganization,
 	useHostedOrganizationClient,
 } from "./hosted-organization-client";
+import { Button } from "./ui/button";
 import {
 	Card,
 	CardContent,
@@ -21,17 +21,12 @@ import {
 } from "./ui/card";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
-import { Button } from "./ui/button";
 
 type Result = { error?: { message?: string } | null };
 const MEMBER_PAGE_SIZE = 25;
 export function OrganizationManager() {
 	const hosted = useHostedOrganizationClient();
-	return hosted ? (
-		<HostedOrganizationManager client={hosted} />
-	) : (
-		<LegacyOrganizationManager />
-	);
+	return hosted ? <HostedOrganizationManager client={hosted} /> : null;
 }
 
 function HostedOrganizationManager({ client }: { client: AllAuthClient }) {
@@ -46,25 +41,13 @@ function HostedOrganizationManager({ client }: { client: AllAuthClient }) {
 	);
 }
 
-function LegacyOrganizationManager() {
-	const { data: session } = authClient.useSession();
-	return (
-		<OrganizationManagerBody
-			organizationClient={authClient.organization}
-			session={session}
-		/>
-	);
-}
-
 function OrganizationManagerBody({
 	organizationClient,
 	session,
 	sessionPending,
 	hosted,
 }: {
-	organizationClient:
-		| AllAuthClient["organization"]
-		| typeof authClient.organization;
+	organizationClient: AllAuthClient["organization"];
 	session: {
 		user: { id: string };
 		session: { activeOrganizationId?: string | null };
@@ -523,7 +506,9 @@ function OrganizationManagerBody({
 										{roleChoices
 											.filter((role) => role !== "owner")
 											.map((role) => (
-										<AppSelectOption key={role} value={role}>{role}</AppSelectOption>
+												<AppSelectOption key={role} value={role}>
+													{role}
+												</AppSelectOption>
 											))}
 									</AppSelect>
 									<Button disabled={busy}>Invite member</Button>
@@ -712,9 +697,14 @@ function OrganizationManagerBody({
 												onValueChange={(selection) => setTeamUserId(selection)}
 												className="bg-background border rounded-md px-3 flex-1"
 											>
-												<AppSelectOption value="">Select a member from this page</AppSelectOption>
+												<AppSelectOption value="">
+													Select a member from this page
+												</AppSelectOption>
 												{members.data?.members.map((person) => (
-													<AppSelectOption value={person.userId} key={person.id}>
+													<AppSelectOption
+														value={person.userId}
+														key={person.id}
+													>
 														{person.user.email}
 													</AppSelectOption>
 												))}

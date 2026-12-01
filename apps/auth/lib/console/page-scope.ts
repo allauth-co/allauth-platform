@@ -1,7 +1,7 @@
-import { APIError } from "better-auth";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { withAuth } from "../auth";
+import { getAuthEnvironment } from "../auth-environment";
+import { httpError, isHttpError } from "../http-error";
 import { getProject } from "../projects/registry";
 import { projectSlug } from "../projects/validation";
 import {
@@ -22,19 +22,18 @@ export async function requireConsolePageScope(
 	const project = value as string | undefined;
 	const requestHeaders = await headers();
 	try {
-		return await withAuth(async (_instance, env) => {
-			const principal = await requireWorkspacePrincipal(requestHeaders, env);
-			if (project !== undefined) {
-				const selected = await getProject(project, env);
-				await requireWorkspaceActor(principal, selected.workspaceId, env);
-				return { env, selected };
-			}
-			if (!(await storedWorkspacePrincipal(principal, env)).platformAdmin)
-				throw new APIError("FORBIDDEN");
-			return { env, selected: undefined };
-		});
+		const env = await getAuthEnvironment();
+		const principal = await requireWorkspacePrincipal(requestHeaders, env);
+		if (project !== undefined) {
+			const selected = await getProject(project, env);
+			await requireWorkspaceActor(principal, selected.workspaceId, env);
+			return { env, selected };
+		}
+		if (!(await storedWorkspacePrincipal(principal, env)).platformAdmin)
+			throw httpError("FORBIDDEN");
+		return { env, selected: undefined };
 	} catch (error) {
-		if (!(error instanceof APIError)) throw error;
+		if (!isHttpError(error)) throw error;
 		if (error.statusCode === 401)
 			redirect("/sign-in?callbackUrl=%2Fadmin%2Fworkspaces");
 		if ([400, 403, 404].includes(error.statusCode))

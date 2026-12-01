@@ -2,8 +2,8 @@
 // @vitest-environment-options {"url":"https://accounts.profile-fixture.example"}
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, createElement } from "react";
 import type { ComponentProps } from "react";
+import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiKeys } from "@/components/api-keys";
@@ -15,11 +15,6 @@ const native = vi.hoisted(() => ({
 	create: vi.fn(),
 	delete: vi.fn(),
 	config: { emailPassword: true, email: true, apiKeys: true },
-}));
-vi.mock("@/lib/auth-client", () => ({
-	authClient: {
-		apiKey: { list: native.list, create: native.create, delete: native.delete },
-	},
 }));
 vi.mock("@/lib/configuration-client", () => ({
 	useConfiguration: () => ({ data: native.config, isPending: false }),

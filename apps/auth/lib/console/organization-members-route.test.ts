@@ -59,23 +59,15 @@ describe("organization member directory route", () => {
 		handlers.execute.mockResolvedValue(memberPage);
 	});
 
-	it("authorizes before reading the selected native instance's member directory", async () => {
-		handlers.projectConsole.mockImplementation((_slug, dispatch) =>
-			dispatch(undefined, handlers.native, {}, { workspaceId: "workspace" }),
-		);
+	it("authorizes against the platform directory before reading its members", async () => {
 		const request = new Request(
-			"https://allauth.example/api/admin/organizations/selected/members?project=development&teamId=chosen-team&search=alice&offset=25",
+			"https://allauth.example/api/admin/organizations/selected/members",
 		);
 		const response = await GET(request, context);
 		expect(response.status).toBe(200);
-		expect(handlers.selectWorkspace).toHaveBeenCalledWith("workspace");
-		expect(handlers.authorize).toHaveBeenCalledWith(
-			handlers.instance,
-			request.headers,
-		);
-		expect(handlers.connect).toHaveBeenCalledWith(handlers.instance);
+		expect(handlers.authorize).toHaveBeenCalledWith(request.headers, {});
 		expect(handlers.execute).toHaveBeenCalledWith(
-			handlers.database,
+			expect.anything(),
 			request,
 			expect.any(Function),
 			"platform-owner",
@@ -83,16 +75,12 @@ describe("organization member directory route", () => {
 			"native",
 			"members",
 		);
+		expect(handlers.projectConsole).not.toHaveBeenCalled();
 	});
 	it("delegates to the selected project engine without opening a native instance", async () => {
 		handlers.manage.mockResolvedValue(memberPage);
 		handlers.projectConsole.mockImplementation((_slug, dispatch) =>
-			dispatch(
-				handlers.manage,
-				handlers.native,
-				{},
-				{ workspaceId: "workspace" },
-			),
+			dispatch(handlers.manage, {}, { workspaceId: "workspace" }),
 		);
 		const request = new Request(
 			"https://allauth.example/api/admin/organizations/selected/members?project=development",

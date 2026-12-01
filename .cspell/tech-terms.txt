@@ -84,3 +84,12 @@ styl
 vbscript
 unvalidated
 describedby
+btrim
+createdb
+isready
+plpgsql
+tgenabled
+tgfoid
+tgname
+tgrelid
+xact

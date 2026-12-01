@@ -38,6 +38,19 @@ export function oauthBrowserReturnPath(value: unknown) {
 	}
 }
 
+/** Normalize account-form links back into the query validated by the platform issuer. */
+export function platformSignInQuery(input: { toString(): string }) {
+	const query = new URLSearchParams(input.toString());
+	if (query.has("client_id")) return query;
+	const nested = oauthBrowserReturnPath(
+		query.get("returnTo") ?? query.get("callbackUrl"),
+	);
+	if (nested) return new URL(nested, "https://allauth.invalid").searchParams;
+	if (!query.has("callbackUrl") && query.has("returnTo"))
+		query.set("callbackUrl", query.get("returnTo")!);
+	return query;
+}
+
 export async function submitOAuthBrowserAction(
 	action: "continue" | "consent",
 	query: string | { toString(): string },
