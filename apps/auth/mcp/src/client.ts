@@ -1,5 +1,5 @@
 import { publicError, requestError, retryAfterMs } from "./errors.js";
-import { credentialFilePath, loadCredentials, readPrivateFile, validateCookie } from "./credentials.js";
+import { claimSessionRenewal, credentialFilePath, loadCredentials, readPrivateFile, validateCookie } from "./credentials.js";
 
 export interface RequestInput {
 	method: string;
@@ -100,7 +100,8 @@ export async function createClient(options: ClientOptions = {}): Promise<AllAuth
 		try { value = await readPrivateFile(cookieFile); }
 		catch { throw publicError("The configured AllAuth cookie file cannot be read. Use a regular private file (chmod 600) with a Cookie request header."); }
 	}
-	if (!value) value = await loadCredentials(baseURL, credentialFilePath(options.credentialsFile));
+	const storedPath = value ? undefined : credentialFilePath(options.credentialsFile);
+	if (storedPath) value = await loadCredentials(baseURL, storedPath);
 	if (!value) throw publicError("No AllAuth session is configured. Run allauth-mcp login, or configure ALLAUTH_COOKIE_FILE.");
 	const cookie = validateCookie(value);
 	return {
@@ -111,7 +112,21 @@ export async function createClient(options: ClientOptions = {}): Promise<AllAuth
 			if (url.origin !== baseURL || !allowedPath(url.pathname)) throw publicError("This request is outside the AllAuth management API allowlist.");
 			for (const [key, entry] of Object.entries(input.query || {})) if (entry !== undefined) url.searchParams.set(key, String(entry));
 			const multipart = input.body instanceof FormData;
-			return fetchJSON(url, { method: input.method, headers: { Accept: "application/json", ...(!multipart ? { "Content-Type": "application/json" } : {}), Cookie: cookie, Origin: baseURL }, ...(input.body === undefined ? {} : { body: multipart ? input.body as FormData : JSON.stringify(input.body) }) }, options);
+			const result = await fetchJSON(url, { method: input.method, headers: { Accept: "application/json", ...(!multipart ? { "Content-Type": "application/json" } : {}), Cookie: cookie, Origin: baseURL }, ...(input.body === undefined ? {} : { body: multipart ? input.body as FormData : JSON.stringify(input.body) }) }, options);
+			if (storedPath && url.pathname !== "/api/health") {
+				try {
+					if (await claimSessionRenewal(baseURL, storedPath, cookie)) {
+						// The issuer extends the same session row only when its policy allows.
+						// There is no token exchange, cookie replacement or management retry.
+						const response = await (options.fetch || globalThis.fetch)(new URL("/api/auth/get-session", baseURL), {
+							method: "GET", headers: { Accept: "application/json", Cookie: cookie, Origin: baseURL },
+							redirect: "error", signal: AbortSignal.timeout(Math.min(Math.ceil(options.timeoutMs ?? 2000), 2000)),
+						});
+						void response.body?.cancel().catch(() => undefined);
+					}
+				} catch { /* Renewal is best-effort after the management operation completed. */ }
+			}
+			return result;
 		},
 	};
 }
