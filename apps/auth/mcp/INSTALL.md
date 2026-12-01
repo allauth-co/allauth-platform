@@ -21,6 +21,8 @@ Keep the terminal open while you approve the device in your browser. If AllAuth 
 
 If the terminal MFA step is interrupted, run `login` again with the same service URL to resume the pending challenge for up to ten minutes. To request a fresh browser approval, run `login --restart`. The pending MFA challenge uses a separate private file and can only complete the MFA verification step. If the connection drops after the MFA challenge headers arrive, the CLI continues with that challenge. If the server has consumed the grant and the entire response was lost, run `login` for a new approval.
 
+After a successful management request using the private login store, the CLI checks the same signed session with AllAuth at most once per five-minute window. The server may extend a remembered, still-valid session under its configured policy. An idle CLI sends no renewal requests. Expiry and revocation still require a new login. Public health checks and externally supplied cookies do not trigger renewal. A temporary renewal failure leaves the completed operation intact.
+
 Device login requires the accompanying AllAuth server integration to be deployed. Source changes alone do not establish that a running service supports it. If the device exchange does not return the signed management session, the CLI saves nothing; deploy the matching server version and sign in again.
 
 For an account with an AllAuth email/password credential, choose terminal-only login explicitly:

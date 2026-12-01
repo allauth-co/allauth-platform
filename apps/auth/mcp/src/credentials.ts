@@ -83,6 +83,33 @@ async function writePrivateFile(path: string, data: unknown): Promise<void> {
 	} finally { await unlink(temporary).catch(() => undefined); }
 }
 
+/**
+ * Elect a single active CLI to check a saved session in each five-minute window.
+ * The empty marker holds no credential and survives process restarts.
+ */
+export async function claimSessionRenewal(origin: string, path: string, cookie: string): Promise<boolean> {
+	const directory = dirname(path);
+	const prefix = `.allauth-renew-${sha256(`${path}\0${origin}`).slice(0, 32)}-`;
+	const window = Math.floor(Date.now() / 300_000);
+	const marker = join(directory, `${prefix}${window}`);
+	let handle;
+	try {
+		handle = await open(marker, "wx", 0o600);
+	} catch (error) {
+		if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") return false;
+		throw error;
+	}
+	await handle.close();
+	for (const name of await readdir(directory)) {
+		if (!name.startsWith(prefix)) continue;
+		const suffix = name.slice(prefix.length);
+		if (/^\d+$/.test(suffix) && Number(suffix) < window)
+			await unlink(join(directory, name)).catch(() => undefined);
+	}
+	// Logout or another login can finish while a management operation is in flight.
+	return (await loadCredentials(origin, path)) === cookie;
+}
+
 /** Atomically save a complete management session, indexed by its exact origin. */
 export async function saveCredentials(origin: string, cookie: string, path = credentialFilePath()): Promise<void> {
 	const store = await readStore(path);
