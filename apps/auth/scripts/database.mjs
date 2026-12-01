@@ -82,3 +82,11 @@ try {
 	client.release();
 	await pool.end();
 }
+
+// Release the migration lock and connection before collecting optional deployment evidence.
+try {
+	const { logDeploymentAuthReceipt } = await import("./deployment-auth-receipt.mjs");
+	await logDeploymentAuthReceipt(undefined, process.env);
+} catch {
+	console.warn('{"event":"allauth.deployment.auth-inventory","status":"unavailable"}');
+}

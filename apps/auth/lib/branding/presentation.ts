@@ -26,6 +26,7 @@ export function applicationMetadata(branding: AllAuthPublicBranding | null): Met
 	const icon = branding?.faviconUrl ?? "/favicon.ico";
 	return {
 		applicationName: name,
+		...(!branding ? { manifest: "/favicon/site.webmanifest?v=allauth-1" } : {}),
 		title: { template: `%s | ${name}`, default: name },
 		description: "Secure identity, access and organization management.",
 		metadataBase: new URL("https://allauth.co"),

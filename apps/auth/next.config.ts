@@ -16,6 +16,12 @@ const nextConfig: NextConfig = {
 		"/api/health": ["./migrations/*.sql"],
 		"/api/admin/projects": ["./migrations/*.sql"],
 	},
+	async rewrites() {
+		return [
+			{ source: "/_og.png", destination: "/og.png" },
+			{ source: "/__og.png", destination: "/og.png" },
+		];
+	},
 	images: { unoptimized: true },
 };
 

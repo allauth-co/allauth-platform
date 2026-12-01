@@ -1,7 +1,15 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { History, Palette, PencilLine, Scale, Search } from "lucide-react";
+import {
+	BookOpen,
+	History,
+	Palette,
+	PencilLine,
+	Scale,
+	Search,
+	Server,
+} from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -21,6 +29,8 @@ import {
 	AccordionTrigger,
 } from "../ui/accordion";
 import LogoContextMenu from "./logo-context-menu";
+
+const allAuthSignInUrl = "https://allauth.co/sign-in";
 
 function AllAuthWordmark() {
 	return (
@@ -61,36 +71,6 @@ interface ProductItem {
 	BgPattern?: React.FC<{ className?: string }>;
 	bgPatternClassName?: string;
 }
-
-const FrameworkLogoIcon: React.FC<{ className?: string }> = ({ className }) => (
-	<svg
-		viewBox="0 0 30 45"
-		fill="currentColor"
-		className={`${className ?? ""} rotate-12`}
-		aria-hidden="true"
-	>
-		<path
-			fillRule="evenodd"
-			clipRule="evenodd"
-			d="M0 0H15V15H30V30H15V45H0V30V15V0Z"
-		/>
-	</svg>
-);
-
-const InfraLogoIcon: React.FC<{ className?: string }> = ({ className }) => (
-	<svg
-		viewBox="30 0 30 45"
-		fill="currentColor"
-		className={`${className ?? ""} -rotate-12`}
-		aria-hidden="true"
-	>
-		<path
-			fillRule="evenodd"
-			clipRule="evenodd"
-			d="M45 30V15H30V0H45H60V15V30V45H45H30V30H45Z"
-		/>
-	</svg>
-);
 
 const CommunityIcon: React.FC<{ className?: string }> = ({ className }) => (
 	<svg
@@ -254,7 +234,7 @@ const products: ProductItem[] = [
 			"The TypeScript auth library. Plugins, adapters, and 20+ social providers.",
 		href: "/docs/introduction",
 		activatesTab: false,
-		Icon: FrameworkLogoIcon,
+		Icon: BookOpen,
 		Pattern: VerticalLinesPattern,
 		patternClassName:
 			"absolute inset-0 w-full h-full text-primary/10 pointer-events-none [mask-image:linear-gradient(to_left,black_0%,transparent_40%)]",
@@ -266,7 +246,7 @@ const products: ProductItem[] = [
 			"Dashboard, audit logs, security detection, SSO, and abuse protection.",
 		href: "/pricing",
 		activatesTab: true,
-		Icon: InfraLogoIcon,
+		Icon: Server,
 		Pattern: VerticalLinesPattern,
 		patternClassName:
 			"absolute inset-0 w-full h-full text-primary/10 pointer-events-none [mask-image:linear-gradient(to_left,black_0%,transparent_40%)]",
@@ -955,7 +935,7 @@ export function StaggeredNavFiles() {
 						className="flex items-stretch shrink-0"
 					>
 						<a
-							href="https://dash.better-auth.com/sign-in"
+							href={allAuthSignInUrl}
 							className="flex items-center cursor-pointer gap-1.5 px-5 py-3 bg-foreground text-background hover:opacity-90 transition-colors duration-150"
 						>
 							<span className="font-mono text-xs uppercase tracking-wider">
@@ -1092,7 +1072,7 @@ export function StaggeredNavFiles() {
 
 							<div className="shrink-0 border-t border-foreground/[0.06] bg-background px-5 py-4">
 								<a
-									href="https://dash.better-auth.com/sign-in"
+									href={allAuthSignInUrl}
 									onClick={() => setMobileNavigationView("closed")}
 									className="flex items-center justify-center gap-1.5 w-full py-3 bg-foreground text-background font-mono text-sm uppercase tracking-wider transition-opacity hover:opacity-90"
 								>

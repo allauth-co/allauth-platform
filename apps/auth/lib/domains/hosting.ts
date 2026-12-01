@@ -208,6 +208,35 @@ export async function withPortalAuthEngine<T>(
 	);
 }
 
+/** Verify the portal binding before dispatching a platform or hosted project HTTP request. */
+export async function withPortalAuthDispatch<T>(
+	request: Request,
+	callback: (
+		dispatch: AuthEngine["dispatch"],
+		env: AuthEnvironment,
+		request: Request,
+		binding: HostedBinding | null,
+	) => Promise<T>,
+): Promise<T> {
+	const { env, request: bound, binding } = await bindPortalRequest(request, true);
+	if (!binding) {
+		const { dispatchPlatformRequest } = await import("../platform-auth-dispatch");
+		return callback(
+			(input) => dispatchPlatformRequest(input, env),
+			env,
+			bound,
+			null,
+		);
+	}
+	return withHostedProjectAuthEngine(
+		binding.project,
+		binding.hostname,
+		(engine, environment) =>
+			callback((input) => engine.dispatch(input), environment, bound, binding),
+		env,
+	);
+}
+
 /** Preserve the platform issuer across ingress aliases and resolve project metadata under its writer lease. */
 export async function readPortalIssuerMetadata(
 	request: Request,

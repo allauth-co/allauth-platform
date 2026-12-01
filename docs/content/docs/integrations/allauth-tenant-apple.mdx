@@ -3,7 +3,7 @@ title: Environment-owned Sign in with Apple
 description: Configure a direct Apple provider for one exact AllAuth application environment.
 ---
 
-AllAuth uses Better Auth's native `apple` provider. Apple is advertised to the embedded SDK and hosted sign-in UI only when the selected environment has its own server configuration. There is no platform credential fallback, shared Apple broker, or public signing material.
+Apple is advertised to the embedded SDK and hosted sign-in UI only when the selected environment has its own server configuration. There is no platform credential fallback, shared Apple broker, or public signing material.
 
 Apple is part of the standard AllAuth setup alongside Google and Microsoft. New applications use the shared SDK's `SignIn` and `SignUp` components without a manually maintained provider list. Include Apple Services ID registration, HTTPS callbacks and private-relay email checks when preparing each new environment. Existing applications must install the matching SDK to receive the Apple button and callback support.
 

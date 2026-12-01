@@ -1,0 +1,5 @@
+{
+  "minimumSeconds": 900,
+  "maximumSeconds": 2592000,
+  "defaultSeconds": 604800
+}

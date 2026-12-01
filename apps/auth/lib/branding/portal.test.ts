@@ -101,7 +101,7 @@ describe("hosted application branding boundary", () => {
 		expect(await portalBranding(new Headers({ host: "alpha.example" }))).toBeNull();
 		expect(mocks.withHeaders).not.toHaveBeenCalled();
 		expect(mocks.read).not.toHaveBeenCalled();
-		expect(applicationMetadata(null)).toMatchObject({ applicationName: "AllAuth", icons: { icon: "/favicon.ico", apple: "/apple-icon.png" } });
+		expect(applicationMetadata(null)).toMatchObject({ applicationName: "AllAuth", manifest: "/favicon/site.webmanifest?v=allauth-1", icons: { icon: "/favicon.ico", apple: "/apple-icon.png" } });
 	});
 
 	it("requires portal proof validation for hosted tab metadata and propagates rejected proofs", async () => {
@@ -121,6 +121,7 @@ describe("hosted application branding boundary", () => {
 
 	it("sets application tab metadata with a safe fallback when no favicon exists", () => {
 		expect(applicationMetadata(brand)).toMatchObject({ applicationName: brand.name, title: { default: brand.name }, icons: { icon: asset, shortcut: asset, apple: asset } });
+		expect(applicationMetadata(brand)).not.toHaveProperty("manifest");
 		expect(applicationMetadata({ ...brand, faviconUrl: null })).toMatchObject({ applicationName: brand.name, icons: { icon: "/favicon.ico", shortcut: "/favicon.ico" } });
 		expect(applicationMetadata({ ...brand, faviconUrl: asset.replace(".png", ".ico") }).icons).not.toHaveProperty("apple");
 	});

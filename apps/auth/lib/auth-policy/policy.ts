@@ -1,4 +1,5 @@
 import * as z from "zod";
+import sessionLifetime from "./session-lifetime.json";
 import { defaultPasswordPolicy, passwordPolicySchema } from "./password";
 
 /** An opt-in callback is an exact SDK route, never an arbitrary redirect destination. */
@@ -61,8 +62,8 @@ export const authPolicySchema = z
 		sessionExpiresInSeconds: z
 			.number()
 			.int()
-			.min(900)
-			.max(30 * 86400),
+			.min(sessionLifetime.minimumSeconds)
+			.max(sessionLifetime.maximumSeconds),
 		mfaMode: z.enum(["optional", "required"]),
 		organizationCreation: z.enum(["verified-users", "admins-only", "disabled"]),
 		supportAccess: z
@@ -90,7 +91,7 @@ export const defaultAuthPolicy: AuthPolicy = {
 	signUpEnabled: true,
 	requireEmailVerification: true,
 	passwordPolicy: { ...defaultPasswordPolicy },
-	sessionExpiresInSeconds: 604800,
+	sessionExpiresInSeconds: sessionLifetime.defaultSeconds,
 	mfaMode: "optional",
 	organizationCreation: "verified-users",
 };

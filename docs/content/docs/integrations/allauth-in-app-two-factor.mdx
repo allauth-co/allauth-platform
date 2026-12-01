@@ -41,7 +41,7 @@ export default function SignInPage() {
 
 `signInUrl` must be a local public page without a query or fragment. Keep `/api/allauth/broker-two-factor/accept` and `/api/allauth/broker-two-factor/verify` reachable through the proxy. Neither the sign-in page nor these routes may require an authenticated application session.
 
-Enable this option with a compatible SDK, the standard proxy base path, and a sign-in form that handles the broker challenge. Apps still using the SDK v1 Better Auth UI registry wrapper can continue using hosted MFA or follow the [SDK v2 upgrade guide](https://allauth.co/sdk/quickstart#upgrade) to adopt the first-party sign-in component. Hosted application portals, unrelated OAuth clients and direct application-owned Google providers retain their existing flows.
+Enable this option with a compatible SDK, the standard proxy base path, and a sign-in form that handles the broker challenge. Apps still using the SDK v1 UI registry wrapper can continue using hosted MFA or follow the [SDK v2 upgrade guide](https://allauth.co/sdk/quickstart#upgrade) to adopt the first-party sign-in component. Hosted application portals, unrelated OAuth clients and direct application-owned Google providers retain their existing flows.
 
 ## Sign-in behaviour
 

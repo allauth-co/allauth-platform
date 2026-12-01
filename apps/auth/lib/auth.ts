@@ -80,9 +80,14 @@ import { extraServerPlugins } from "./features/server";
 import { legacyAuthEngine } from "./legacy-auth-engine";
 import { productionTwoFactor } from "./mfa";
 import {
+	disabledAuthPaths,
+	dispatchPlatformRequest,
+} from "./platform-auth-dispatch";
+import {
 	currentPlatformIssuer,
 	withPlatformIssuerRuntime,
 } from "./platform-issuer-runtime";
+import type { PlatformIssuerWriterState } from "./platform-issuer-writer-lease";
 import { platformIssuerWriterConnectionOptions } from "./platform-issuer-writer-lease";
 import { postgresDatabase } from "./postgres-database";
 import {
@@ -322,7 +327,7 @@ export function createAuthOptions(
 		secret: setting(env, "BETTER_AUTH_SECRET"),
 		database,
 		onAPIError: { errorURL: `${brokerOrigin}/auth-error` },
-		disabledPaths: ["/token", "/two-factor/send-otp", "/two-factor/verify-otp"],
+		disabledPaths: [...disabledAuthPaths],
 		trustedOrigins: realm
 			? [
 					url,
@@ -1254,48 +1259,47 @@ export function withAuthEngine<T>(
 	});
 }
 
-/** Admit the platform HTTP operation before it can enter native or AllAuth OAuth code. */
+/** Reuse a legacy engine already opened by a compatibility caller. */
 export function dispatchPlatformAuth(
 	request: Request,
 	instance: Auth,
 	env: AuthEnvironment,
 ): Promise<Response> {
-	return withPlatformIssuerRuntime(env, async ({ state, candidate }) => {
-		const incoming = new URL(request.url);
-		const canonical = authOrigin(env);
-		const bound =
-			incoming.origin === canonical
-				? request
-				: new Request(
-						`${canonical}${incoming.pathname}${incoming.search}`,
-						request,
-					);
-		const device = await candidate?.dispatchDevice(bound);
-		if (device?.kind === "response") return device.response;
-		const response = await candidate?.dispatch(bound);
-		if (response) return response;
-		if (state.writer !== "legacy" || state.revision === 0)
-			return instance.handler(request);
-		const connectionString =
-			env.HYPERDRIVE?.connectionString || setting(env, "DATABASE_URL");
-		const pool = new Pool({
-			connectionString,
-			max: 2,
-			connectionTimeoutMillis: 10_000,
-			options: platformIssuerWriterConnectionOptions(state),
-		});
-		try {
-			const { policy } = await readAuthPolicy("platform", env);
-			return await createAuth(
-				postgresDatabase(pool),
-				env,
-				undefined,
-				policy,
-			).handler(request);
-		} finally {
-			await pool.end();
-		}
+	return dispatchPlatformRequest(request, env, (input, environment, state) =>
+		dispatchLegacyPlatformAuth(input, environment, state, instance),
+	);
+}
+
+/** Preserve the rollback revision on legacy writes under the active platform issuer lease. */
+export async function dispatchLegacyPlatformAuth(
+	request: Request,
+	env: AuthEnvironment,
+	state: PlatformIssuerWriterState,
+	instance?: Auth,
+): Promise<Response> {
+	if (state.writer !== "legacy" || state.revision === 0)
+		return instance
+			? instance.handler(request)
+			: withAuth((legacy) => legacy.handler(request));
+	const connectionString =
+		env.HYPERDRIVE?.connectionString || setting(env, "DATABASE_URL");
+	const pool = new Pool({
+		connectionString,
+		max: 2,
+		connectionTimeoutMillis: 10_000,
+		options: platformIssuerWriterConnectionOptions(state),
 	});
+	try {
+		const { policy } = await readAuthPolicy("platform", env);
+		return await createAuth(
+			postgresDatabase(pool),
+			env,
+			undefined,
+			policy,
+		).handler(request);
+	} finally {
+		await pool.end();
+	}
 }
 
 const deferredAPI = new Proxy({} as Auth["api"], {
@@ -1309,8 +1313,11 @@ const deferredAPI = new Proxy({} as Auth["api"], {
 			});
 	},
 });
-const handler = (request: Request) =>
-	withAuthEngine((engine) => engine.dispatch(request));
+const handler = async (request: Request) =>
+	dispatchPlatformRequest(
+		request,
+		runtime.getStore()?.env ?? (await getAuthEnvironment()),
+	);
 export const auth = {
 	handler,
 	fetch: handler,

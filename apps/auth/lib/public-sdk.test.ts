@@ -40,6 +40,7 @@ describe("public SDK and platform release history", () => {
 
 	it("lists all immutable SDK archive URLs, source tags and exact checksums", () => {
 		const html = render(createElement(SdkPage));
+		expect(html).not.toMatch(/Better Auth/i);
 		expect(html.match(/<h1\b/g)).toHaveLength(1);
 		for (const release of sdkReleases) {
 			expect(html).toContain(`href="${release.downloadUrl}"`);

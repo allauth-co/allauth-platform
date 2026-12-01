@@ -13,7 +13,7 @@ WORKDIR /app
 
 RUN corepack enable && corepack prepare pnpm@11.1.1 --activate
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig*.json LICENSE.md ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig*.json LICENSE.md THIRD_PARTY_NOTICES.md ./
 COPY patches ./patches
 COPY packages ./packages
 RUN pnpm install --frozen-lockfile --store-dir=/pnpm/store \
@@ -71,6 +71,8 @@ WORKDIR /app/apps/auth
 COPY --from=build-input --chown=node:node /app/apps/auth/public ./public
 COPY --from=build-input --chown=node:node /app/apps/auth/migrations ./migrations
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/database.mjs ./scripts/database.mjs
+COPY --from=build-input --chown=node:node /app/apps/auth/scripts/deployment-auth-receipt.mjs ./scripts/deployment-auth-receipt.mjs
+COPY --from=build-input --chown=node:node /app/apps/auth/lib/auth-policy/session-lifetime.json ./lib/auth-policy/session-lifetime.json
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-writer.mjs ./scripts/project-engine-writer.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/platform-issuer-writer.mjs ./scripts/platform-issuer-writer.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/auth-engine-inventory.mjs ./scripts/auth-engine-inventory.mjs
@@ -81,7 +83,10 @@ COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-agent-replay-evidence.mjs ./scripts/project-agent-replay-evidence.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-agent-stored-admission.mjs ./scripts/project-agent-stored-admission.mjs
 COPY --from=build-input --chown=node:node /operator-node-modules/ ./scripts/node_modules/
-COPY --from=build-input --chown=node:node /app/LICENSE.md /app/LICENSE.md
+COPY --from=build-input --chown=node:node /app/LICENSE.md /app/THIRD_PARTY_NOTICES.md /app/
+COPY --from=build-input --chown=node:node /app/apps/auth/components/better-auth-ui/LICENSE /app/apps/auth/components/better-auth-ui/ATTRIBUTION.md ./components/better-auth-ui/
+COPY --from=build-input --chown=node:node /app/apps/auth/components/better-auth-ui/ui/LICENSE ./components/better-auth-ui/ui/
+COPY --from=build-input --chown=node:node /app/apps/auth/PLUGINS.md ./PLUGINS.md
 USER node
 EXPOSE 3000
 CMD ["node", "server.js"]
