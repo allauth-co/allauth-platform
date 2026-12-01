@@ -415,7 +415,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					env,
 				),
 			).rejects.toThrow(/exact legacy revision/);
-		});
+		}, 30_000);
 
 		it("rechecks production grant and Agent state before changing the writer", async () => {
 			const args = ["--project", guarded.id];

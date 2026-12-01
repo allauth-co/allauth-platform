@@ -39,6 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify self-host Compose configuration
+        run: node --test apps/auth/scripts/self-host-compose.test.mjs
       - name: Check out the pinned previous service for cross-release tests
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,7 +186,7 @@ jobs:
         run: pnpm exec vitest run --root docs --config vitest.config.ts components/landing/staggered-nav-files.test.tsx
       - name: Verify SDK and build service
         run: |
-          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs apps/auth/scripts/auth-engine-inventory.test.mjs apps/auth/scripts/deployment-auth-receipt.test.mjs apps/auth/scripts/self-host-compose.test.mjs
+          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs apps/auth/scripts/auth-engine-inventory.test.mjs apps/auth/scripts/deployment-auth-receipt.test.mjs
           pnpm --dir apps/auth check:sdk
           pnpm --dir apps/auth verify:sdk-artifact
           pnpm --dir apps/auth build
