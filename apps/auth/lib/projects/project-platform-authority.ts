@@ -1,3 +1,4 @@
+import { authPolicyRepository } from "../auth-policy/storage";
 import type { AuthEnvironment } from "../configuration";
 import { createPlatformIssuerSessionReader } from "../platform-issuer-session";
 import type { ProjectPlatformAuthority } from "./owned-project-runtime-factory";
@@ -10,12 +11,21 @@ export function createProjectPlatformAuthority(
 	return {
 		async readPrincipal(headers) {
 			if (headers.has("authorization") || !headers.has("cookie")) return null;
+			const database = projectRegistryPool(env);
 			const current = await createPlatformIssuerSessionReader(env)(
 				headers,
-				projectRegistryPool(env),
+				database,
 			);
 			if (!current) return null;
 			const { session, user } = current;
+			if (
+				!session.impersonatedBy &&
+				(!user.twoFactorEnabled || !user.emailVerified)
+			) {
+				const { policy } =
+					await authPolicyRepository(database).read("platform");
+				if (policy.mfaMode === "required") return null;
+			}
 			return {
 				session: {
 					id: session.id,

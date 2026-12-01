@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultAuthPolicy } from "../auth-policy/policy";
 import { createProjectPlatformAuthority } from "./project-platform-authority";
 import type { Project } from "./registry";
 
@@ -77,6 +78,48 @@ describe("project console platform authority", () => {
 			[token],
 		);
 		expect(openLegacy).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ emailVerified: true, twoFactorEnabled: false },
+		{ emailVerified: false, twoFactorEnabled: true },
+	])("rechecks current platform policy for a previously issued session with %o", async (enrollment) => {
+		const authority = createProjectPlatformAuthority(env);
+		const headers = new Headers({ cookie: cookie() });
+		const account = { rows: [{ ...row, ...enrollment }] };
+		query.mockResolvedValueOnce(account).mockResolvedValueOnce({ rows: [] });
+		await expect(authority.readPrincipal(headers)).resolves.toMatchObject({
+			session: { id: row.sessionId },
+		});
+		query.mockReset().mockResolvedValueOnce(account).mockResolvedValueOnce({
+			rows: [
+				{
+					version: 1,
+					updatedAt: new Date(),
+					policy: {
+						...defaultAuthPolicy,
+						signUpEnabled: false,
+						mfaMode: "required",
+					},
+				},
+			],
+		});
+		await expect(authority.readPrincipal(headers)).resolves.toBeNull();
+		expect(query).toHaveBeenLastCalledWith(
+			expect.stringContaining('"allauthAuthConfiguration"'),
+			["platform"],
+		);
+	});
+
+	it("propagates a policy storage failure before admitting an unenrolled session", async () => {
+		query
+			.mockResolvedValueOnce({ rows: [{ ...row, twoFactorEnabled: false }] })
+			.mockRejectedValueOnce(new Error("Policy unavailable"));
+		await expect(
+			createProjectPlatformAuthority(env).readPrincipal(
+				new Headers({ cookie: cookie() }),
+			),
+		).rejects.toThrow("Policy unavailable");
 	});
 
 	it("rejects missing, mismatched, unsigned, and mixed-authority credentials before reading the database", async () => {

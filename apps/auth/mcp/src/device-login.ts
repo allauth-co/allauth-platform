@@ -1,5 +1,6 @@
 import { request as requestHTTP } from "node:http";
 import { request as requestHTTPS } from "node:https";
+import { Readable } from "node:stream";
 import * as z from "zod";
 import { createClient, fetchJSON, normalizeBaseURL } from "./client.js";
 import {
@@ -234,39 +235,9 @@ const deviceFetch: typeof globalThis.fetch = async (input, init) => {
 					resolve(new Response(null, { status, headers }));
 					return;
 				}
-				const chunks: Uint8Array[] = [];
-				let size = 0;
-				incoming.on("data", (chunk: Uint8Array) => {
-					size += chunk.byteLength;
-					if (size > 16384) {
-						reject(
-							publicError(
-								"AllAuth device login returned an oversized protocol response.",
-							),
-						);
-						incoming.destroy();
-						request.destroy();
-					} else chunks.push(chunk);
-				});
-				incoming.on("error", reject);
-				incoming.on("aborted", () => {
-					reject(
-					requestError(
-							"AllAuth device login returned an incomplete protocol response.",
-						{ retryable: true },
-						),
-					);
-				});
-				incoming.on("end", () => {
-					if (size > 16384) return;
-					const bytes = new Uint8Array(size);
-					let offset = 0;
-					for (const chunk of chunks) {
-						bytes.set(chunk, offset);
-						offset += chunk.byteLength;
-					}
-					resolve(new Response(bytes, { status, headers }));
-				});
+				// Expose headers before consuming the bounded JSON body. One-time device
+				// redemption may already have issued a challenge when the connection drops.
+				resolve(new Response(Readable.toWeb(incoming) as ReadableStream<Uint8Array>, { status, headers }));
 			},
 		);
 		request.on("error", reject);
@@ -280,7 +251,7 @@ async function deviceRequest(
 	baseURL: string,
 	options: DeviceLoginOptions,
 	timeoutMs: number,
-): Promise<{ status: number; body: unknown; headers: Headers }> {
+): Promise<{ status: number; body: unknown; headers: Headers; interruptedChallenge?: true }> {
 	cancelled(options.signal);
 	const controller = new AbortController();
 	const abort = () => controller.abort();
@@ -338,7 +309,19 @@ async function deviceRequest(
 		const decoder = new TextDecoder();
 		try {
 			while (true) {
-				const chunk = await reader.read();
+				let chunk: ReadableStreamReadResult<Uint8Array>;
+				try {
+					chunk = await reader.read();
+				} catch (error) {
+					cancelled(options.signal);
+					if (path === "/api/auth/device/token" && response.status === 200) {
+						const jar = new Map<string, string>();
+						updateCookieJar(jar, response.headers);
+						if (!hasSessionCookie(jar) && [...jar.keys()].filter((name) => name.endsWith(".two_factor")).length === 1)
+							return { status: 200, body: null, headers: response.headers, interruptedChallenge: true };
+					}
+					throw error;
+				}
 				if (chunk.done) break;
 				bytes += chunk.value.byteLength;
 				if (bytes > maxBytes) {
@@ -433,6 +416,7 @@ export async function loginDevice(
 		throw publicError("The AllAuth device login timeout must be positive.");
 	async function finishLogin(cookie: string) {
 		cancelled(options.signal);
+		notify("Verifying workspace access before saving the session.");
 		const client = await createClient({ baseURL, cookie, fetch: options.fetch, timeoutMs });
 		for (let attempt = 0; ; attempt++) {
 			try {
@@ -520,12 +504,15 @@ export async function loginDevice(
 			);
 		} catch (error) {
 			const failure = requestFailure(error);
-			if (!failure?.retryable || ++temporaryFailures > 4) throw error;
+			if (!failure?.retryable) throw error;
+			if (++temporaryFailures > 4)
+				throw publicError("AllAuth reached the polling retry limit after repeated temporary failures. Start a new device login when the service is reachable.");
 			nextDelay = Math.max(interval, Math.min(60_000, nextDelay * 2), failure.retryAfterMs ?? 0);
 			continue;
 		}
+		const previousPollFailed = temporaryFailures > 0;
 		temporaryFailures = 0;
-		nextDelay = interval;
+		nextDelay = Math.max(interval, retryAfterMs(poll.headers) ?? 0);
 		if (poll.status === 400) {
 			const failure = tokenError.safeParse(poll.body);
 			if (!failure.success)
@@ -535,9 +522,11 @@ export async function loginDevice(
 			if (failure.data.error === "authorization_pending") continue;
 			if (failure.data.error === "slow_down") {
 				interval += 5000;
-				nextDelay = interval;
+				nextDelay = Math.max(nextDelay, interval);
 				continue;
 			}
+			if (failure.data.error === "invalid_grant" && previousPollFailed)
+				throw publicError("The previous token response was lost and this one-time grant is no longer available. Start a new device login.");
 			if (failure.data.error === "access_denied")
 				throw publicError(
 					"AllAuth device approval was denied. No credentials were saved.",
@@ -550,7 +539,7 @@ export async function loginDevice(
 				"AllAuth device approval is invalid. Start a new login.",
 			);
 		}
-		const needsMFA = mfaResponse.safeParse(poll.body).success;
+		const needsMFA = poll.interruptedChallenge || mfaResponse.safeParse(poll.body).success;
 		if (!needsMFA && !tokenResponse.safeParse(poll.body).success)
 			throw publicError(
 				"AllAuth returned invalid device credentials. No credentials were saved.",

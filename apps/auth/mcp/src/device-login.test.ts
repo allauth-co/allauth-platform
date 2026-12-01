@@ -79,6 +79,56 @@ describe("first-party device login", () => {
 		expect(await loadCredentials(baseURL, credentialsFile)).toContain("completed.signature");
 	});
 
+	it("continues MFA when token redemption sends the challenge headers but loses its body", async () => {
+		const interrupted = new Response(new ReadableStream({
+			start(controller) { controller.error(new Error("connection reset")); },
+		}), { headers: mfaChallenge().headers });
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(interrupted)
+			.mockResolvedValueOnce(completed())
+			.mockResolvedValueOnce(json({ workspaces: [] }));
+		const prompt = vi.fn().mockResolvedValueOnce("totp").mockResolvedValueOnce("123456");
+		const notify = vi.fn();
+		await loginDevice({ fetch: transport, notify, prompt, ...clock(), credentialsFile });
+		expect(transport.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+			"/api/auth/device/code", "/api/auth/device/token", "/api/auth/two-factor/verify-totp", "/api/workspaces",
+		]);
+		expect(notify.mock.calls.flat().join(" ")).toContain("Verifying workspace access");
+		expect(await loadCredentials(baseURL, credentialsFile)).toContain("completed.signature");
+	});
+
+	it("requires fresh approval when redemption was consumed before any headers arrived", async () => {
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockRejectedValueOnce(new Error("connection reset"))
+			.mockResolvedValueOnce(json({ error: "invalid_grant" }, 400));
+		await expect(loginDevice({ fetch: transport, notify: vi.fn(), ...clock(), credentialsFile }))
+			.rejects.toThrow("previous token response was lost");
+		expect(await loadCredentials(baseURL, credentialsFile)).toBeUndefined();
+		expect(transport).toHaveBeenCalledTimes(3);
+	});
+
+	it("observes Retry-After on protocol replies as well as HTTP throttling", async () => {
+		const timing = clock();
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(json({ error: "authorization_pending" }, 400, { "retry-after": "12" }))
+			.mockResolvedValueOnce(json({ error: "slow_down" }, 400, { "retry-after": "20" }))
+			.mockResolvedValueOnce(json({ error: "access_denied" }, 400));
+		await expect(loginDevice({ fetch: transport, notify: vi.fn(), ...timing, credentialsFile })).rejects.toThrow("denied");
+		expect(timing.sleep.mock.calls).toEqual([[5000], [12000], [20000]]);
+	});
+
+	it("distinguishes repeated transport failures from denial and grant expiry", async () => {
+		const transport = vi.fn<typeof fetch>().mockRejectedValue(new Error("temporary outage"))
+			.mockResolvedValueOnce(json(approval));
+		await expect(loginDevice({ fetch: transport, notify: vi.fn(), ...clock(), credentialsFile }))
+			.rejects.toThrow("polling retry limit");
+		expect(transport).toHaveBeenCalledTimes(6);
+		expect(await loadCredentials(baseURL, credentialsFile)).toBeUndefined();
+	});
+
 	it("retries temporary management admission failure without redoing the approved exchange", async () => {
 		const transport = vi.fn<typeof fetch>()
 			.mockResolvedValueOnce(json(approval))
