@@ -3,11 +3,17 @@ import { request as requestHTTPS } from "node:https";
 import * as z from "zod";
 import { createClient, fetchJSON, normalizeBaseURL } from "./client.js";
 import {
+	clearPendingDeviceMfa,
 	credentialFilePath,
+	deviceMfaLifetimeMs,
+	loadPendingDeviceMfa,
+	removePendingDeviceMfa,
 	saveCredentials,
+	savePendingDeviceMfa,
 	validateCookie,
 } from "./credentials.js";
-import { publicError, publicErrorMessage } from "./errors.js";
+import type { PendingDeviceMfa } from "./credentials.js";
+import { publicError, publicErrorMessage, requestError, requestFailure, retryAfterMs } from "./errors.js";
 import { promptMFAMethod, terminalPrompt, updateCookieJar } from "./login.js";
 
 export interface DeviceLoginOptions {
@@ -24,6 +30,8 @@ export interface DeviceLoginOptions {
 	signal?: AbortSignal;
 	/** Per-request timeout; the server's approval expiry still bounds the complete flow. */
 	timeoutMs?: number;
+	/** Discard a pending local MFA challenge and request a fresh device approval. */
+	restart?: boolean;
 }
 
 const codeResponse = z
@@ -68,69 +76,86 @@ const cookieHeader = (jar: Map<string, string>) =>
 	[...jar].map(([name, value]) => `${name}=${value}`).join("; ");
 const hasSessionCookie = (jar: Map<string, string>) =>
 	[...jar.keys()].some((name) => name.endsWith(".session_token"));
+const incorrectMfaCodes = ["INVALID_CODE", "INVALID_BACKUP_CODE"];
+const newLogin = "Start a new device login to try again. No credentials were saved.";
+const resumeLogin = "While the challenge is active, run login again to resume MFA. No credentials were saved.";
 
 async function completeMFA(
-	jar: Map<string, string>,
+	pending: PendingDeviceMfa,
 	baseURL: string,
 	options: DeviceLoginOptions,
 	timeoutMs: number,
-): Promise<void> {
-	try {
-		if (![...jar.keys()].some((name) => name.endsWith(".two_factor")))
-			throw publicError(
-				"AllAuth did not issue the required MFA challenge cookie.",
-			);
-		if (hasSessionCookie(jar))
-			throw publicError(
-				"AllAuth returned an active session before its required MFA challenge was complete.",
-			);
-		const prompt = options.prompt || terminalPrompt;
+	notify: (message: string) => void,
+): Promise<string> {
+	const now = options.now || Date.now;
+	const prompt = options.prompt || terminalPrompt;
+	async function checkChallenge() {
 		cancelled(options.signal);
-		const method = await promptMFAMethod(prompt);
-		cancelled(options.signal);
-		const code = (
-			await prompt(
-				method === "recovery"
-					? "Recovery code (used once): "
-					: "Authenticator code: ",
-				true,
-			)
-		).trim();
-		if (!code || code.length > 128)
-			throw publicError("Enter one authenticator or recovery code.");
-		cancelled(options.signal);
-		const result = await fetchJSON(
-			new URL(
-				method === "recovery"
-					? "/api/auth/two-factor/verify-backup-code"
-					: "/api/auth/two-factor/verify-totp",
-				baseURL,
-			),
-			{
-				method: "POST",
-				headers: {
-					Accept: "application/json",
-					"Content-Type": "application/json",
-					Cookie: cookieHeader(jar),
-					Origin: baseURL,
-				},
-				body: JSON.stringify({ code, trustDevice: false }),
-			},
-			{ fetch: options.fetch, timeoutMs, maxResponseBytes: 16384 },
-			(headers) => updateCookieJar(jar, headers),
-		);
-		if (mfaResponse.safeParse(result).success || !hasSessionCookie(jar))
-			throw publicError(
-				"AllAuth did not issue a completed management session cookie after MFA.",
-			);
-		// The challenge is no longer needed once native verification issues the complete session.
-		for (const name of jar.keys())
-			if (name.endsWith(".two_factor")) jar.delete(name);
-	} catch (error) {
-		throw publicError(
-			`${publicErrorMessage(error) || "AllAuth MFA could not be completed."} Start a new device login to try again. No credentials were saved.`,
-		);
+		if (now() >= pending.expiresAt) {
+			await removePendingDeviceMfa(pending.file);
+			throw publicError(`The AllAuth MFA challenge expired. ${newLogin}`);
+		}
 	}
+	let method: Awaited<ReturnType<typeof promptMFAMethod>>;
+	try {
+		cancelled(options.signal);
+		method = await promptMFAMethod(prompt);
+	} catch (error) {
+		throw publicError(`${publicErrorMessage(error) || "AllAuth MFA was interrupted."} ${resumeLogin}`);
+	}
+	const url = new URL(method === "recovery" ? "/api/auth/two-factor/verify-backup-code" : "/api/auth/two-factor/verify-totp", baseURL);
+	for (let attempt = 0; attempt < 3; attempt++) {
+		await checkChallenge();
+		let code: string;
+		try {
+			code = (await prompt(method === "recovery" ? "Recovery code (used once): " : "Authenticator code: ", true)).trim();
+		} catch (error) {
+			throw publicError(`${publicErrorMessage(error) || "AllAuth MFA was interrupted."} ${resumeLogin}`);
+		}
+		await checkChallenge();
+		if (!code || code.length > 128) {
+			notify("Enter one authenticator or recovery code.");
+			continue;
+		}
+		const jar = new Map<string, string>();
+		try {
+			const result = await fetchJSON(
+				url,
+				{
+					method: "POST",
+					headers: {
+						Accept: "application/json",
+						"Content-Type": "application/json",
+						Cookie: pending.cookie,
+						Origin: baseURL,
+					},
+					body: JSON.stringify({ code, trustDevice: false }),
+				},
+				{ fetch: options.fetch, timeoutMs: Math.min(timeoutMs, pending.expiresAt - now()), maxResponseBytes: 16384, errorCodes: incorrectMfaCodes },
+				(headers) => updateCookieJar(jar, headers),
+			);
+			if (mfaResponse.safeParse(result).success || !hasSessionCookie(jar))
+				throw publicError("AllAuth did not issue a completed management session cookie after MFA.");
+		} catch (error) {
+			const failure = requestFailure(error);
+			// The service may have completed MFA and sent its signed cookie before the
+			// response body was interrupted. Use the normal workspace admission check.
+			if (!failure?.retryable || !hasSessionCookie(jar)) {
+				if (failure?.code) {
+					notify("AllAuth rejected that MFA code. Try again.");
+					continue;
+				}
+				const message = publicErrorMessage(error) || "AllAuth MFA could not be completed.";
+				if (failure?.retryable) throw publicError(`${message} ${resumeLogin}`);
+				await removePendingDeviceMfa(pending.file);
+				throw publicError(`${message} ${newLogin}`);
+			}
+		}
+		await removePendingDeviceMfa(pending.file);
+		for (const name of jar.keys()) if (name.endsWith(".two_factor")) jar.delete(name);
+		return validateCookie(cookieHeader(jar));
+	}
+	throw publicError(`AllAuth MFA still needs a valid code. ${resumeLogin}`);
 }
 
 function cancelled(signal?: AbortSignal): void {
@@ -226,8 +251,9 @@ const deviceFetch: typeof globalThis.fetch = async (input, init) => {
 				incoming.on("error", reject);
 				incoming.on("aborted", () => {
 					reject(
-						publicError(
+					requestError(
 							"AllAuth device login returned an incomplete protocol response.",
+						{ retryable: true },
 						),
 					);
 				});
@@ -277,10 +303,11 @@ async function deviceRequest(
 		);
 		if (response.status !== 200 && response.status !== 400) {
 			await response.body?.cancel().catch(() => undefined);
-			throw publicError(
+			throw requestError(
 				response.status === 429
-					? "AllAuth device login is rate limited. Wait before starting a new login."
+					? "AllAuth device login is rate limited. Wait before retrying."
 					: `AllAuth device login returned HTTP ${response.status}. Check that this service supports first-party MCP device login.`,
+				{ retryable: response.status === 429 || response.status >= 500, retryAfterMs: retryAfterMs(response.headers) },
 			);
 		}
 		if (
@@ -336,12 +363,14 @@ async function deviceRequest(
 	} catch (error) {
 		cancelled(options.signal);
 		if (controller.signal.aborted)
-			throw publicError(
-				"AllAuth device login timed out. Start a new login when the service is available.",
+			throw requestError(
+				"AllAuth device login timed out.",
+				{ retryable: true },
 			);
 		if (publicErrorMessage(error)) throw error;
-		throw publicError(
+		throw requestError(
 			"AllAuth device login could not reach the service. Check the configured origin and network; redirects are not followed.",
+			{ retryable: true },
 		);
 	} finally {
 		clearTimeout(timeout);
@@ -402,6 +431,32 @@ export async function loginDevice(
 	const timeoutMs = options.timeoutMs ?? 30000;
 	if (!Number.isFinite(timeoutMs) || timeoutMs < 1)
 		throw publicError("The AllAuth device login timeout must be positive.");
+	async function finishLogin(cookie: string) {
+		cancelled(options.signal);
+		const client = await createClient({ baseURL, cookie, fetch: options.fetch, timeoutMs });
+		for (let attempt = 0; ; attempt++) {
+			try {
+				await client.request({ method: "GET", path: "/api/workspaces" });
+				break;
+			} catch (error) {
+				const failure = requestFailure(error);
+				const delay = Math.max(500 * 2 ** attempt, failure?.retryAfterMs ?? 0);
+				if (!failure?.retryable || attempt >= 2 || delay > 5000) throw error;
+				await wait(delay, options);
+			}
+		}
+		cancelled(options.signal);
+		await saveCredentials(baseURL, cookie, credentialsFile);
+	}
+
+	cancelled(options.signal);
+	if (options.restart) await clearPendingDeviceMfa(baseURL, credentialsFile);
+	const previous = await loadPendingDeviceMfa(baseURL, credentialsFile, now());
+	if (previous) {
+		notify("Device approval is already complete. Complete MFA in this terminal.");
+		await finishLogin(await completeMFA(previous, baseURL, options, timeoutMs, notify));
+		return;
+	}
 	const response = await deviceRequest(
 		"/api/auth/device/code",
 		{ client_id: "allauth-mcp" },
@@ -429,12 +484,14 @@ export async function loginDevice(
 	);
 	const deadline = now() + code.expires_in * 1000;
 	notify(
-		`Approve AllAuth MCP using your AllAuth account:\n${approvalURL}\nUser code: ${code.user_code}`,
+		`Approve AllAuth MCP using your AllAuth account:\n${approvalURL}\nUser code: ${code.user_code}\nKeep this terminal open. Return here after approval to finish signing in.`,
 	);
 	let interval = code.interval * 1000;
+	let nextDelay = interval;
+	let temporaryFailures = 0;
 	const maxPolls = Math.ceil(code.expires_in / code.interval);
 	for (let attempt = 0; attempt < maxPolls; attempt++) {
-		let remainingDelay = interval;
+		let remainingDelay = nextDelay;
 		while (remainingDelay > 0) {
 			const remaining = deadline - now();
 			if (remaining <= 0)
@@ -448,17 +505,27 @@ export async function loginDevice(
 		const remaining = deadline - now();
 		if (remaining <= 0)
 			throw publicError("AllAuth device approval expired. Start a new login.");
-		const poll = await deviceRequest(
-			"/api/auth/device/token",
-			{
-				grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-				device_code: code.device_code,
-				client_id: "allauth-mcp",
-			},
-			baseURL,
-			options,
-			Math.min(timeoutMs, remaining),
-		);
+		let poll: Awaited<ReturnType<typeof deviceRequest>>;
+		try {
+			poll = await deviceRequest(
+				"/api/auth/device/token",
+				{
+					grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+					device_code: code.device_code,
+					client_id: "allauth-mcp",
+				},
+				baseURL,
+				options,
+				Math.min(timeoutMs, remaining),
+			);
+		} catch (error) {
+			const failure = requestFailure(error);
+			if (!failure?.retryable || ++temporaryFailures > 4) throw error;
+			nextDelay = Math.max(interval, Math.min(60_000, nextDelay * 2), failure.retryAfterMs ?? 0);
+			continue;
+		}
+		temporaryFailures = 0;
+		nextDelay = interval;
 		if (poll.status === 400) {
 			const failure = tokenError.safeParse(poll.body);
 			if (!failure.success)
@@ -468,6 +535,7 @@ export async function loginDevice(
 			if (failure.data.error === "authorization_pending") continue;
 			if (failure.data.error === "slow_down") {
 				interval += 5000;
+				nextDelay = interval;
 				continue;
 			}
 			if (failure.data.error === "access_denied")
@@ -489,24 +557,22 @@ export async function loginDevice(
 			);
 		const jar = new Map<string, string>();
 		updateCookieJar(jar, poll.headers);
-		if (needsMFA) await completeMFA(jar, baseURL, options, timeoutMs);
+		if (needsMFA) {
+			if (hasSessionCookie(jar)) throw publicError("AllAuth returned an active session before its required MFA challenge was complete.");
+			const challenge = [...jar].filter(([name]) => name.endsWith(".two_factor"));
+			if (challenge.length !== 1) throw publicError("AllAuth did not issue the required MFA challenge cookie.");
+			const [name, value] = challenge[0]!;
+			const pending = await savePendingDeviceMfa(baseURL, credentialsFile, `${name}=${value}`, now() + deviceMfaLifetimeMs);
+			notify("Device approved in your browser. Complete MFA in this terminal.");
+			await finishLogin(await completeMFA(pending, baseURL, options, timeoutMs, notify));
+			return;
+		}
 		if (!hasSessionCookie(jar))
 			throw publicError(
 				"AllAuth did not issue a signed management session cookie. Upgrade the service's first-party MCP device login support, then log in again.",
 			);
-		const cookie = validateCookie(cookieHeader(jar));
-		cancelled(options.signal);
 		// Raw native access_token is intentionally ignored: management requires an authoritative signed root cookie.
-		// The consumed device grant's deadline no longer applies; native MFA and session expiry are enforced by the service.
-		const client = await createClient({
-			baseURL,
-			cookie,
-			fetch: options.fetch,
-			timeoutMs,
-		});
-		await client.request({ method: "GET", path: "/api/workspaces" });
-		cancelled(options.signal);
-		await saveCredentials(baseURL, cookie, credentialsFile);
+		await finishLogin(validateCookie(cookieHeader(jar)));
 		return;
 	}
 	throw publicError("AllAuth device approval expired. Start a new login.");

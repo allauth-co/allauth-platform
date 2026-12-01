@@ -21,6 +21,7 @@ Usage: allauth-mcp [start | login | logout | doctor | import-clerk] [--url https
 Login defaults to device approval. Use --method password for email/password and MFA;
 that method accepts --email you@example.com. Passwords and MFA codes are never CLI arguments.
 After device approval, AllAuth may also require TOTP or a recovery code in this terminal.
+Run login again to resume an active MFA challenge, or use login --restart for a fresh approval.
 Environment: ALLAUTH_URL, ALLAUTH_COOKIE_FILE (or ALLAUTH_COOKIE),
              ALLAUTH_READ_ONLY=true, ALLAUTH_ALLOW_SENSITIVE=true.
 See INSTALL.md for Codex, Claude Code, Claude Desktop and skill installation.
@@ -37,8 +38,10 @@ async function main() {
 	let baseURL: string | undefined;
 	let email: string | undefined;
 	let method = "device";
+	let restart = false;
 	while (args.length) {
 		const flag = args.shift();
+		if (flag === "--restart" && command === "login") { restart = true; continue; }
 		const value = args.shift();
 		if (!value || value.startsWith("--")) throw new Error("Each option needs a value. Use --help.");
 		if (flag === "--url") baseURL = value;
@@ -48,8 +51,8 @@ async function main() {
 	}
 	if (baseURL) process.env.ALLAUTH_URL = baseURL;
 	if (command === "login") {
-		if (method === "device" && !email) await loginDevice({ baseURL });
-		else if (method === "password") await login({ baseURL, email });
+		if (method === "device" && !email) await loginDevice({ baseURL, restart });
+		else if (method === "password" && !restart) await login({ baseURL, email });
 		else throw new Error("Choose --method device, or --method password with an optional --email.");
 		process.stderr.write("AllAuth login succeeded. The session is saved in your private credential store.\n");
 		return;

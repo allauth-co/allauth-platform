@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCredentials } from "./credentials.js";
 import { loginDevice } from "./device-login.js";
@@ -31,6 +31,12 @@ const json = (value: unknown, status = 200, headers?: HeadersInit) =>
 		status,
 		headers: { "Content-Type": "application/json", ...headers },
 	});
+const completed = () => json(token, 200, {
+	"set-cookie": "__Secure-better-auth.session_token=completed.signature; Path=/",
+});
+const mfaChallenge = () => json({ twoFactorRedirect: true }, 200, {
+	"set-cookie": "__Secure-better-auth.two_factor=challenge.signed; Max-Age=600; Path=/",
+});
 
 beforeEach(async () => {
 	directory = await mkdtemp(join(tmpdir(), "allauth-mcp-device-"));
@@ -56,6 +62,167 @@ function clock() {
 }
 
 describe("first-party device login", () => {
+	it("keeps the same approval code through a dropped poll and server throttling", async () => {
+		const timing = clock();
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockRejectedValueOnce(new Error("connection reset"))
+			.mockResolvedValueOnce(json({}, 429, { "retry-after": "25" }))
+			.mockResolvedValueOnce(completed())
+			.mockResolvedValueOnce(json({ workspaces: [] }));
+		await loginDevice({ fetch: transport, notify: vi.fn(), ...timing, credentialsFile });
+		expect(timing.sleep.mock.calls).toEqual([[5000], [10000], [25000]]);
+		expect(transport.mock.calls.slice(1, 4).map(([url, init]) => [
+			new URL(String(url)).pathname,
+			JSON.parse(String(init?.body)).device_code,
+		])).toEqual(Array(3).fill(["/api/auth/device/token", deviceCode]));
+		expect(await loadCredentials(baseURL, credentialsFile)).toContain("completed.signature");
+	});
+
+	it("retries temporary management admission failure without redoing the approved exchange", async () => {
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(completed())
+			.mockResolvedValueOnce(json({}, 503))
+			.mockResolvedValueOnce(json({ workspaces: [] }));
+		await loginDevice({ fetch: transport, notify: vi.fn(), ...clock(), credentialsFile });
+		expect(transport.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+			"/api/auth/device/code", "/api/auth/device/token", "/api/workspaces", "/api/workspaces",
+		]);
+		expect(await loadCredentials(baseURL, credentialsFile)).toContain("completed.signature");
+	});
+
+	it("resumes interrupted MFA in a new invocation for the same origin only", async () => {
+		const timing = clock();
+		const notify = vi.fn();
+		const interrupted = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(mfaChallenge());
+		await expect(loginDevice({ fetch: interrupted, notify, ...timing, credentialsFile,
+			prompt: vi.fn().mockRejectedValue(new Error(accessToken)),
+		})).rejects.toThrow("run login again to resume");
+		expect(notify.mock.calls.flat().join(" ")).toContain("Complete MFA in this terminal");
+		expect(notify.mock.calls.flat().join(" ")).not.toContain("challenge.signed");
+		expect(await loadCredentials(baseURL, credentialsFile)).toBeUndefined();
+		const parent = dirname(credentialsFile);
+		const files = await readdir(parent);
+		expect(files).toHaveLength(1);
+		if (process.platform !== "win32")
+			expect((await stat(join(parent, files[0]!))).mode & 0o777).toBe(0o600);
+
+		const other = vi.fn<typeof fetch>().mockResolvedValueOnce(json({}, 403));
+		await expect(loginDevice({ baseURL: "https://other.example", fetch: other, notify, ...timing, credentialsFile })).rejects.toThrow("HTTP 403");
+		expect(new URL(String(other.mock.calls[0]![0])).pathname).toBe("/api/auth/device/code");
+		expect(new Headers(other.mock.calls[0]![1]?.headers).has("cookie")).toBe(false);
+
+		const resumed = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(completed())
+			.mockResolvedValueOnce(json({ workspaces: [] }));
+		await loginDevice({ fetch: resumed, notify, ...timing, credentialsFile,
+			prompt: vi.fn().mockResolvedValueOnce("totp").mockResolvedValueOnce("123456"),
+		});
+		expect(resumed.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+			"/api/auth/two-factor/verify-totp", "/api/workspaces",
+		]);
+		expect(new Headers(resumed.mock.calls[0]![1]?.headers).get("cookie")).toBe("__Secure-better-auth.two_factor=challenge.signed");
+		expect(await readdir(parent)).toEqual(["credentials.json"]);
+	});
+
+	it("starts a new flow after the saved MFA challenge expires", async () => {
+		const timing = clock();
+		const interrupted = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(mfaChallenge());
+		await expect(loginDevice({ fetch: interrupted, notify: vi.fn(), ...timing, credentialsFile,
+			prompt: vi.fn().mockRejectedValue(new Error("interrupted")),
+		})).rejects.toThrow();
+		await timing.sleep(600000);
+		const next = vi.fn<typeof fetch>().mockResolvedValueOnce(json({}, 403));
+		await expect(loginDevice({ fetch: next, notify: vi.fn(), ...timing, credentialsFile })).rejects.toThrow("HTTP 403");
+		expect(new URL(String(next.mock.calls[0]![0])).pathname).toBe("/api/auth/device/code");
+		expect(await readdir(dirname(credentialsFile))).toEqual([]);
+	});
+
+	it("resumes the active challenge after verification loses its response before headers", async () => {
+		const timing = clock();
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(mfaChallenge())
+			.mockRejectedValueOnce(new Error("connection reset before reply"));
+		const prompt = () => vi.fn().mockResolvedValueOnce("totp").mockResolvedValueOnce("123456");
+		await expect(loginDevice({ fetch: transport, notify: vi.fn(), prompt: prompt(), ...timing, credentialsFile })).rejects.toThrow("run login again to resume");
+		expect(await loadCredentials(baseURL, credentialsFile)).toBeUndefined();
+		const resumed = vi.fn<typeof fetch>().mockResolvedValueOnce(completed()).mockResolvedValueOnce(json({ workspaces: [] }));
+		await loginDevice({ fetch: resumed, notify: vi.fn(), prompt: prompt(), ...timing, credentialsFile });
+		expect(resumed.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+			"/api/auth/two-factor/verify-totp", "/api/workspaces",
+		]);
+	});
+
+	it.each([200, 401])("checks workspace admission (%s) when MFA response headers arrive but the body is interrupted", async (status) => {
+		const interrupted = new Response(new ReadableStream({ start(controller) {
+			controller.error(new Error("connection reset after reply headers"));
+		} }), { headers: completed().headers });
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(mfaChallenge())
+			.mockResolvedValueOnce(interrupted)
+			.mockResolvedValueOnce(json({ workspaces: [] }, status));
+		const prompt = vi.fn().mockResolvedValueOnce("totp").mockResolvedValueOnce("123456");
+		const login = loginDevice({ fetch: transport, notify: vi.fn(), prompt, ...clock(), credentialsFile });
+		if (status === 200) {
+			await login;
+			expect(await loadCredentials(baseURL, credentialsFile)).toContain("completed.signature");
+			expect(await readdir(dirname(credentialsFile))).toEqual(["credentials.json"]);
+		} else {
+			await expect(login).rejects.toThrow("HTTP 401");
+			expect(await loadCredentials(baseURL, credentialsFile)).toBeUndefined();
+			expect(await readdir(dirname(credentialsFile))).toEqual([]);
+		}
+		expect(new URL(String(transport.mock.calls[3]![0])).pathname).toBe("/api/workspaces");
+	});
+
+	it("keeps the valid session when two processes resume the same single-use challenge", async () => {
+		const timing = clock();
+		const interrupted = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(mfaChallenge());
+		await expect(loginDevice({ fetch: interrupted, notify: vi.fn(), ...timing, credentialsFile,
+			prompt: vi.fn().mockRejectedValue(new Error("interrupted")),
+		})).rejects.toThrow("run login again to resume");
+		let release!: () => void;
+		const bothVerify = new Promise<void>((resolve) => { release = resolve; });
+		let verificationCount = 0;
+		const transport = vi.fn<typeof fetch>(async (url) => {
+			if (new URL(String(url)).pathname === "/api/workspaces") return json({ workspaces: [] });
+			const order = ++verificationCount;
+			if (order === 2) release();
+			await bothVerify;
+			return order === 1 ? completed() : json({ code: "INVALID_TWO_FACTOR_COOKIE" }, 401);
+		});
+		const resume = () => loginDevice({ fetch: transport, notify: vi.fn(), ...timing, credentialsFile,
+			prompt: vi.fn().mockResolvedValueOnce("totp").mockResolvedValueOnce("123456"),
+		});
+		const results = await Promise.allSettled([resume(), resume()]);
+		expect(results.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
+		expect(verificationCount).toBe(2);
+		expect(await loadCredentials(baseURL, credentialsFile)).toContain("completed.signature");
+		expect(await readdir(dirname(credentialsFile))).toEqual(["credentials.json"]);
+	});
+
+	it("lets the user correct an invalid authenticator code in the same challenge", async () => {
+		const transport = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(json(approval))
+			.mockResolvedValueOnce(mfaChallenge())
+			.mockResolvedValueOnce(json({ code: "INVALID_CODE", message: accessToken }, 401))
+			.mockResolvedValueOnce(completed())
+			.mockResolvedValueOnce(json({ workspaces: [] }));
+		const prompt = vi.fn().mockResolvedValueOnce("totp").mockResolvedValueOnce("000000").mockResolvedValueOnce("123456");
+		await loginDevice({ fetch: transport, notify: vi.fn(), ...clock(), credentialsFile, prompt });
+		expect(prompt).toHaveBeenCalledTimes(3);
+		expect(transport.mock.calls.slice(2, 4).map(([, init]) => JSON.parse(String(init?.body)).code)).toEqual(["000000", "123456"]);
+		expect(await loadCredentials(baseURL, credentialsFile)).toContain("completed.signature");
+	});
 	it("sends no browser fetch metadata over the real Node HTTP transport", async () => {
 		const received: Array<{
 			path: string;
@@ -551,7 +718,7 @@ describe("first-party device login", () => {
 		expect(await loadCredentials(baseURL, credentialsFile)).toBeUndefined();
 	});
 
-	it("does not disclose a failed prompt's details or save its MFA challenge", async () => {
+	it("does not disclose a failed prompt's details or treat its challenge as a session", async () => {
 		const transport = vi
 			.fn<typeof fetch>()
 			.mockResolvedValueOnce(json(approval))
@@ -574,7 +741,7 @@ describe("first-party device login", () => {
 			});
 			throw new Error("Expected failure");
 		} catch (failure) {
-			expect(publicErrorMessage(failure)).toContain("Start a new device login");
+			expect(publicErrorMessage(failure)).toContain("run login again to resume");
 			expect(String(failure)).not.toContain(accessToken);
 		}
 		expect(transport).toHaveBeenCalledTimes(2);

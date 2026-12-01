@@ -189,6 +189,41 @@ describe.skipIf(!existsSync(fixturePath))(
 			).rejects.toThrow(/protected project writer revision changed/);
 			await expect(command([...args, "status"])).resolves.toEqual(active);
 
+			const { stdout } = await script("auth-engine-inventory", [], exact);
+			expect(JSON.parse(stdout)).toMatchObject({
+				platform: legacy,
+				allWritersOnAllAuth: false,
+				projects: expect.arrayContaining([
+					{
+						id: target.id,
+						environment: "production",
+						scope: "production",
+						writer: "allauth",
+						revision: 1,
+						effectiveWriter: "allauth",
+						requiredPreparationRevision: 0,
+						prepared: true,
+					},
+					{
+						id: sibling.id,
+						environment: "production",
+						scope: null,
+						writer: "legacy",
+						revision: 0,
+						effectiveWriter: "legacy",
+						requiredPreparationRevision: 0,
+						prepared: false,
+					},
+				]),
+				unmatchedSelections: [
+					{ id: unrelatedPilot, scope: "internal" },
+					{ id: sibling.id, scope: "production" },
+				],
+			});
+			await expect(
+				script("auth-engine-inventory", ["--require-allauth-writers"], exact),
+			).rejects.toMatchObject({ code: 1 });
+
 			const malformed = { [productionProjectEngineRevisionsSetting]: "{" };
 			await expect(command([...args, "status"], malformed)).resolves.toEqual(
 				active,

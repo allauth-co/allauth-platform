@@ -2,10 +2,12 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import { History, Palette, PencilLine, Scale, Search } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { brandAssetPaths } from "@/lib/brand-assets";
 import {
 	setMobileNavigationView,
 	useMobileNavigationView,
@@ -19,6 +21,21 @@ import {
 	AccordionTrigger,
 } from "../ui/accordion";
 import LogoContextMenu from "./logo-context-menu";
+
+function AllAuthWordmark() {
+	return (
+		<span className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+			<Image
+				src={brandAssetPaths.mark.svg}
+				alt=""
+				width={26}
+				height={26}
+				unoptimized
+			/>
+			<span>AllAuth</span>
+		</span>
+	);
+}
 
 interface NavFileItem {
 	name: string;
@@ -445,9 +462,7 @@ export function StaggeredNavFiles() {
 						className="flex h-full items-center gap-1 px-4 py-3 transition-colors duration-150"
 					>
 						<div className="flex flex-col gap-2 w-full">
-							<LogoContextMenu
-								logo={<Icons.betterAuthWordmark className="w-35 h-auto" />}
-							/>
+							<LogoContextMenu logo={<AllAuthWordmark />} />
 						</div>
 					</Link>
 				</motion.div>
@@ -463,7 +478,7 @@ export function StaggeredNavFiles() {
 						href="/"
 						className="flex h-full items-center gap-1 px-4 transition-colors duration-150"
 					>
-						<Icons.betterAuthWordmark className="w-35 h-auto" />
+						<AllAuthWordmark />
 					</Link>
 					<div className="flex items-center gap-1 pr-2">
 						{isDocs && (
@@ -546,9 +561,7 @@ export function StaggeredNavFiles() {
 							href="/"
 							className={`flex h-full items-center gap-1 shrink-0 px-4 lg:px-7 py-3 border-r ${tabDividerClass} transition-colors duration-150`}
 						>
-							<LogoContextMenu
-								logo={<Icons.betterAuthWordmark className="w-35 h-auto" />}
-							/>
+							<LogoContextMenu logo={<AllAuthWordmark />} />
 						</Link>
 					)}
 					{/* File tabs */}

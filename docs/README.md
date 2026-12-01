@@ -29,7 +29,7 @@ Open **[localhost:3000](http://localhost:3000)** to preview.
 
 ```
 ├─ app/
-│  ├─ page.tsx              # Home — hero + sign-in demo
+│  ├─ page.tsx              # AllAuth documentation entry point
 │  ├─ products/             # Products page
 │  ├─ blog/                 # Blog posts
 │  └─ docs/[[...slug]]/     # Documentation (MDX)
@@ -47,7 +47,7 @@ Open **[localhost:3000](http://localhost:3000)** to preview.
 │  └─ utils.ts              # Utilities
 │
 └─ public/
-   └─ branding/             # Logo assets (SVG + PNG)
+   └─ brand/                # AllAuth logo assets (SVG + PNG)
 ```
 
 ## Scripts

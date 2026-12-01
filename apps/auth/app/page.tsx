@@ -14,6 +14,7 @@ export const metadata: Metadata = {
 		description: "Branded authentication and identity management, in one place.",
 		url: "https://allauth.co",
 		type: "website",
+		images: [{ url: "/og.png", width: 1200, height: 630, alt: "AllAuth" }],
 	},
 };
 

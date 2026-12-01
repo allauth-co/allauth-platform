@@ -101,22 +101,6 @@ export async function GET(req: Request) {
 						/>
 					</svg>
 					<div tw="flex flex-col flex-1 py-10">
-						<svg
-							width="130"
-							height="95"
-							viewBox="0 0 60 45"
-							fill="none"
-							className="mb-10"
-							xmlns="http://www.w3.org/2000/svg"
-						>
-							<path
-								fillRule="evenodd"
-								stroke={paint}
-								clipRule="evenodd"
-								d="M0 0H15V15H30V30H15V45H0V30V15V0ZM45 30V15H30V0H45H60V15V30V45H45H30V30H45Z"
-								fill="white"
-							/>
-						</svg>
 						<div
 							style={{ fontFamily: "GeistMono", fontWeight: "normal" }}
 							tw="relative flex mt-10 text-xl uppercase font-bold gap-2 items-center"

@@ -2,7 +2,7 @@ import { RootProvider } from "fumadocs-ui/provider/next";
 import type { Metadata } from "next";
 import { createMetadata } from "@/lib/metadata";
 
-const description = "Latest updates, articles, and insights about Better Auth";
+const description = "Archived articles from the upstream framework project.";
 
 export const metadata: Metadata = createMetadata({
 	title: "Blog",
@@ -11,10 +11,10 @@ export const metadata: Metadata = createMetadata({
 		url: "/blog",
 		title: "Blog - Better Auth",
 		description,
-		images: ["/api/og-release?heading=Better%20Auth%20Blog"],
+		images: ["/og.png"],
 	},
 	twitter: {
-		images: ["/api/og-release?heading=Better%20Auth%20Blog"],
+		images: ["/og.png"],
 		title: "Blog - Better Auth",
 		description,
 	},
@@ -23,7 +23,7 @@ export const metadata: Metadata = createMetadata({
 			"application/rss+xml": [
 				{
 					title: "Better Auth Blog",
-					url: "https://better-auth.com/blog/rss.xml",
+					url: "/blog/rss.xml",
 				},
 			],
 		},

@@ -73,6 +73,7 @@ COPY --from=build-input --chown=node:node /app/apps/auth/migrations ./migrations
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/database.mjs ./scripts/database.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-writer.mjs ./scripts/project-engine-writer.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/platform-issuer-writer.mjs ./scripts/platform-issuer-writer.mjs
+COPY --from=build-input --chown=node:node /app/apps/auth/scripts/auth-engine-inventory.mjs ./scripts/auth-engine-inventory.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-rollout-selection.mjs ./scripts/project-engine-rollout-selection.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-oauth-grant-admission.mjs ./scripts/project-engine-oauth-grant-admission.mjs
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-engine-saml-approval.mjs ./scripts/project-engine-saml-approval.mjs

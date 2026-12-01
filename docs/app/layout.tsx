@@ -11,10 +11,10 @@ import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = createMetadata({
 	title: {
-		template: "%s | Better Auth",
-		default: "Better Auth",
+		template: "%s | AllAuth Documentation",
+		default: "AllAuth Documentation",
 	},
-	description: "The Most Comprehensive Authentication Framework",
+	description: "Guides for integrating, managing, and self-hosting AllAuth.",
 });
 
 export default function RootLayout({ children }: { children: ReactNode }) {

@@ -1,7 +1,8 @@
 import type { MetadataRoute } from "next";
+import { baseUrl } from "@/lib/metadata";
 import { blogs, source } from "@/lib/source";
 
-const BASE_URL = "https://better-auth.com";
+const BASE_URL = baseUrl.origin;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 	const basePages: MetadataRoute.Sitemap = [

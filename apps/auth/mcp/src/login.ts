@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { createClient, fetchJSON, normalizeBaseURL } from "./client.js";
 import {
+	clearPendingDeviceMfa,
 	credentialFilePath,
 	removeCredentials,
 	saveCredentials,
@@ -218,8 +219,8 @@ export async function login(options: LoginOptions = {}): Promise<void> {
 export async function logout(
 	options: Pick<LoginOptions, "baseURL" | "credentialsFile"> = {},
 ): Promise<void> {
-	await removeCredentials(
-		normalizeBaseURL(options.baseURL),
-		credentialFilePath(options.credentialsFile),
-	);
+	const baseURL = normalizeBaseURL(options.baseURL);
+	const credentialsFile = credentialFilePath(options.credentialsFile);
+	await removeCredentials(baseURL, credentialsFile);
+	await clearPendingDeviceMfa(baseURL, credentialsFile);
 }

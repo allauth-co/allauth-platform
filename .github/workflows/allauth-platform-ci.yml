@@ -52,6 +52,12 @@ jobs:
         run: |
           pnpm typecheck
           pnpm --dir apps/auth typecheck
+      - name: Verify MCP device login and transport
+        run: |
+          pnpm --dir apps/auth/mcp install --frozen-lockfile
+          pnpm --dir apps/auth/mcp typecheck
+          pnpm --dir apps/auth/mcp exec vitest run
+          pnpm --dir apps/auth/mcp build
       - name: Configure isolated test database
         run: |
           node --input-type=module <<'JS'
@@ -82,6 +88,7 @@ jobs:
           lib/projects/session-introspection.test.ts lib/projects/session-introspection.legacy.test.ts
           lib/projects/service-directory-transport.test.ts lib/projects/sdk-version-observation.test.ts
           lib/projects/proxy-boundary.test.ts lib/projects/owned-project-runtime-factory.test.ts
+          lib/projects/project-platform-authority.test.ts
           lib/projects/project-engine-rollout-selection.test.ts
       - name: Test first-party project engine compatibility
         run: >-
@@ -157,7 +164,7 @@ jobs:
           lib/console/compact-shell.test.ts lib/homepage.test.ts lib/public-sdk.test.ts
       - name: Verify SDK and build service
         run: |
-          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs
+          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs apps/auth/scripts/auth-engine-inventory.test.mjs
           pnpm --dir apps/auth check:sdk
           pnpm --dir apps/auth verify:sdk-artifact
           pnpm --dir apps/auth build

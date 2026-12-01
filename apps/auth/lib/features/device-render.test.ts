@@ -183,3 +183,34 @@ it("requires another explicit review after the browser signs in again", async ()
 		"/api/auth/get-session",
 	]);
 });
+
+it("hands MCP approval back to the terminal for any required MFA", async () => {
+	const { container } = await render({ initialCode }, ({ pathname }) => {
+		if (pathname === "/api/auth/get-session")
+			return Response.json({
+				user,
+				session: { id: "platform-session", userId: user.id },
+			});
+		if (pathname === "/api/auth/device")
+			return Response.json({
+				user_code: initialCode,
+				client_id: "allauth-mcp",
+				status: "pending",
+			});
+		return Response.json({ success: true });
+	});
+	const form = container.querySelector("form");
+	if (!form) throw new Error("Expected the device review form.");
+	await act(async () =>
+		form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+	);
+	const approve = [...container.querySelectorAll("button")].find(
+		(button) => button.textContent === "Approve device",
+	);
+	if (!approve) throw new Error("Expected an explicit approval button.");
+	await act(async () => approve.click());
+
+	expect(container.querySelector('[role="status"]')?.textContent).toBe(
+		"AllAuth MCP browser approval complete. Return to the terminal where you ran allauth-mcp login and enter your verification code if prompted.",
+	);
+});
