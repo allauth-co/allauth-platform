@@ -81,11 +81,22 @@ test("an existing dotenv preserves the original key and explicit or domain-deriv
 	}
 });
 
-test("Compose identifies a missing signing key before starting any services", (t) => {
+test("the auth container rejects a missing signing key before migrating or serving", (t) => {
 	const result = render(
 		t,
 		`ALLAUTH_DOMAIN=${domain}\nPOSTGRES_PASSWORD=local-database-fixture`,
 	);
-	assert.notEqual(result.status, 0);
-	assert.match(result.stderr, /ALLAUTH_AUTH_SECRET/);
+	assert.equal(result.status, 0, result.stderr);
+	const auth = JSON.parse(result.stdout).services.auth;
+	assert.equal(auth.environment.ALLAUTH_AUTH_SECRET, "");
+	// Compose config can re-escape dollars for round trips. Docker runs the literal shell command.
+	const [shell, flags, script] = auth.command;
+	assert.equal(shell, "sh");
+	const start = spawnSync("/bin/sh", [flags, script.replaceAll("$$", "$")], {
+		env: { ALLAUTH_AUTH_SECRET: "", PATH: "/nonexistent" },
+		encoding: "utf8",
+	});
+	assert.notEqual(start.status, 0);
+	assert.match(start.stderr, /Set ALLAUTH_AUTH_SECRET/);
+	assert.doesNotMatch(start.stderr, /node:.*not found/);
 });

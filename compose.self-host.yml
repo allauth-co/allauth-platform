@@ -25,11 +25,17 @@ services:
       ALLAUTH_BILLING_ENFORCEMENT_ENABLED: "false"
       AUTH_RUNTIME: node
       ALLAUTH_AUTH_URL: ${ALLAUTH_AUTH_URL:-${BETTER_AUTH_URL:-https://${ALLAUTH_DOMAIN:?Set ALLAUTH_DOMAIN in .env.self-host}}}
-      ALLAUTH_AUTH_SECRET: ${ALLAUTH_AUTH_SECRET:-${BETTER_AUTH_SECRET:?Set ALLAUTH_AUTH_SECRET in .env.self-host}}
+      ALLAUTH_AUTH_SECRET: ${ALLAUTH_AUTH_SECRET:-${BETTER_AUTH_SECRET:-}}
       TRUSTED_ORIGINS: https://${ALLAUTH_DOMAIN:?Set ALLAUTH_DOMAIN in .env.self-host}
       DATABASE_URL: postgresql://allauth:${POSTGRES_PASSWORD}@postgres:5432/allauth
       RP_ID: ${ALLAUTH_DOMAIN}
-    command: ["sh", "-c", "node scripts/database.mjs migrate && exec node server.js"]
+    command:
+      - sh
+      - -ec
+      - |
+        : "$${ALLAUTH_AUTH_SECRET:?Set ALLAUTH_AUTH_SECRET in .env.self-host}"
+        node scripts/database.mjs migrate
+        exec node server.js
     depends_on:
       postgres:
         condition: service_healthy
