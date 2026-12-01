@@ -14,6 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { deviceRequestError, deviceReviewPath } from "@/lib/features/device";
+import { MCP_DEVICE_CLIENT_ID } from "@/lib/features/mcp-device-contract";
 import { createAllAuthClient } from "@/sdk/client";
 
 const deviceRequest = z.object({
@@ -71,6 +72,7 @@ export function DeviceApproval({
 	}>();
 	const request =
 		reviewed?.sessionId === session?.session.id ? reviewed?.request : undefined;
+	const isMCPRequest = !project && request?.client_id === MCP_DEVICE_CLIENT_ID;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
@@ -114,9 +116,11 @@ export function DeviceApproval({
 			);
 			setReviewed(undefined);
 			setNotice(
-				approve
-					? "Device access approved. Return to your device to finish signing in."
-					: "Device access denied.",
+				!approve
+					? "Device access denied."
+					: isMCPRequest
+						? "AllAuth MCP browser approval complete. Return to the terminal where you ran allauth-mcp login and enter your verification code if prompted."
+						: "Device access approved. Return to your device to finish signing in.",
 			);
 		});
 	const signIn =
@@ -215,7 +219,7 @@ export function DeviceApproval({
 							<div>
 								<dt className="text-muted-foreground">Requested access</dt>
 								<dd>
-									{!project && request.client_id === "allauth-mcp"
+									{isMCPRequest
 										? "Sign in on the requesting computer with your existing workspace and application management access."
 										: request.scope?.split(" ").filter(Boolean).join(", ") ||
 											"No additional permissions"}

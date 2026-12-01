@@ -1,4 +1,4 @@
-import { publicError } from "./errors.js";
+import { publicError, requestError, retryAfterMs } from "./errors.js";
 import { credentialFilePath, loadCredentials, readPrivateFile, validateCookie } from "./credentials.js";
 
 export interface RequestInput {
@@ -30,28 +30,22 @@ function allowedPath(path: string): boolean {
 	return !/[?#\\\x00-\x20]/.test(path) && !/%(?:2f|5c|2e)/i.test(path) && /^\/api\/(?:health$|admin\/[^/].*|workspaces(?:\/[^/].*)?$|workspace-invitations(?:\/[^/].*)?$|organizations\/[^/]+\/scim(?:\/.*)?$|auth\/control\/[^/].*|projects\/[a-z][a-z0-9-]{1,47}\/auth\/(?:control|project-admin)\/[^/].*)$/.test(path) && !path.split("/").some((part) => part === "." || part === "..");
 }
 
-function statusError(status: number): Error {
-	if (status === 401) return publicError("AllAuth returned HTTP 401. Run allauth-mcp login to refresh the session.");
-	if (status === 403) return publicError("AllAuth returned HTTP 403. A verified root account with current workspace permission is required.");
-	if (status === 429) return publicError("AllAuth returned HTTP 429. Wait before retrying; do not repeatedly attempt authentication.");
-	if (status === 409) return publicError("AllAuth returned HTTP 409. Re-read the resource and resolve the conflict before retrying.");
-	return publicError(`AllAuth returned HTTP ${status}. Check the operation's arguments and current service configuration.`);
+function statusMessage(status: number): string {
+	if (status === 401) return "AllAuth returned HTTP 401. Run allauth-mcp login to refresh the session.";
+	if (status === 403) return "AllAuth returned HTTP 403. A verified root account with current workspace permission is required.";
+	if (status === 429) return "AllAuth returned HTTP 429. Wait before retrying; do not repeatedly attempt authentication.";
+	if (status === 409) return "AllAuth returned HTTP 409. Re-read the resource and resolve the conflict before retrying.";
+	return `AllAuth returned HTTP ${status}. Check the operation's arguments and current service configuration.`;
 }
 
 /** Perform bounded, same-origin JSON requests without exposing response bodies in errors. */
-export async function fetchJSON(url: URL, init: RequestInit, options: Pick<ClientOptions, "fetch" | "timeoutMs" | "maxResponseBytes"> = {}, receiveCookies?: (headers: Headers) => void): Promise<unknown> {
+export async function fetchJSON(url: URL, init: RequestInit, options: Pick<ClientOptions, "fetch" | "timeoutMs" | "maxResponseBytes"> & { errorCodes?: readonly string[] } = {}, receiveCookies?: (headers: Headers) => void): Promise<unknown> {
 	const controller = new AbortController();
 	const timeoutMs = options.timeoutMs ?? 30000;
 	const maxBytes = options.maxResponseBytes ?? 8 * 1024 * 1024;
 	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw publicError("AllAuth request limits must be positive finite values.");
 	const timeout = setTimeout(() => controller.abort(), timeoutMs);
-	try {
-		let response: Response;
-		try { response = await (options.fetch || globalThis.fetch)(url, { ...init, redirect: "error", signal: controller.signal }); }
-		catch { throw publicError(controller.signal.aborted ? "The AllAuth request timed out. Its outcome may be unknown; read the resource before retrying a write." : "The AllAuth request failed. Check the service URL and network; redirects are not followed."); }
-		if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw statusError(response.status); }
-		receiveCookies?.(response.headers);
-		if (response.status === 204) return null;
+	async function readJSON(response: Response): Promise<unknown> {
 		if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) { await response.body?.cancel().catch(() => undefined); throw publicError("AllAuth returned an unexpected response format; check the configured service URL."); }
 		const declared = Number(response.headers.get("content-length"));
 		if (Number.isFinite(declared) && declared > maxBytes) { await response.body?.cancel().catch(() => undefined); throw publicError("The AllAuth response is too large. Use a smaller page or narrower filters."); }
@@ -70,11 +64,30 @@ export async function fetchJSON(url: URL, init: RequestInit, options: Pick<Clien
 			}
 			content += decoder.decode();
 		} catch (error) {
-			if (controller.signal.aborted) throw publicError("The AllAuth response timed out. Read the resource before retrying a write.");
+			if (controller.signal.aborted) throw requestError("The AllAuth response timed out. Read the resource before retrying a write.", { retryable: true });
 			if (error instanceof Error && error.message.startsWith("The AllAuth response is too large")) throw error;
-			throw publicError("The AllAuth response could not be read. Read the resource before retrying a write.");
+			throw requestError("The AllAuth response could not be read. Read the resource before retrying a write.", { retryable: true });
 		} finally { reader.releaseLock(); }
 		try { return JSON.parse(content) as unknown; } catch { throw publicError("AllAuth returned invalid JSON; check the configured service URL."); }
+	}
+	try {
+		let response: Response;
+		try { response = await (options.fetch || globalThis.fetch)(url, { ...init, redirect: "error", signal: controller.signal }); }
+		catch { throw requestError(controller.signal.aborted ? "The AllAuth request timed out. Its outcome may be unknown; read the resource before retrying a write." : "The AllAuth request failed. Check the service URL and network; redirects are not followed.", { retryable: true }); }
+		if (!response.ok) {
+			let code: string | undefined;
+			if (options.errorCodes && response.status === 401) {
+				const body = await readJSON(response).catch(() => undefined);
+				if (body && typeof body === "object" && "code" in body && typeof body.code === "string" && options.errorCodes.includes(body.code)) code = body.code;
+			} else await response.body?.cancel().catch(() => undefined);
+			throw requestError(statusMessage(response.status), {
+				retryable: response.status === 429 || response.status >= 500,
+				retryAfterMs: retryAfterMs(response.headers),
+				code,
+			});
+		}
+		receiveCookies?.(response.headers);
+		return response.status === 204 ? null : await readJSON(response);
 	} finally { clearTimeout(timeout); }
 }
 

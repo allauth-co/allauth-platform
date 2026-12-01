@@ -8,7 +8,7 @@
     "dev": "next dev",
     "dev:secure": "next dev --experimental-https",
     "typecheck": "node scripts/verify-native-links.mjs && next typegen && tsc --noEmit --incremental false",
-    "build": "pnpm run check:sdk && pnpm run verify:sdk-artifact --served && node scripts/verify-native-links.mjs && next build --webpack",
+    "build": "node --test scripts/public-branding.test.mjs && pnpm run check:sdk && pnpm run verify:sdk-artifact --served && node scripts/verify-native-links.mjs && next build --webpack",
     "start": "next start",
     "build:cloudflare": "opennextjs-cloudflare build",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",

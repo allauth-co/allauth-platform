@@ -4,12 +4,8 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "postinstall": "fumadocs-mdx",
-    "predev": "pnpm sync-versions",
     "dev": "next dev --port 3000",
-    "prebuild": "pnpm sync-versions",
-    "build": "next build",
-    "postbuild": "pnpm sync-typesense",
+    "build": "node --test ../apps/auth/scripts/public-branding.test.mjs && next build --webpack && node --test scripts/public-build.test.mjs",
     "start": "next start",
     "lint": "next lint",
     "lint:fix": "pnpm -w biome check docs/ --fix --unsafe",

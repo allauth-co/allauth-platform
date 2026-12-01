@@ -27,10 +27,12 @@ const envKey = "ALLAUTH_PROJECT_HOSTED_UI_PROJECT_IDS";
 
 const gateway = vi.hoisted(() => ({
 	withPortalAuthEngine: vi.fn(),
+	withPortalAuthDispatch: vi.fn(),
 	dispatch: vi.fn(),
 }));
 vi.mock("./hosting", () => ({
 	withPortalAuthEngine: gateway.withPortalAuthEngine,
+	withPortalAuthDispatch: gateway.withPortalAuthDispatch,
 }));
 
 function request(
@@ -96,6 +98,7 @@ function verifiedFixture(
 
 beforeEach(() => {
 	gateway.withPortalAuthEngine.mockReset();
+	gateway.withPortalAuthDispatch.mockReset();
 	gateway.dispatch.mockReset();
 });
 
@@ -243,6 +246,7 @@ describe("hosted SDK transport", () => {
 
 	it("returns a private 503 without fallback when the active project writer is unavailable", async () => {
 		gateway.withPortalAuthEngine.mockRejectedValue(projectWriterUnavailable());
+		gateway.withPortalAuthDispatch.mockRejectedValue(projectWriterUnavailable());
 		const responses = await Promise.all([
 			GET(request("sdk/config")),
 			authGet(new Request(`${origin}/api/auth/get-session`)),

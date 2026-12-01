@@ -7,45 +7,41 @@ export function createMetadata(override: Metadata): Metadata {
 		openGraph: {
 			title: override.title ?? undefined,
 			description: override.description ?? undefined,
-			url: "https://better-auth.com",
-			images: "/og.png",
-			siteName: "Better Auth",
+			url: baseUrl,
+			images: "/og.png?v=allauth-1",
+			siteName: "AllAuth Documentation",
 			...override.openGraph,
 		},
 		twitter: {
 			card: "summary_large_image",
 			title: override.title ?? undefined,
 			description: override.description ?? undefined,
-			images: "/og.png",
+			images: "/og.png?v=allauth-1",
 			...override.twitter,
 		},
 		icons: {
 			icon: [
-				{ url: "/favicon/favicon.ico", sizes: "any" },
+				{ url: "/favicon/favicon.ico?v=allauth-1", sizes: "any" },
 				{
-					url: "/favicon/favicon-32x32.png",
+					url: "/favicon/favicon-32x32.png?v=allauth-1",
 					sizes: "32x32",
 					type: "image/png",
 				},
 				{
-					url: "/favicon/favicon-16x16.png",
+					url: "/favicon/favicon-16x16.png?v=allauth-1",
 					sizes: "16x16",
 					type: "image/png",
 				},
 			],
-			apple: "/favicon/apple-touch-icon.png",
+			apple: "/favicon/apple-touch-icon.png?v=allauth-1",
 		},
 	};
 }
 
-export const baseUrl =
-	process.env.NODE_ENV === "development" ||
-	(!process.env.VERCEL_PROJECT_PRODUCTION_URL && !process.env.VERCEL_URL)
-		? new URL("http://localhost:3000")
-		: new URL(
-				// On preview deployments, resolve metadata (og:image, etc.) against the
-				// deployment's own URL so link previews work before assets hit production.
-				process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL
-					? `https://${process.env.VERCEL_URL}`
-					: `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL}`,
-			);
+const deploymentHost = process.env.VERCEL_ENV === "preview"
+	? process.env.VERCEL_URL
+	: process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+
+export const baseUrl = new URL(
+	process.env.NEXT_PUBLIC_URL || (deploymentHost ? `https://${deploymentHost}` : "http://localhost:3000"),
+);

@@ -6,6 +6,7 @@
 !turbo.json
 !tsconfig*.json
 !LICENSE.md
+!THIRD_PARTY_NOTICES.md
 !patches/
 !patches/**
 !packages/

@@ -39,7 +39,7 @@ MCP build alone does not add them to a deployed server.
 
 `login` defaults to device authorization: the terminal prints an approval URL and user code, and the user completes one browser approval using their Google-connected AllAuth account. The CLI does not open the browser or ask for a Google password. It polls until approval, denial, expiry, or an error. If AllAuth requires MFA, the terminal then prompts for a hidden TOTP or one-use recovery code, even when browser MFA was completed. Keep codes in that local prompt. The CLI verifies workspace access before saving the signed management cookie. Subsequent MCP operations run without the browser until the session expires.
 
-Failed or cancelled terminal MFA requires a new `login` and browser approval. The device grant has already been consumed; the CLI cannot redeem it again and does not save the partial challenge as a management session.
+If terminal MFA is interrupted, run `login` again with the same origin to resume the active challenge for up to ten minutes. `login --restart` requests a fresh browser approval. The CLI stores the pending challenge separately from its usable management sessions and checks workspace admission after MFA succeeds. If the connection drops after the MFA challenge headers arrive, the CLI continues with that challenge. If the server has consumed the grant and the entire response was lost, run `login` for a new approval.
 
 Device login requires the matching app-local server integration that returns a signed native session cookie to this first-party MCP flow. Its deployment and live sign-in must be verified separately from the package build. A device access token is never used as a management cookie or bearer token, and a missing session cookie prevents persistence.
 

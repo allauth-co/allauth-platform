@@ -1,8 +1,7 @@
 "use client";
 
-import { Code, Download, Palette, Type } from "lucide-react";
+import { Code, Palette, Type } from "lucide-react";
 import Link from "next/link";
-import { useTheme } from "next-themes";
 import type React from "react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -22,8 +21,6 @@ const itemClassName =
 
 export default function LogoContextMenu({ logo }: LogoContextMenuProps) {
 	const [open, setOpen] = useState(false);
-	const { resolvedTheme } = useTheme();
-	const variant = resolvedTheme === "dark" ? "light" : "dark";
 
 	useEffect(() => {
 		const mql = window.matchMedia("(min-width: 1024px)");
@@ -52,17 +49,6 @@ export default function LogoContextMenu({ logo }: LogoContextMenuProps) {
 		}
 	};
 
-	const downloadAllAssets = () => {
-		const link = document.createElement("a");
-		link.href = brandAssetPaths.assetsZip;
-		link.download = "better-auth-brand-assets.zip";
-		document.body.appendChild(link);
-		link.click();
-		document.body.removeChild(link);
-		toast.success("Downloading all assets...");
-		setOpen(false);
-	};
-
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
 			<PopoverAnchor asChild>
@@ -79,9 +65,7 @@ export default function LogoContextMenu({ logo }: LogoContextMenuProps) {
 			<PopoverContent align="start" sideOffset={8} className="w-56 p-1">
 				<button
 					type="button"
-					onClick={() =>
-						void copySvg(brandAssetPaths.mark[variant].svg, "Logo SVG")
-					}
+					onClick={() => void copySvg(brandAssetPaths.mark.svg, "Logo SVG")}
 					className={itemClassName}
 				>
 					<Code />
@@ -90,20 +74,12 @@ export default function LogoContextMenu({ logo }: LogoContextMenuProps) {
 				<button
 					type="button"
 					onClick={() =>
-						void copySvg(brandAssetPaths.wordmark[variant].svg, "Wordmark SVG")
+						void copySvg(brandAssetPaths.wordmark.svg, "Wordmark SVG")
 					}
 					className={itemClassName}
 				>
 					<Type />
 					Copy Wordmark as SVG
-				</button>
-				<button
-					type="button"
-					onClick={downloadAllAssets}
-					className={itemClassName}
-				>
-					<Download />
-					Download Brand Assets
 				</button>
 				<div className="-mx-1 my-1 h-px bg-border" />
 				<Link
@@ -112,7 +88,7 @@ export default function LogoContextMenu({ logo }: LogoContextMenuProps) {
 					className={itemClassName}
 				>
 					<Palette />
-					Visit Brand Guidelines
+					View brand assets
 				</Link>
 			</PopoverContent>
 		</Popover>

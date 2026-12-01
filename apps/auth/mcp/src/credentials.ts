@@ -1,13 +1,19 @@
 import { publicError } from "./errors.js";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 
 interface StoredSession { cookie: string; updatedAt: string }
 interface CredentialStore { version: 1; sessions: Record<string, StoredSession> }
 const maxCredentialBytes = 1024 * 1024;
+export const deviceMfaLifetimeMs = 600_000;
+export interface PendingDeviceMfa { cookie: string; expiresAt: number; file: string }
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+const pendingPrefix = (origin: string, path: string) => `.allauth-mfa-${sha256(`${path}\0${origin}`).slice(0, 32)}-`;
+const challengeCookie = /^[A-Za-z0-9_.-]+\.two_factor=[A-Za-z0-9._%+\/=-]+$/;
 
 /** Resolve the private, origin-indexed credential store without reading its contents. */
 export function credentialFilePath(explicit?: string): string {
@@ -64,14 +70,14 @@ export async function loadCredentials(origin: string, path = credentialFilePath(
 	return Object.hasOwn(sessions, origin) ? sessions[origin]?.cookie : undefined;
 }
 
-async function writeStore(path: string, store: CredentialStore): Promise<void> {
+async function writePrivateFile(path: string, data: unknown): Promise<void> {
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 	const directory = await lstat(dirname(path));
 	if (!directory.isDirectory() || directory.isSymbolicLink() || (process.platform !== "win32" && ((directory.mode & 0o022) !== 0 || (process.getuid && directory.uid !== process.getuid())))) throw publicError("The AllAuth credential directory must be owned, writable only by you, and not a symbolic link.");
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	try {
 		const handle = await open(temporary, "wx", 0o600);
-		try { await handle.writeFile(`${JSON.stringify(store, null, 2)}\n`, "utf8"); await handle.sync(); }
+		try { await handle.writeFile(`${JSON.stringify(data, null, 2)}\n`, "utf8"); await handle.sync(); }
 		finally { await handle.close(); }
 		await rename(temporary, path);
 	} finally { await unlink(temporary).catch(() => undefined); }
@@ -81,7 +87,7 @@ async function writeStore(path: string, store: CredentialStore): Promise<void> {
 export async function saveCredentials(origin: string, cookie: string, path = credentialFilePath()): Promise<void> {
 	const store = await readStore(path);
 	Object.defineProperty(store.sessions, origin, { value: { cookie: validateCookie(cookie), updatedAt: new Date().toISOString() }, enumerable: true, configurable: true });
-	await writeStore(path, store);
+	await writePrivateFile(path, store);
 }
 
 /** Forget this origin's local session without claiming to revoke it remotely. */
@@ -89,5 +95,68 @@ export async function removeCredentials(origin: string, path = credentialFilePat
 	const store = await readStore(path);
 	if (!Object.hasOwn(store.sessions, origin)) return;
 	delete store.sessions[origin];
-	await writeStore(path, store);
+	await writePrivateFile(path, store);
+}
+
+async function pendingFiles(origin: string, path: string): Promise<string[]> {
+	const directory = dirname(path);
+	const prefix = pendingPrefix(origin, path);
+	try {
+		return (await readdir(directory))
+			.filter((name) => name.startsWith(prefix) && /^[a-f0-9]{64}\.json$/.test(name.slice(prefix.length)))
+			.map((name) => join(directory, name));
+	} catch (error) {
+		if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return [];
+		throw publicError("AllAuth could not read the private MFA directory.");
+	}
+}
+
+/** Save only the short-lived two-factor cookie, apart from usable management sessions. */
+export async function savePendingDeviceMfa(origin: string, path: string, cookie: string, expiresAt: number): Promise<PendingDeviceMfa> {
+	if (!challengeCookie.test(cookie) || cookie.length > 4096) throw publicError("AllAuth returned an invalid MFA challenge cookie.");
+	const file = join(dirname(path), `${pendingPrefix(origin, path)}${sha256(cookie)}.json`);
+	await writePrivateFile(file, { cookie, expiresAt });
+	return { cookie, expiresAt, file };
+}
+
+/** Read the newest unexpired challenge for this exact origin and credential store. */
+export async function loadPendingDeviceMfa(origin: string, path: string, now: number): Promise<PendingDeviceMfa | undefined> {
+	let newest: PendingDeviceMfa | undefined;
+	const prefix = pendingPrefix(origin, path);
+	for (const file of await pendingFiles(origin, path)) {
+		let content: string;
+		try { content = await readPrivateFile(file); }
+		catch (error) {
+			if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") continue;
+			throw error;
+		}
+		let value: unknown;
+		try { value = JSON.parse(content); } catch { /* Remove invalid data below. */ }
+		const cookie = value && typeof value === "object" && "cookie" in value ? value.cookie : undefined;
+		const expiresAt = value && typeof value === "object" && "expiresAt" in value ? value.expiresAt : undefined;
+		if (
+			typeof cookie !== "string" || cookie.length > 4096 || !challengeCookie.test(cookie) ||
+			basename(file) !== `${prefix}${sha256(cookie)}.json` ||
+			typeof expiresAt !== "number" || expiresAt <= now || expiresAt > now + deviceMfaLifetimeMs
+		) {
+			await removePendingDeviceMfa(file);
+			continue;
+		}
+		if (!newest || expiresAt > newest.expiresAt) newest = { cookie, expiresAt, file };
+	}
+	return newest;
+}
+
+/** Remove a completed, expired or otherwise unusable challenge by its exact filename. */
+export async function removePendingDeviceMfa(file: string): Promise<void> {
+	try { await unlink(file); }
+	catch (error) {
+		if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return;
+		throw publicError("AllAuth could not remove its pending MFA challenge.");
+	}
+}
+
+/** Forget every pending local challenge for one origin without modifying other origins. */
+export async function clearPendingDeviceMfa(origin: string, path: string): Promise<void> {
+	await Promise.all((await pendingFiles(origin, path)).map(removePendingDeviceMfa));
 }

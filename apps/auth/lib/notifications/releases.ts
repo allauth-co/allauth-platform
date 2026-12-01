@@ -26,7 +26,7 @@ export const sdkReleases: readonly [AnnouncedSdkRelease, ...SdkRelease[]] = [
 		"slug": "sdk-2-0-0",
 		"version": "2.0.0",
 		"title": "AllAuth React SDK 2.0.0",
-		"summary": "AllAuth’s React SDK now uses a first-party client and UI with no Better Auth package dependencies. It continues to use the existing signed proxy and authentication service.",
+		"summary": "The AllAuth React SDK now provides its own authentication client and components. It continues to use the existing signed proxy and authentication service.",
 		"notes": [
 			"Existing portable components keep their import paths and same-origin proxy configuration.",
 			"Replace the v1 registry provider with the first-party AllAuthProvider and components. Custom forms should use the documented AllAuth client methods.",

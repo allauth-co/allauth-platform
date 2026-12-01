@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Fingerprint, ShieldCheck, Users } from "lucide-react";
+import { ArrowRight, Fingerprint, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
 import { sdkReleases, platformReleases } from "@/lib/notifications/releases";
 import { EnvironmentPreview } from "./environment-preview";
@@ -26,7 +26,6 @@ export function Homepage() {
 								<Link href="/sign-up" className="homepage-button homepage-button-primary" prefetch={false}>Get started <ArrowRight size={19} aria-hidden="true" /></Link>
 								<a href="#how-it-works" className="homepage-button homepage-button-secondary">See how it works <ArrowRight size={18} aria-hidden="true" /></a>
 							</div>
-							<p className="homepage-built-on"><Check size={15} aria-hidden="true" /> Built on Better Auth</p>
 						</div>
 						<div className="homepage-hero-demo"><IdentityDemo /></div>
 					</div>

@@ -62,8 +62,6 @@
 .homepage h1 > span { white-space: nowrap; }
 .homepage-hero-description { max-width: 480px; color: var(--hp-muted); font-size: 18px; line-height: 1.65; margin-top: 28px !important; }
 .homepage-hero-actions { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 30px; }
-.homepage-built-on { font-size: 12px; color: var(--hp-muted); margin-top: 26px !important; display: flex; align-items: center; gap: 7px; }
-.homepage-built-on svg { color: var(--hp-accent-text); }
 .homepage-hero-demo { min-width: 0; position: relative; }
 .homepage h2 { font-size: clamp(30px, 2.75vw, 40px); line-height: 1.2; font-weight: 620; letter-spacing: -.04em; }
 .homepage-product { border-top: 1px solid var(--hp-border); padding-block: 62px 68px; }
@@ -164,7 +162,6 @@
 	.homepage-eyebrow { font-size: 9px; letter-spacing: .12em; }
 	.homepage-hero-actions { gap: 10px; }
 	.homepage-button { min-height: 48px; font-size: 13px; padding: 12px 18px; gap: 10px; }
-	.homepage-built-on { margin-top: 23px !important; }
 	.homepage h2 { font-size: 30px; }
 	.homepage-product { padding-block: 43px; }
 	.homepage-product > h2 { text-align: left; max-width: 400px; }

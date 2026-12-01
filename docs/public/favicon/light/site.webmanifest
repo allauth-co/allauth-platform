@@ -1,14 +1,14 @@
 {
-	"name": "Better Auth",
-	"short_name": "Better Auth",
+	"name": "AllAuth",
+	"short_name": "AllAuth",
 	"icons": [
 		{
-			"src": "/favicon/light/android-chrome-192x192.png",
+			"src": "/favicon/light/android-chrome-192x192.png?v=allauth-1",
 			"sizes": "192x192",
 			"type": "image/png"
 		},
 		{
-			"src": "/favicon/light/android-chrome-512x512.png",
+			"src": "/favicon/light/android-chrome-512x512.png?v=allauth-1",
 			"sizes": "512x512",
 			"type": "image/png"
 		}

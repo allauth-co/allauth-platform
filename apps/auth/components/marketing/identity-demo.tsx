@@ -2,11 +2,11 @@
 
 import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 
-import { Google } from "@better-auth-ui/react";
 import {
 	ArrowRight,
 	CodeXml,
 	Fingerprint,
+	Globe,
 	KeyRound,
 	Mail,
 	Pause,
@@ -250,7 +250,7 @@ export function IdentityDemo() {
 							aria-controls={detailId}
 							onClick={() => selectFeature("google")}
 						>
-							<Google width={14} height={14} aria-hidden="true" />
+							<Globe size={14} aria-hidden="true" />
 							Google
 						</button>
 						<button

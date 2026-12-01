@@ -82,6 +82,7 @@ describe("commercial public pages", () => {
 			expect(html).not.toContain("being prepared");
 		}
 		const html = renderToStaticMarkup(createElement(SelfHostPage));
+		expect(html).not.toContain("AllAuth is built on Better Auth");
 		expect(html).toContain(`href="${platformRepositoryUrl}/blob/main/docs/SELF_HOSTING.md"`);
 	});
 });

@@ -76,3 +76,19 @@ test("retains exact public upstream crypto fixtures but detects changed key mate
 	assert.equal(publicCredentialFindings(source, original + "\n")[0].kind, "Private key");
 	assert.deepEqual(publicCredentialFindings("validation.ts", 'value.startsWith("-----BEGIN PRIVATE KEY-----")'), []);
 });
+
+test("the shipped service image carries platform and vendored UI notices", async () => {
+	const dockerfile = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");
+	const ignore = await readFile(new URL("../../../.dockerignore", import.meta.url), "utf8");
+	assert.match(ignore, /^!THIRD_PARTY_NOTICES\.md$/m);
+	const runtime = dockerfile.split(" AS runtime-base\n")[1].split("\nFROM ")[0];
+	for (const target of [
+		"/app/LICENSE.md",
+		"/app/THIRD_PARTY_NOTICES.md",
+		"components/better-auth-ui/LICENSE",
+		"components/better-auth-ui/ATTRIBUTION.md",
+		"components/better-auth-ui/ui/LICENSE",
+	]) {
+		assert.ok(runtime.includes(target), target);
+	}
+});

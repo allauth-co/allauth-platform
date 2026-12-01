@@ -1,4 +1,4 @@
-import { withPortalAuthEngine } from "@/lib/domains/hosting";
+import { withPortalAuthDispatch } from "@/lib/domains/hosting";
 import { authOrigin } from "@/lib/configuration";
 import {
 	hostedOAuthBrowserActionRequests,
@@ -24,7 +24,7 @@ function unavailable(request: Request, error: unknown) {
 	return response;
 }
 async function handle(request: Request) {
-	const response = await withPortalAuthEngine(request, async (engine, env, bound, binding) => {
+	const response = await withPortalAuthDispatch(request, async (dispatch, env, bound, binding) => {
 		const path = new URL(bound.url).pathname;
 		if (
 			binding?.kind === "accounts" &&
@@ -52,7 +52,7 @@ async function handle(request: Request) {
 					},
 					{ status: 403 },
 				)
-			: await engine.dispatch(
+			: await dispatch(
 					binding
 						? bound
 						: localDevelopmentAuthRequest(bound, authOrigin(env), process.env.NODE_ENV),
@@ -65,4 +65,4 @@ async function handle(request: Request) {
 	return response;
 }
 export const GET = handle; export const POST = handle; export const PUT = handle; export const PATCH = handle; export const DELETE = handle;
-export async function OPTIONS(request: Request) { return withPortalAuthEngine(request,async (_engine,_env,bound,binding)=>{ const headers=new Headers();protocolHeaders(request,headers);const origin=bound.headers.get("origin");if(binding && origin && binding.project.origins.includes(origin)){headers.set("Access-Control-Allow-Origin",origin);headers.set("Access-Control-Allow-Credentials","true");headers.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");headers.set("Access-Control-Allow-Headers","content-type, authorization");headers.set("Vary","Origin");} return new Response(null,{status:204,headers}); }).catch((error: unknown) => unavailable(request, error)); }
+export async function OPTIONS(request: Request) { return withPortalAuthDispatch(request,async (_dispatch,_env,bound,binding)=>{ const headers=new Headers();protocolHeaders(request,headers);const origin=bound.headers.get("origin");if(binding && origin && binding.project.origins.includes(origin)){headers.set("Access-Control-Allow-Origin",origin);headers.set("Access-Control-Allow-Credentials","true");headers.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");headers.set("Access-Control-Allow-Headers","content-type, authorization");headers.set("Vary","Origin");} return new Response(null,{status:204,headers}); }).catch((error: unknown) => unavailable(request, error)); }

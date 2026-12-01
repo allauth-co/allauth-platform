@@ -63,6 +63,7 @@ describe("AllAuth public homepage", () => {
 		expect(html).toContain("Authentication");
 		expect(html).toContain("Managed in one place.");
 		expect(html).toContain("branded sign-in, secure accounts and organization access");
+		expect(html).not.toMatch(/Better Auth/i);
 		for (const href of ["/sign-up", "/sign-in", "/admin/setup-guide", "/privacy"]) {
 			expect(html).toContain(`href="${href}"`);
 		}

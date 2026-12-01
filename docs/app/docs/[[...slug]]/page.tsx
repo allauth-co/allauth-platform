@@ -232,7 +232,11 @@ export async function generateMetadata({
 	ogSearchParams.set("type", "documentation");
 	ogSearchParams.set("mode", "dark");
 
-	const ogUrl = `/api/og?${ogSearchParams.toString()}`;
+	const isAllAuthGuide =
+		relSlug[0] === "integrations" && relSlug[1]?.startsWith("allauth-");
+	const ogUrl = isAllAuthGuide
+		? "/og.png"
+		: `/api/og?${ogSearchParams.toString()}`;
 
 	return createMetadata({
 		title,

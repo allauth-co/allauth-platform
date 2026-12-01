@@ -52,6 +52,12 @@ jobs:
         run: |
           pnpm typecheck
           pnpm --dir apps/auth typecheck
+      - name: Verify MCP device login and transport
+        run: |
+          pnpm --dir apps/auth/mcp install --frozen-lockfile
+          pnpm --dir apps/auth/mcp typecheck
+          pnpm --dir apps/auth/mcp exec vitest run
+          pnpm --dir apps/auth/mcp build
       - name: Configure isolated test database
         run: |
           node --input-type=module <<'JS'
@@ -77,11 +83,13 @@ jobs:
           lib/configuration-aliases.test.ts lib/project-email-aliases.test.ts lib/clerk-password.test.ts lib/mfa.test.ts sdk/next.test.ts
           lib/broker-login.test.ts lib/projects/broker-two-factor.test.ts
           lib/domains/hosting.pg.test.ts lib/domains/domains.pg.test.ts lib/domains/edge.test.ts lib/domains/gateway.test.ts lib/projects/runtime.test.ts
+          lib/platform-auth-dispatch.test.ts
           lib/platform-issuer-jwks.pg.test.ts lib/platform-issuer-signing.pg.test.ts lib/platform-issuer-store.pg.test.ts
           lib/platform-issuer-claims.pg.test.ts lib/platform-issuer-device-routing.pg.test.ts lib/platform-issuer-logout.pg.test.ts lib/platform-issuer-writer-lease.pg.test.ts
           lib/projects/session-introspection.test.ts lib/projects/session-introspection.legacy.test.ts
           lib/projects/service-directory-transport.test.ts lib/projects/sdk-version-observation.test.ts
           lib/projects/proxy-boundary.test.ts lib/projects/owned-project-runtime-factory.test.ts
+          lib/projects/project-platform-authority.test.ts
           lib/projects/project-engine-rollout-selection.test.ts
       - name: Test first-party project engine compatibility
         run: >-
@@ -155,9 +163,15 @@ jobs:
           lib/console/platform-workspace-directory-page.test.ts lib/console/platform-workspace-directory-render.test.ts
           lib/console/workspace-deep-links-render.test.ts
           lib/console/compact-shell.test.ts lib/homepage.test.ts lib/public-sdk.test.ts
+      - name: Build and verify the published AllAuth documentation
+        env:
+          NEXT_PUBLIC_URL: https://docs.example.test
+        run: pnpm --dir docs build
+      - name: Verify AllAuth docs navigation
+        run: pnpm exec vitest run --root docs --config vitest.config.ts components/landing/staggered-nav-files.test.tsx
       - name: Verify SDK and build service
         run: |
-          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs
+          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs apps/auth/scripts/auth-engine-inventory.test.mjs apps/auth/scripts/deployment-auth-receipt.test.mjs
           pnpm --dir apps/auth check:sdk
           pnpm --dir apps/auth verify:sdk-artifact
           pnpm --dir apps/auth build

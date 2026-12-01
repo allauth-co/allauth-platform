@@ -230,4 +230,13 @@ Use an isolated copy of the platform `public` realm for shared issuer rehearsals
 
 Exchange a pending authorization code and rotate existing refresh grants across both writer transitions, preserving the client, subject and signing key. Exercise workspace owner broker provisioning and platform administrator client and resource changes through their existing routes. Verify organization selection, persisted consent and resource-scoped role claims. Carry an in-flight provider callback, an app MFA ticket and a completion receipt through a switch. Exercise the existing management CLI device approval with the signed platform session, alongside registered OAuth device grants.
 
+Run the writer inventory in the same deployment environment as the service before retiring the compatibility runtime.
+
+```sh
+node scripts/auth-engine-inventory.mjs
+node scripts/auth-engine-inventory.mjs --require-allauth-writers
+```
+
+It reports the platform writer and every project realm, including unfenced legacy realms, deployment selections that do not match a realm, and AllAuth writers for which the deployment is missing the exact preparation revision. The second command exits with a failure if any writer is legacy or unavailable, or a selection is unmatched. Both commands read the database without changing writer settings. Writer parity is one condition for removal. Verify full route coverage, session continuity and the rollback window before retiring the compatibility runtime.
+
 Remove the old engine, UI, packages and build tooling from the current distribution after the rollback window. Keep the readers required for existing data, upstream attribution and immutable SDK releases.
