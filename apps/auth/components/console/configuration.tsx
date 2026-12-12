@@ -237,6 +237,7 @@ function ScopedConfiguration({
 							{tab === "Registration" && project && (
 								<RegistrationSettings
 									project={project}
+									emailAvailable={data.providers.email}
 									value={policy.registration}
 									countryLookup={data.capabilities.countryLookup}
 									busy={busy}

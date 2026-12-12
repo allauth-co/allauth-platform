@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConsoleConfiguration } from "@/components/console/configuration";
+import { RegistrationSettings } from "@/components/console/registration";
 import { defaultAuthPolicy } from "@/lib/auth-policy/policy";
 
 const state = vi.hoisted(() => ({
@@ -11,12 +12,14 @@ const state = vi.hoisted(() => ({
 	invalidate: vi.fn(),
 	success: vi.fn(),
 	error: vi.fn(),
+	items: [] as object[],
+	refresh: vi.fn(),
 }));
 vi.mock("@tanstack/react-query", () => ({
 	useQuery: ({ queryKey }: { queryKey: [string, string | null] }) => ({
 		data:
 			queryKey[0] === "registration"
-				? { items: [], more: false }
+				? { items: state.items, more: false }
 				: {
 						scope: {
 							type: queryKey[1] ? "project" : "platform",
@@ -30,6 +33,7 @@ vi.mock("@tanstack/react-query", () => ({
 						updatedAt: null,
 					},
 		isPending: false,
+		refetch: state.refresh,
 		error: null,
 	}),
 	useQueryClient: () => ({ invalidateQueries: state.invalidate }),
@@ -57,6 +61,8 @@ beforeEach(() => {
 	state.invalidate.mockReset().mockResolvedValue(undefined);
 	state.success.mockReset();
 	state.error.mockReset();
+	state.items = [];
+	state.refresh.mockReset();
 	container = document.createElement("div");
 	document.body.appendChild(container);
 	root = createRoot(container);
@@ -88,6 +94,82 @@ async function fill(value: string) {
 		input.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 }
+
+it("offers opt-in email, waitlist receipts, approvals and explicit versioned retries", async () => {
+	state.items = [
+		{
+			id: "pending",
+			version: 1,
+			status: "waiting",
+			email: "waiting@example.org",
+		},
+		{
+			id: "invitation",
+			version: 2,
+			status: "invited",
+			email: "invitation@example.org",
+			mailStatus: "accepted",
+		},
+	];
+	await act(async () =>
+		root.render(
+			createElement(RegistrationSettings, {
+				project: "project-a",
+				emailAvailable: true,
+				busy: false,
+				dirty: false,
+				invalid: false,
+				enabled: true,
+				verified: true,
+				onChange: () => undefined,
+				value: {
+					mode: "waitlist",
+					allow: [],
+					deny: [],
+					blockAliases: false,
+					blockDisposable: false,
+				},
+			}),
+		),
+	);
+	const form = container.querySelector("form")!;
+	const write = async () => {
+		const input = form.querySelector<HTMLInputElement>('[type="email"]')!;
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)!.set!.call(input, "invite@example.org");
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await act(async () => form.requestSubmit());
+	};
+	const last = () => JSON.parse(state.save.mock.lastCall![1].body);
+	expect(container.textContent).toContain("Provider accepted email");
+	await write();
+	expect(last()).toEqual({ action: "invite", email: "invite@example.org" });
+	await act(async () =>
+		form.querySelector<HTMLInputElement>('[type="checkbox"]')!.click(),
+	);
+	await write();
+	expect(last()).toEqual({
+		action: "invite",
+		email: "invite@example.org",
+		sendEmail: true,
+	});
+	await click("Email receipt");
+	expect(last()).toEqual({ action: "send", id: "pending", version: 1 });
+	await click("Approve and email");
+	expect(last()).toEqual({
+		action: "approve",
+		id: "pending",
+		version: 1,
+		sendEmail: true,
+	});
+	await click("Resend email");
+	expect(last()).toEqual({ action: "send", id: "invitation", version: 2 });
+	expect(state.refresh).toHaveBeenCalledTimes(5);
+});
 
 it("keeps registration settings scoped to this project and the versioned save", async () => {
 	await render();

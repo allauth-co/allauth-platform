@@ -8,19 +8,31 @@ import {
 	registrationAddressAllowed,
 	registrationEmail,
 } from "../auth-policy/registration";
+import type { AuthEnvironment } from "../configuration";
 import { consoleBody } from "../console/database";
 import { httpError } from "../http-error";
 import { requireWorkspacePrincipal } from "../workspaces/authorization";
 import { workspaceAudit, workspaceTransaction } from "../workspaces/repository";
 import { lockOwnedProjectWorkspaceAdministrator } from "./owned-project-admin-authority";
+import { prepareRegistrationDelivery } from "./registration-delivery";
 import type { Project } from "./registry";
-import { getProject } from "./registry";
+import { getProject, projectRegistryPool } from "./registry";
 import { checkedProjectSchema } from "./validation";
 
 const change = z.discriminatedUnion("action", [
-	z.strictObject({ action: z.literal("invite"), email: registrationEmail }),
 	z.strictObject({
-		action: z.enum(["approve", "decline", "revoke"]),
+		action: z.literal("invite"),
+		email: registrationEmail,
+		sendEmail: z.boolean().optional(),
+	}),
+	z.strictObject({
+		action: z.literal("approve"),
+		id: z.uuid(),
+		version: z.int().positive(),
+		sendEmail: z.boolean().optional(),
+	}),
+	z.strictObject({
+		action: z.enum(["send", "decline", "revoke"]),
 		id: z.uuid(),
 		version: z.int().positive(),
 	}),
@@ -35,6 +47,7 @@ export async function reviewRegistration(
 	project: Pick<Project, "id" | "workspaceId" | "schemaName">,
 	actor: string,
 	input: unknown,
+	context?: { request: Request; env: AuthEnvironment },
 ) {
 	const item = change.parse(input);
 	const schema = checkedProjectSchema(project.schemaName);
@@ -49,7 +62,10 @@ export async function reviewRegistration(
 		httpError("CONFLICT", {
 			message: "Access changed. Refresh the list and try again.",
 		});
-	const granting = item.action === "invite" || item.action === "approve";
+	const sending =
+		item.action === "send" || ("sendEmail" in item && item.sendEmail === true);
+	const granting =
+		item.action === "invite" || item.action === "approve" || sending;
 	if (
 		granting &&
 		(!policy?.signUpEnabled || !registration || registration.mode === "open")
@@ -96,6 +112,8 @@ export async function reviewRegistration(
 				message: "This address already has an account or an active request.",
 			});
 		target = result.rows[0].id;
+	} else if (item.action === "send") {
+		target = item.id;
 	} else {
 		if (
 			item.action === "revoke"
@@ -116,6 +134,28 @@ export async function reviewRegistration(
 			[target, status, actor],
 		);
 	}
+	let delivery:
+		| Awaited<ReturnType<typeof prepareRegistrationDelivery>>
+		| undefined;
+	if (sending) {
+		if (!context || !policy) throw conflict();
+		delivery = await prepareRegistrationDelivery(
+			client,
+			project,
+			policy,
+			target,
+			actor,
+			context,
+		);
+		if (item.action !== "send")
+			await workspaceAudit(
+				client,
+				actor,
+				"registration.send",
+				target,
+				project.workspaceId,
+			);
+	}
 	await workspaceAudit(
 		client,
 		actor,
@@ -123,6 +163,7 @@ export async function reviewRegistration(
 		target,
 		project.workspaceId,
 	);
+	return delivery;
 }
 
 /** Review environment-scoped invitations and waitlist requests using the manager's active session. */
@@ -138,7 +179,7 @@ export function registrationAdministration(request: Request, slug: string) {
 		const principal = await requireWorkspacePrincipal(request.headers, env);
 		const project = await getProject(slug, env);
 		const input = writing ? await consoleBody(request, 1024) : undefined;
-		return workspaceTransaction(env, async (client) => {
+		const result = await workspaceTransaction(env, async (client) => {
 			if (
 				!(await lockOwnedProjectWorkspaceAdministrator(
 					client,
@@ -148,17 +189,51 @@ export function registrationAdministration(request: Request, slug: string) {
 			)
 				throw httpError("FORBIDDEN");
 			if (writing) {
-				await reviewRegistration(client, project, principal.user.id, input);
-				return json({ success: true });
+				const deliver = await reviewRegistration(
+					client,
+					project,
+					principal.user.id,
+					input,
+					{ request, env },
+				);
+				return deliver ?? json({ success: true });
 			}
 			const schema = checkedProjectSchema(project.schemaName);
 			const { rows } = await client.query(
-				`SELECT id,email,status,version,"createdAt","expiresAt" FROM "${schema}"."allauthRegistration"
+				`SELECT id,email,status,version,"createdAt","expiresAt",
+				 CASE WHEN "mailRegistrationId"=id AND "mailVersion"=version THEN
+				   CASE WHEN "mailStatus" IN ('reserved','sending') AND "mailAttemptedAt"<=now()-interval '10 minutes' THEN 'unknown'
+				   WHEN "mailStatus"='reserved' THEN 'sending' ELSE "mailStatus" END
+				 END AS "mailStatus",
+				 CASE WHEN "mailRegistrationId"=id AND "mailVersion"=version THEN "mailAttemptedAt" END AS "mailAttemptedAt"
+				 FROM "${schema}"."allauthRegistration"
 				 WHERE status IN ('waiting','approved','invited') AND "expiresAt" > now()
 				 ORDER BY (status='waiting') DESC,"updatedAt" DESC,id DESC LIMIT 51 OFFSET $1`,
 				[offset],
 			);
 			return json({ items: rows.slice(0, 50), more: rows.length > 50 });
 		});
+		if (result instanceof Response) return result;
+		try {
+			const mailStatus = await result(projectRegistryPool(env));
+			if (mailStatus === "failed" || mailStatus === "cancelled")
+				return json(
+					{
+						error:
+							"The review was saved, but email delivery was not confirmed. Check the invitation list before retrying.",
+						mailStatus,
+					},
+					502,
+				);
+			return json({ success: true, mailStatus });
+		} catch {
+			return json(
+				{
+					error:
+						"The review was saved. Email status is unknown. Refresh the invitation list before retrying.",
+				},
+				503,
+			);
+		}
 	});
 }
