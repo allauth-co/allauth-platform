@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { PublicRegistration } from "@/lib/auth-policy/registration";
 import type {
 	HostedAuthCallbackStatus,
 	HostedPasswordResetStatus,
@@ -30,6 +31,7 @@ import {
 	HostedProjectSignIn,
 	HostedProjectSso,
 	HostedProjectUsername,
+	HostedRegistration,
 } from "./hosted-project-forms";
 import "@/sdk/styles.css";
 
@@ -38,6 +40,7 @@ type HostedProjectAuthProps = {
 	basePath: string;
 	destination: string;
 	capabilities?: AllAuthCapabilities;
+	registration?: PublicRegistration;
 	showGithub?: boolean;
 	resetStatus?: HostedPasswordResetStatus;
 	callbackStatus?: HostedAuthCallbackStatus;
@@ -253,13 +256,13 @@ function HostedProjectChoices({
 
 function HostedProjectSignUp({
 	destination,
-
+	registration,
 	showBroker,
 	showGithub,
 	showEmail,
 }: Pick<
 	HostedProjectAuthProps,
-	"destination" | "showBroker" | "showEmail" | "showGithub"
+	"destination" | "registration" | "showBroker" | "showEmail" | "showGithub"
 >) {
 	const { capabilities, branding } = useAllAuth();
 	const passwordSignup =
@@ -279,22 +282,28 @@ function HostedProjectSignUp({
 			<HostedProjectProviderButtons
 				destination={destination}
 				showBroker={showBroker}
-				includeNative={passwordSignup}
+				includeNative={passwordSignup || !!registration}
 				showGithub={showGithub}
 				signUp
 			/>
 			<HostedProjectChoices view="signUp" destination={destination} />
 		</>
 	);
+	// The hosted wrapper already handled the waitlist and agreement. Keep
+	// provider-only registration on this screen without a second SDK prompt.
 	if (
-		(showBroker || showGithub) &&
-		capabilities &&
-		capabilities.signUpEnabled !== false &&
-		!capabilities.emailPassword &&
-		!capabilities.google &&
-		!capabilities.apple &&
-		!capabilities.microsoft &&
-		!capabilities.oidcLabel
+		(registration &&
+			capabilities &&
+			!capabilities.emailPassword &&
+			capabilities.signUpEnabled !== false) ||
+		((showBroker || showGithub) &&
+			capabilities &&
+			capabilities.signUpEnabled !== false &&
+			!capabilities.emailPassword &&
+			!capabilities.google &&
+			!capabilities.apple &&
+			!capabilities.microsoft &&
+			!capabilities.oidcLabel)
 	) {
 		return (
 			<HostedProjectCard showBrandName={false} title={title} footer={footer}>
@@ -334,6 +343,7 @@ export function HostedProjectAuth({
 	destination,
 
 	capabilities,
+	registration,
 	showGithub,
 	resetStatus,
 	callbackStatus,
@@ -372,12 +382,27 @@ export function HostedProjectAuth({
 					/>
 				)}
 				{view === "signUp" && (
-					<HostedProjectSignUp
+					<HostedRegistration
+						key={JSON.stringify(registration)}
+						settings={registration}
 						destination={destination}
-						showBroker={showBroker}
-						showGithub={showGithub}
-						showEmail={showEmail}
-					/>
+					>
+						<HostedProjectSignUp
+							destination={destination}
+							registration={registration}
+							showBroker={showBroker}
+							showGithub={showGithub}
+							showEmail={showEmail}
+						/>
+						{registration && (
+							<HostedProjectChoices
+								view="signIn"
+								destination={destination}
+								showEmail={showEmail}
+								showSso={showSso}
+							/>
+						)}
+					</HostedRegistration>
 				)}
 				{view === "forgotPassword" && (
 					<ForgotPassword
@@ -395,6 +420,17 @@ export function HostedProjectAuth({
 					) : (
 						<ResetPassword afterSignInUrl={destination} />
 					))}
+				{registration &&
+					(view === "magicLink" ||
+						view === "emailOtp" ||
+						view === "enterpriseSignIn") && (
+						<p className="text-center text-sm">
+							Creating an account?{" "}
+							<a href={withAuthReturnTo("/sign-up", destination)}>
+								Start with sign-up
+							</a>
+						</p>
+					)}
 				{view === "username" && <HostedProjectUsername {...continuation} />}
 				{(view === "magicLink" || view === "emailOtp") && (
 					<HostedProjectEmail method={view} {...continuation} />

@@ -19,6 +19,10 @@ import {
 } from "../../app/api/admin/applications/route";
 import { GET as platformWorkspacesGET } from "../../app/api/admin/platform/workspaces/route";
 import { POST as issueBackendCredential } from "../../app/api/admin/projects/[slug]/backend-credentials/route";
+import {
+	GET as registrationList,
+	POST as registrationReview,
+} from "../../app/api/admin/projects/[slug]/registration/route";
 import { POST as projectPOST } from "../../app/api/admin/projects/route";
 import { GET as consoleUser } from "../../app/api/admin/users/[userId]/route";
 import { GET as consoleUsers } from "../../app/api/admin/users/route";
@@ -31,7 +35,9 @@ import { POST as workspacePOST } from "../../app/api/workspaces/route";
 import { GET as workspaceSlugGET } from "../../app/api/workspaces/slug/route";
 import { createAllAuthProxy } from "../../sdk/next";
 import type { AuthEngine } from "../auth-engine";
+import { defaultAuthPolicy } from "../auth-policy/policy";
 import { authConfigurationRoute } from "../auth-policy/route";
+import { authPolicyRepository } from "../auth-policy/storage";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import type { AuthEnvironment } from "../configuration";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
@@ -2454,6 +2460,72 @@ describe.skipIf(!existsSync(fixturePath))(
 					pool: projectRegistryPool(env),
 				};
 			}
+
+			/** @see ../../../../docs/content/docs/integrations/allauth-registration.mdx */
+			it("restricts registration decisions to the current workspace and retains active grants", async () => {
+				const { owner, first, pool, preview, remove } = await setup(
+					"registration-review",
+				);
+				const initial = await removalData(await preview());
+				const slug = first.slug;
+				const context = { params: Promise.resolve({ slug }) };
+				const url = `http://localhost:3000/api/admin/projects/${slug}/registration`;
+				const list = (headers: Headers) =>
+					registrationList(new Request(url, { headers }), context);
+				const invite = { action: "invite", email: "invited@example.com" };
+				const change = (headers: Headers, body: object = invite) =>
+					registrationReview(
+						new Request(url, {
+							method: "POST",
+							headers: {
+								...Object.fromEntries(headers),
+								"content-type": "application/json",
+							},
+							body: JSON.stringify(body),
+						}),
+						context,
+					);
+				expect((await change(owner.headers)).status).toBe(409);
+				await authPolicyRepository(pool).update(
+					first.id,
+					0,
+					{
+						...defaultAuthPolicy,
+						registration: {
+							mode: "invite-only",
+							allow: [],
+							deny: [],
+							blockDisposable: false,
+							blockAliases: false,
+						},
+					},
+					owner.principal.user.id,
+				);
+				const foreign = new Headers(owner.headers);
+				foreign.set("origin", "https://foreign.example");
+				expect((await change(foreign)).status).toBe(403);
+				expect((await list(bob.headers)).status).toBe(403);
+				expect((await change(bob.headers)).status).toBe(403);
+				expect((await change(owner.headers)).status).toBe(200);
+				const { items } = (await (await list(owner.headers)).json()) as {
+					items: [{ id: string }];
+				};
+				expect(items).toEqual([
+					expect.objectContaining({
+						email: invite.email,
+						status: "invited",
+						version: 1,
+					}),
+				]);
+				expect((await remove(initial.revision)).status).toBe(409);
+				const revoke = { action: "revoke", id: items[0].id, version: 1 };
+				expect((await change(owner.headers, revoke)).status).toBe(200);
+				expect((await change(owner.headers, revoke)).status).toBe(409);
+				expect(await (await list(owner.headers)).json()).toEqual({
+					items: [],
+					more: false,
+				});
+			}, 30000);
 
 			/** @see ../../../../docs/content/docs/integrations/allauth-managed-organizations.mdx */
 			it("requires a dedicated live credential for managed writes and protects the provisioned realm from removal", async () => {

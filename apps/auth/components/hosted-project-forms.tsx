@@ -8,6 +8,7 @@ import type {
 	ReactNode,
 } from "react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { PublicRegistration } from "@/lib/auth-policy/registration";
 import { hostedMagicLinkCallbacks } from "@/lib/domains/hosted-sdk-policy";
 import { brandForeground, brandLinkColor } from "@/sdk/branding";
 import { appCallback, authError, proxyBasePath } from "@/sdk/helpers";
@@ -26,6 +27,8 @@ type FormContext = {
 	signInHref?: string;
 };
 type HostedOperation =
+	| "registration/accept"
+	| "registration/request"
 	| "sign-in/email"
 	| "sign-in/username"
 	| "sign-in/magic-link"
@@ -38,6 +41,7 @@ type HostedOperation =
 type HostedRequest = (
 	endpoint: HostedOperation,
 	body: Record<string, string | boolean>,
+	challenge?: string,
 ) => Promise<{ ok: boolean; status: number; data: Record<string, unknown> }>;
 
 function fields(value: unknown): Record<string, unknown> {
@@ -60,7 +64,7 @@ function useHostedAction() {
 		setBusy(true);
 		setError("");
 		try {
-			await action(async (endpoint, body) => {
+			await action(async (endpoint, body, challenge) => {
 				const response = await fetch(`${proxyBasePath(basePath)}/${endpoint}`, {
 					method: "POST",
 					credentials: "same-origin",
@@ -69,6 +73,9 @@ function useHostedAction() {
 					headers: {
 						accept: "application/json",
 						"content-type": "application/json",
+						...(endpoint === "registration/request" && challenge
+							? { "x-allauth-challenge": challenge }
+							: {}),
 					},
 					body: JSON.stringify(body),
 					signal: controller.signal,
@@ -85,6 +92,167 @@ function useHostedAction() {
 		}
 	}
 	return { run, busy, error, clearError: () => setError("") };
+}
+
+/** Offer access requests and obtain a short-lived, single-use terms receipt before account creation. */
+export function HostedRegistration({
+	settings,
+	destination,
+	children,
+}: {
+	settings?: PublicRegistration;
+	destination: string;
+	children: ReactNode;
+}) {
+	const { capabilities, basePath } = useAllAuth();
+	const { run, busy, error, clearError } = useHostedAction();
+	const [accepted, setAccepted] = useState(false);
+	const [sent, setSent] = useState(false);
+	const [apply, setApply] = useState(settings?.mode === "waitlist");
+	const [checked, setChecked] = useState(false);
+	const challenge = useRegistrationChallenge(
+		basePath,
+		apply && !sent && capabilities?.botChallenge === true,
+	);
+	if (!settings || capabilities?.signUpEnabled === false) return children;
+	const terms = settings.terms;
+	const footer = (
+		<a href={withAuthReturnTo("/sign-in", destination)}>
+			Already have an account? Sign in
+		</a>
+	);
+	if (apply) {
+		return (
+			<HostedProjectCard title="Join the waitlist" footer={footer}>
+				{error && <p role="alert">{error}</p>}
+				{sent ? (
+					<p role="status">
+						Request received. If your address is eligible, an administrator can
+						approve it.
+					</p>
+				) : (
+					<form
+						className="allauth-auth-form"
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (
+								busy ||
+								challenge.blocked ||
+								!event.currentTarget.reportValidity()
+							)
+								return;
+							const email = formValue(
+								new FormData(event.currentTarget),
+								"email",
+							).trim();
+							void run(async (request) => {
+								try {
+									const response = await request(
+										"registration/request",
+										{ email },
+										challenge.token,
+									);
+									if (!response.ok || response.data.received !== true)
+										throw new Error(
+											"We couldn't process your request. Try again later.",
+										);
+									setSent(true);
+								} finally {
+									challenge.reset();
+								}
+							});
+						}}
+					>
+						<label>
+							Email address
+							<input
+								required
+								name="email"
+								type="email"
+								autoComplete="email"
+								maxLength={320}
+								disabled={busy}
+							/>
+						</label>
+						{challenge.field}
+						<button
+							className="allauth-primary"
+							disabled={busy || challenge.blocked}
+						>
+							Request access
+						</button>
+					</form>
+				)}
+				<button
+					type="button"
+					className="allauth-secondary"
+					disabled={busy}
+					onClick={() => {
+						clearError();
+						setApply(false);
+					}}
+				>
+					I have an invitation or approval
+				</button>
+			</HostedProjectCard>
+		);
+	}
+	if (terms && !accepted) {
+		return (
+			<HostedProjectCard title="Review the terms" footer={footer}>
+				{error && <p role="alert">{error}</p>}
+				{settings.mode !== "open" && (
+					<p>Use the email address your administrator approved.</p>
+				)}
+				<p>Finish creating your account in this browser within 15 minutes.</p>
+				<label className="flex items-center gap-2">
+					<input
+						type="checkbox"
+						checked={checked}
+						disabled={busy}
+						onChange={(event) => setChecked(event.target.checked)}
+					/>
+					<span>
+						I agree to the{" "}
+						<a href={terms.url} target="_blank" rel="noreferrer">
+							terms of service
+						</a>{" "}
+						(version {terms.version}).
+					</span>
+				</label>
+				<button
+					type="button"
+					className="allauth-primary"
+					disabled={busy || !checked}
+					onClick={() => {
+						void run(async (request) => {
+							const response = await request("registration/accept", {
+								...terms,
+								accepted: true,
+							});
+							if (!response.ok || response.data.accepted !== true)
+								throw new Error(
+									"Reload this page and review the current terms.",
+								);
+							setAccepted(true);
+						});
+					}}
+				>
+					Continue
+				</button>
+			</HostedProjectCard>
+		);
+	}
+	return (
+		<>
+			{settings.mode !== "open" && (
+				<p className="text-center text-sm">
+					Use the email address your administrator approved.
+				</p>
+			)}
+			{children}
+		</>
+	);
 }
 
 function complete(data: Record<string, unknown>, destination: string) {

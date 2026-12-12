@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostedProjectAuth } from "@/components/hosted-project-auth";
 import { HostedProjectIssuerNavigation } from "@/components/hosted-project-auth-status";
+import type { PublicRegistration } from "./auth-policy/registration";
 import type {
 	HostedAuthCallbackStatus,
 	HostedPasswordResetStatus,
@@ -289,6 +290,7 @@ async function renderHostedAuth(
 	resetStatus?: HostedPasswordResetStatus,
 	showRecovery = true,
 	callbackStatus?: HostedAuthCallbackStatus,
+	registration?: PublicRegistration,
 ) {
 	const container = document.createElement("div");
 	document.body.appendChild(container);
@@ -308,6 +310,7 @@ async function renderHostedAuth(
 		showSso: true,
 		resetStatus,
 		callbackStatus,
+		registration,
 	});
 	await act(async () =>
 		root.render(strict ? createElement(StrictMode, null, auth) : auth),
@@ -770,6 +773,52 @@ async function submit(container: HTMLElement) {
 			.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
 	);
 }
+
+it("keeps waitlist requests separate from terms acceptance and profile creation", async () => {
+	const terms = { version: "v1", url: "https://example.org/terms" };
+	const post = hostedRequests((path) =>
+		Response.json(
+			path === "registration/request" ? { received: true } : { accepted: true },
+		),
+	);
+	const container = await renderHostedAuth(
+		"signUp",
+		destination,
+		true,
+		undefined,
+		true,
+		undefined,
+		{
+			mode: "waitlist",
+			terms,
+		},
+	);
+	expect(container.textContent).toContain("Join the waitlist");
+	expect(container.querySelector('input[type="password"]')).toBeNull();
+	await enter(container, "email", "wait@customer.example");
+	await submit(container);
+	expect(post).toHaveBeenCalledExactlyOnceWith("registration/request", {
+		email: "wait@customer.example",
+	});
+	expect(container.textContent).toContain("Request received");
+	await act(async () => container.querySelector("button")!.click());
+	expect(container.textContent).toContain("Review the terms");
+	const continueButton = container.querySelector("button")!;
+	expect(continueButton.disabled).toBe(true);
+	expect(container.querySelector("a")?.href).toBe(terms.url);
+	await act(async () =>
+		container
+			.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+			.click(),
+	);
+	await act(async () => continueButton.click());
+	expect(post).toHaveBeenLastCalledWith("registration/accept", {
+		...terms,
+		accepted: true,
+	});
+	expect(container.querySelector('input[type="password"]')).toBeTruthy();
+	expect(native.signUp).not.toHaveBeenCalled();
+});
 
 it.each([
 	["login@customer.example", "email"],

@@ -72,6 +72,8 @@ const tables = [
 	"allauthPhoneChallenge",
 	"allauthDelivery",
 	"allauthTravel",
+	"allauthRegistration",
+	"allauthRegistrationAcceptance",
 ];
 const triggers = [
 	"enqueueAllauthWebhookEvent",

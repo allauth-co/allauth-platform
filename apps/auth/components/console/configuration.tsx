@@ -11,6 +11,7 @@ import type { ConfigurationProviders } from "@/lib/auth-policy/api";
 import { passwordPolicySchema } from "@/lib/auth-policy/password";
 import type { AuthPolicy } from "@/lib/auth-policy/policy";
 import { supportCallbackSchema } from "@/lib/auth-policy/policy";
+import { registrationPolicySchema } from "@/lib/auth-policy/registration";
 import { projectManagementPath } from "@/lib/management-client";
 import {
 	Badge,
@@ -20,6 +21,7 @@ import {
 	StateMessage,
 } from "./common";
 import { GoogleProviderSettingsConsole } from "./google-provider-settings";
+import { RegistrationSettings } from "./registration";
 
 interface Configuration {
 	scope: {
@@ -90,6 +92,10 @@ function ScopedConfiguration({
 		!!data && !!draft && JSON.stringify(draft) !== JSON.stringify(data.policy);
 	const invalidPasswordPolicy =
 		!!policy && !passwordPolicySchema.safeParse(policy.passwordPolicy).success;
+	const invalidRegistration =
+		!!policy?.registration &&
+		(!policy.requireEmailVerification ||
+			!registrationPolicySchema.safeParse(policy.registration).success);
 	const invalidSupportCallback =
 		!!policy?.supportAccess &&
 		!supportCallbackSchema.safeParse(policy.supportAccess.callbackUrl).success;
@@ -97,7 +103,13 @@ function ScopedConfiguration({
 		if (policy) setDraft({ ...policy, [key]: value });
 	};
 	const save = async () => {
-		if (!data || !policy || invalidPasswordPolicy || invalidSupportCallback)
+		if (
+			!data ||
+			!policy ||
+			invalidPasswordPolicy ||
+			invalidSupportCallback ||
+			invalidRegistration
+		)
 			return;
 		setBusy(true);
 		try {
@@ -149,7 +161,11 @@ function ScopedConfiguration({
 					type="button"
 					className="console-primary"
 					disabled={
-						!dirty || busy || invalidSupportCallback || invalidPasswordPolicy
+						!dirty ||
+						busy ||
+						invalidSupportCallback ||
+						invalidPasswordPolicy ||
+						invalidRegistration
 					}
 					onClick={() => void save()}
 				>
@@ -173,6 +189,7 @@ function ScopedConfiguration({
 							<div className="console-subtabs overflow-auto">
 								{[
 									"Email & password",
+									...(project ? ["Registration"] : []),
 									"Social connections",
 									"Passkeys",
 									"Multi-factor",
@@ -189,6 +206,18 @@ function ScopedConfiguration({
 									</button>
 								))}
 							</div>
+							{tab === "Registration" && project && (
+								<RegistrationSettings
+									project={project}
+									value={policy.registration}
+									busy={busy}
+									dirty={dirty}
+									invalid={invalidRegistration}
+									verified={policy.requireEmailVerification}
+									enabled={policy.signUpEnabled}
+									onChange={(value) => change("registration", value)}
+								/>
+							)}
 							{tab === "Email & password" && (
 								<>
 									<div className="console-card mb-6">
@@ -668,7 +697,10 @@ function ScopedConfiguration({
 								type="button"
 								className="console-primary"
 								disabled={
-									busy || invalidPasswordPolicy || invalidSupportCallback
+									busy ||
+									invalidPasswordPolicy ||
+									invalidSupportCallback ||
+									invalidRegistration
 								}
 								onClick={() => void save()}
 							>

@@ -11,6 +11,7 @@ import type { AuthEnvironment } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { platformWorkspaceId } from "../workspaces/types";
+import { emptyApplicationRealm } from "./empty-application-realm";
 import { createOwnedProjectRuntimeCandidate } from "./owned-project-runtime-factory";
 import { projectEngineWriterConnectionOptions } from "./project-engine-writer-lease";
 import { projectRegistryPool, provisionProject } from "./registry";
@@ -212,6 +213,69 @@ describe.skipIf(!existsSync(fixturePath))(
 					)
 				).rows,
 			).toHaveLength(1);
+		});
+		it("installs registration for fresh and upgraded project realms and preserves grants on retry", async () => {
+			const pool = projectRegistryPool(environment);
+			await pool.query("RESET allauth_fixture.reject_audit");
+			const project = await provisionProject(
+				{
+					name: "Registration migration",
+					slug: `migration-${randomUUID().slice(0, 8)}`,
+					primaryOrigin: "https://app.fixture.example",
+					origins: [],
+					environment: "production",
+				},
+				undefined,
+				actorId,
+				environment,
+				authority,
+			);
+			const schema = checkedProjectSchema(project.schemaName);
+			const ledger = () =>
+				pool.query(
+					`SELECT checksum FROM "${schema}"."allauthMigrations" WHERE name='033-registration.sql'`,
+				);
+			const fresh = await ledger();
+			const empty = async () => {
+				const client = await pool.connect();
+				try {
+					return await emptyApplicationRealm(client, project, false);
+				} finally {
+					client.release();
+				}
+			};
+			expect(await empty()).toBe(true);
+			expect(fresh.rows).toEqual([
+				{ checksum: expect.stringMatching(/^[0-9a-f]{64}$/) },
+			]);
+			// Return only this empty disposable realm to its previous migration.
+			await pool.query(`
+				DROP TABLE "${schema}"."allauthRegistrationAcceptance", "${schema}"."allauthRegistration";
+				DELETE FROM "${schema}"."allauthMigrations" WHERE name='033-registration.sql'`);
+			await migrate(String(environment.DATABASE_URL));
+			expect((await ledger()).rows).toEqual(fresh.rows);
+			expect(await empty()).toBe(true);
+			await pool.query(
+				`INSERT INTO "${schema}"."allauthRegistration" (id,email,status,"expiresAt")
+				 VALUES ($1,'pending@example.com','waiting',now()+interval '1 day')`,
+				[randomUUID()],
+			);
+			await migrate(String(environment.DATABASE_URL));
+			expect(await empty()).toBe(false);
+			expect(
+				(
+					await pool.query(
+						`SELECT status FROM "${schema}"."allauthRegistration"`,
+					)
+				).rows,
+			).toEqual([{ status: "waiting" }]);
+			expect(
+				(
+					await pool.query(
+						`SELECT * FROM "${schema}"."allauthRegistrationAcceptance"`,
+					)
+				).rows,
+			).toEqual([]);
 		});
 		it("serves a new self-hosted project without mail and keeps required verification enforced", async () => {
 			const project = await provisionProject(

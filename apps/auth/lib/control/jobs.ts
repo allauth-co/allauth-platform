@@ -59,6 +59,11 @@ export function startControlJobs(environment: AuthEnvironment) {
 				await sql`DELETE FROM "allauthPhoneChallenge" WHERE id IN (SELECT id FROM "allauthPhoneChallenge" WHERE "expiresAt" <= now() LIMIT 1000)`.execute(
 					database,
 				);
+				if (schema !== "public")
+					await sql`DELETE FROM "allauthRegistration" WHERE id IN (
+						SELECT id FROM "allauthRegistration" WHERE "expiresAt" <= now()
+						ORDER BY "expiresAt" LIMIT 1000 FOR UPDATE SKIP LOCKED
+					)`.execute(database);
 				if (schema === "public") {
 					await sql`DELETE FROM "allauthVerificationBinding" WHERE id IN (SELECT id FROM "allauthVerificationBinding" WHERE "expiresAt" <= now() LIMIT 1000)`.execute(
 						database,

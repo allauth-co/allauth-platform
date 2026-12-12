@@ -129,6 +129,29 @@ describe("configuration console authority and admission", () => {
 	beforeEach(async () => {
 		state = await setup();
 	});
+	it("keeps opt-in registration controls off the shared issuer", async () => {
+		const registration = {
+			mode: "invite-only",
+			allow: [],
+			deny: [],
+			blockAliases: true,
+			blockDisposable: false,
+		};
+		const input = {
+			version: 0,
+			policy: { ...defaultAuthPolicy, registration },
+		};
+		expect((await state.request("PATCH", input)).status).toBe(200);
+		state.resolveScope.mockResolvedValue({
+			...scope,
+			type: "platform",
+			id: "platform",
+		});
+		await expect(state.request("PATCH", input)).rejects.toMatchObject({
+			statusCode: 400,
+		});
+		expect(state.update).toHaveBeenCalledOnce();
+	});
 	it("reports the selected realm's live managed capabilities", async () => {
 		state.capabilities.mockResolvedValue({ sms: true, challenge: true });
 		const document = await (await state.request()).json();

@@ -1355,6 +1355,67 @@ describe.skipIf(!existsSync(fixturePath))(
 			}
 		});
 
+		it("applies registration controls to new verified-domain OIDC identities before issuing a session", async () => {
+			const id = "registration-oidc";
+			const email = "excluded-registration@corp.example";
+			const subject = randomUUID();
+			const mapped = { ...config, userInfoEndpoint: undefined };
+			await database.query(
+				`INSERT INTO "${schema}"."ssoProvider"(id,"providerId",issuer,"oidcConfig","userId",domain,"domainVerified")
+				 VALUES ($1,$2,$3,$4,$5,'corp.example',TRUE)`,
+				[randomUUID(), id, issuer, JSON.stringify(mapped), decoy],
+			);
+			const candidate = createOwnedProjectEngine({
+				database,
+				project: { slug, schemaName: schema },
+				baseURL: origin,
+				basePath: "/api/auth",
+				trustedOrigins: [],
+				signingSecret: secret,
+				policy: {
+					...defaultAuthPolicy,
+					registration: {
+						mode: "open",
+						allow: [],
+						deny: [email],
+						blockAliases: false,
+						blockDisposable: false,
+					},
+				},
+				trustedIP: () => "203.0.113.61",
+				sso: { defaultErrorURL: `${origin}/auth-error`, fetch: network },
+			});
+			const begin = await candidate.dispatch(
+				startRequest({ ...body, providerId: id }),
+			);
+			const pending = await authorize(
+				begin,
+				`${origin}/api/auth/sso/callback/${id}`,
+				{ email, subject },
+			);
+			const result = await candidate.dispatch(pending);
+			expect(
+				new URL(result.headers.get("location")!).searchParams.get("error"),
+			).toBe("account_not_linked");
+			expect(cookies(result)).not.toContain("session_token=");
+			expect(
+				(
+					await database.query(
+						`SELECT id FROM "${schema}"."user" WHERE email=$1`,
+						[email],
+					)
+				).rowCount,
+			).toBe(0);
+			expect(
+				(
+					await database.query(
+						`SELECT id FROM "${schema}"."account" WHERE "accountId"=$1`,
+						[subject],
+					)
+				).rowCount,
+			).toBe(0);
+		});
+
 		it("applies native OIDC profile and stored-session rules with durable signup velocity", async () => {
 			if (!nativeDatabase)
 				throw new Error("Expected the scoped fixture database.");
