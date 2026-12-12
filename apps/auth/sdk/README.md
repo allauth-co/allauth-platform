@@ -1,6 +1,6 @@
 <!-- cspell:words organisation organisations -->
 
-# AllAuth React SDK 2.2.0
+# AllAuth React SDK 2.3.0
 
 The first-party React client uses the application's same-origin AllAuth proxy.
 Install the versioned archive and use compatible React and React DOM versions
@@ -256,6 +256,36 @@ Use `client.phone.status()` to check availability. When `phoneSignUp` is enabled
 When `smsSecondFactor` is on, hide standalone SMS sign-in. If `client.sessionTasks.status()` returns `verify-sms`, display only `suffix` and ask the user to enter their enrolled number. Call `client.phone.sendCode({ phone, purpose: "second-factor" })`, then `client.sessionTasks.verifySms({ id, code })` with its returned ID and the SMS code. Continue organisation selection or authenticator setup if requested. Keep phone numbers, verification codes and bot proofs out of logs.
 
 `SignUp` offers SMS registration after the registration gates when both public configuration and phone status enable it. `SessionTasks` handles `verify-sms`. Custom flows can use `PhoneSignUp` and `SmsFactor` after applying equivalent project controls. For headless requests, render the `field` from `useSmsChallenge(basePath)` before sending a text. Pass its `fetchOptions` as the second argument to `phone.sendCode` and call `reset()` after each attempt. Use `useRegistrationChallenge` separately for `signUp.phone` and wait for the corresponding `blocked` flag to clear before submitting.
+
+## Localizing authentication forms
+
+English remains the default. Pass `localization` to `AllAuthProvider` for Spanish (`es`, including regional tags such as `es-MX`) or your own partial translations. The provider applies the language and optional text direction to the form. It uses the same settings on the server and in the browser.
+
+```tsx
+import { AllAuthProvider, SignIn } from "@allauth/react"
+import type { AllAuthLocalization } from "@allauth/react"
+
+const localization = {
+  locale: "es-MX",
+  direction: "ltr",
+  messages: {
+    signInTo: "Accede a {name}",
+    continue: "Continuar",
+  },
+} satisfies AllAuthLocalization
+
+export function Login() {
+  return (
+    <AllAuthProvider localization={localization}>
+      <SignIn emailOtp forgotPasswordUrl="/forgot-password" />
+    </AllAuthProvider>
+  )
+}
+```
+
+Custom `title` and `subtitle` props still take precedence. `messages` uses the exported `AllAuthMessageKey` type. Keep each named placeholder exactly once, including `{name}` in `signInTo`, `{suffix}` in `phonePrompt` and `{email}` in `emailPrompt`. Blank or malformed overrides fall back to the selected language. Unsupported languages start from English. Render translations as plain text. Use `errors` for messages keyed by stable public error codes. Unmapped server messages retain their original language.
+
+The catalogue covers sign-in, registration, password recovery, sign-in tasks, SMS verification and bot check controls. It leaves account management, organization management, email content and third-party prompts to their own settings. For standalone phone controls use `AllAuthLocalizationProvider` with the same `localization` prop. For custom forms, `useAllAuthLocalization()` returns `t`, `attributes` and `errorText`. Spread `attributes` on the form and use `t("email")` or `t("signInTo", { name: "Example" })` for labels.
 
 ## Share a session across trusted apps
 

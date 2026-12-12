@@ -62,3 +62,33 @@ export function InviteLink() {
 * `usePermission(permissions, organizationId?)` defaults to the active organization and returns `allowed`, `isPending`, `error` and `refetch`. The hook hides a prior grant while it checks a new scope. Call `refetch()` after an out-of-band permission change.
 
 For [open managed organizations](./allauth-managed-organizations), obtain `client` from `useAllAuth()` and call `const { data, error } = await client.organization.joinManaged({ organizationId })` from a user action. The service checks the signed-in user and the join policy. On success, read `data?.member`. The organization list refreshes automatically. Call `client.organization.setActive({ organizationId })` separately when the user wants to switch to it.
+
+## Localizing authentication forms
+
+English remains the default. Pass `localization` to `AllAuthProvider` for Spanish (`es`, including regional tags such as `es-MX`) or your own partial translations. The provider applies the language and optional text direction to the form. It uses the same settings on the server and in the browser.
+
+```tsx
+import { AllAuthProvider, SignIn } from "@allauth/react"
+import type { AllAuthLocalization } from "@allauth/react"
+
+const localization = {
+  locale: "es-MX",
+  direction: "ltr",
+  messages: {
+    signInTo: "Accede a {name}",
+    continue: "Continuar",
+  },
+} satisfies AllAuthLocalization
+
+export function Login() {
+  return (
+    <AllAuthProvider localization={localization}>
+      <SignIn emailOtp forgotPasswordUrl="/forgot-password" />
+    </AllAuthProvider>
+  )
+}
+```
+
+Custom `title` and `subtitle` props still take precedence. `messages` uses the exported `AllAuthMessageKey` type. Keep each named placeholder exactly once, including `{name}` in `signInTo`, `{suffix}` in `phonePrompt` and `{email}` in `emailPrompt`. Blank or malformed overrides fall back to the selected language. Unsupported languages start from English. Render translations as plain text. Use `errors` for messages keyed by stable public error codes. Unmapped server messages retain their original language.
+
+The catalogue covers sign-in, registration, password recovery, sign-in tasks, SMS verification and bot check controls. It leaves account management, organization management, email content and third-party prompts to their own settings. For standalone phone controls use `AllAuthLocalizationProvider` with the same `localization` prop. For custom forms, `useAllAuthLocalization()` returns `t`, `attributes` and `errorText`. Spread `attributes` on the form and use `t("email")` or `t("signInTo", { name: "Example" })` for labels.

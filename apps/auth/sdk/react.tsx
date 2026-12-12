@@ -1,6 +1,15 @@
 "use client";
 
 import { DeviceAccounts } from "./device-accounts";
+import type { AllAuthLocalization } from "./localization";
+import {
+	AllAuthLocalizationProvider,
+	useAllAuthLocalization,
+} from "./localization";
+
+export type { AllAuthLocalization, AllAuthMessageKey } from "./localization";
+export { AllAuthLocalizationProvider, useAllAuthLocalization };
+
 import {
 	PhoneSettings,
 	PhoneSignIn,
@@ -188,6 +197,8 @@ export type AllAuthBranding = { name?: string; logo?: ReactNode };
 export type AllAuthResolvedBranding = Partial<AllAuthPublicBranding> &
 	AllAuthBranding;
 export type AllAuthProviderProps = {
+	/** Optional authentication form language and text overrides. Defaults to English. */
+	localization?: AllAuthLocalization;
 	children: ReactNode;
 	basePath?: string;
 	signInUrl?: string;
@@ -223,6 +234,7 @@ const AllAuthContext = createContext<AllAuthContextValue | null>(null);
 /** Share one cookie-based client across the embedding app's account components. */
 export function AllAuthProvider({
 	children,
+	localization,
 	basePath = "/api/allauth",
 	signInUrl = "/sign-in",
 	afterSignInUrl = "/",
@@ -341,8 +353,10 @@ export function AllAuthProvider({
 	};
 	return (
 		<AllAuthContext.Provider value={value}>
-			{supportAccess && <SupportBanner basePath={path} />}
-			{children}
+			<AllAuthLocalizationProvider localization={localization}>
+				{supportAccess && <SupportBanner basePath={path} />}
+				{children}
+			</AllAuthLocalizationProvider>
 		</AllAuthContext.Provider>
 	);
 }
@@ -457,6 +471,8 @@ export function ForgotPassword({
 	subtitle,
 	logo,
 }: AuthAppearance & { resetPasswordUrl?: string }) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const {
 		client,
 		signInUrl: configuredSignIn,
@@ -485,11 +501,9 @@ export function ForgotPassword({
 				),
 			});
 			if (result.error) throw result.error;
-			setMessage(
-				"If this account supports password recovery, check your inbox for a reset link.",
-			);
+			setMessage(t("recoverySent"));
 		} catch (cause) {
-			setError(authError(cause));
+			setError(errorText(cause, authError(cause)));
 		} finally {
 			setBusy(false);
 		}
@@ -497,28 +511,27 @@ export function ForgotPassword({
 	const name = branding?.name?.trim();
 	return (
 		<section
+			{...attributes}
 			className={`allauth allauth-card allauth-auth-card ${className}`}
 			style={authCardStyle(style, publicBranding)}
-			aria-label="Password recovery"
+			aria-label={t("recoveryTitle")}
 		>
 			<AuthHeader
 				title={title}
 				subtitle={subtitle}
 				logo={logo}
-				defaultTitle={
-					name ? `Reset your ${name} password` : "Reset your password"
-				}
-				defaultSubtitle="Enter your email address and we’ll send you a reset link."
+				defaultTitle={name ? t("resetFor", { name }) : t("resetTitle")}
+				defaultSubtitle={t("resetDescription")}
 			/>
 			<div className="allauth-auth-body">
 				<Notice message={error} error />
 				<Notice message={message} />
 				<form className="allauth-auth-form" onSubmit={submit}>
-					<Field label="Email address" id={id}>
+					<Field label={t("email")} id={id}>
 						<input
 							id={id}
 							type="email"
-							placeholder="Enter your email address"
+							placeholder={t("emailPlaceholder")}
 							autoComplete="email"
 							required
 							value={email}
@@ -527,7 +540,7 @@ export function ForgotPassword({
 						/>
 					</Field>
 					<button type="submit" className="allauth-primary" disabled={busy}>
-						{busy ? "Requesting…" : "Send reset link"}
+						{busy ? t("requesting") : t("sendReset")}
 						<ArrowRight size={16} aria-hidden="true" />
 					</button>
 				</form>
@@ -535,7 +548,7 @@ export function ForgotPassword({
 			<AuthFooter>
 				<p>
 					<a href={withAuthReturnTo(signInUrl ?? configuredSignIn, intent)}>
-						Back to sign in
+						{t("backToSignIn")}
 					</a>
 				</p>
 			</AuthFooter>
@@ -554,6 +567,8 @@ export function ResetPassword({
 	subtitle,
 	logo,
 }: AuthAppearance & { token?: string }) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const {
 		client,
 		signInUrl: configuredSignIn,
@@ -575,14 +590,14 @@ export function ResetPassword({
 		event.preventDefault();
 		setError("");
 		if (!capabilities) {
-			setError("Password rules are still loading. Try again shortly.");
+			setError(t("passwordRulesLoading"));
 			return;
 		}
 		if (password !== confirmation) {
-			setError("The passwords must match.");
+			setError(t("passwordMismatch"));
 			return;
 		}
-		const invalidPassword = passwordPolicyError(password, passwordPolicy);
+		const invalidPassword = passwordPolicyError(password, passwordPolicy, t);
 		if (invalidPassword) {
 			setError(invalidPassword);
 			return;
@@ -590,7 +605,7 @@ export function ResetPassword({
 		const resetToken =
 			token || new URLSearchParams(window.location.search).get("token");
 		if (!resetToken) {
-			setError("Open the reset link from your email.");
+			setError(t("resetLinkRequired"));
 			return;
 		}
 		setBusy(true);
@@ -604,7 +619,7 @@ export function ResetPassword({
 			setConfirmation("");
 			setDone(true);
 		} catch (cause) {
-			setError(authError(cause));
+			setError(errorText(cause, authError(cause)));
 		} finally {
 			setBusy(false);
 		}
@@ -612,29 +627,28 @@ export function ResetPassword({
 	const name = branding?.name?.trim();
 	return (
 		<section
+			{...attributes}
 			className={`allauth allauth-card allauth-auth-card ${className}`}
 			style={authCardStyle(style, publicBranding)}
-			aria-label="New password"
+			aria-label={t("newPassword")}
 		>
 			<AuthHeader
 				title={title}
 				subtitle={subtitle}
 				logo={logo}
-				defaultTitle="Choose a new password"
+				defaultTitle={t("choosePassword")}
 				defaultSubtitle={
-					name
-						? `Set a new password for your ${name} account.`
-						: "Set a new password for your account."
+					name ? t("passwordFor", { name }) : t("passwordDescription")
 				}
 			/>
 			<div className="allauth-auth-body">
 				<Notice message={error} error />
 				{done ? (
-					<Notice message="Password changed. Sign in with your new password." />
+					<Notice message={t("passwordSaved")} />
 				) : (
 					<form className="allauth-auth-form" onSubmit={submit}>
 						<PasswordField
-							label="New password"
+							label={t("newPassword")}
 							id={`${id}-password`}
 							value={password}
 							onChange={setPassword}
@@ -644,13 +658,13 @@ export function ResetPassword({
 							disabled={busy || !capabilities}
 						/>
 						<p className="allauth-muted">
-							{passwordPolicyDescription(passwordPolicy)}
+							{passwordPolicyDescription(passwordPolicy, t)}
 						</p>
-						<Field label="Confirm password" id={`${id}-confirm`}>
+						<Field label={t("confirmPassword")} id={`${id}-confirm`}>
 							<input
 								id={`${id}-confirm`}
 								type="password"
-								placeholder="Confirm your new password"
+								placeholder={t("confirmPasswordPlaceholder")}
 								minLength={passwordPolicy.minLength}
 								maxLength={passwordPolicy.maxLength}
 								required
@@ -665,7 +679,7 @@ export function ResetPassword({
 							className="allauth-primary"
 							disabled={busy || !capabilities}
 						>
-							{busy ? "Saving…" : "Change password"}
+							{busy ? t("saving") : t("changePassword")}
 							<ArrowRight size={16} aria-hidden="true" />
 						</button>
 					</form>
@@ -674,7 +688,7 @@ export function ResetPassword({
 			<AuthFooter>
 				<p>
 					<a href={withAuthReturnTo(signInUrl ?? configuredSignIn, intent)}>
-						Back to sign in
+						{t("backToSignIn")}
 					</a>
 				</p>
 			</AuthFooter>
@@ -933,10 +947,12 @@ function Notice({
 		</p>
 	) : null;
 }
-function Loading({ children = "Loading…" }: { children?: ReactNode }) {
+function Loading({ children }: { children?: ReactNode }) {
+	const { t } = useAllAuthLocalization();
+
 	return (
 		<p role="status" className="allauth-muted">
-			{children}
+			{children === undefined ? t("loading") : children}
 		</p>
 	);
 }
@@ -957,6 +973,8 @@ function Field({
 	);
 }
 function ConfigState() {
+	const { t } = useAllAuthLocalization();
+
 	const { configError, reloadConfig } = useAllAuth();
 	return configError ? (
 		<>
@@ -966,11 +984,11 @@ function ConfigState() {
 				className="allauth-secondary"
 				onClick={reloadConfig}
 			>
-				Try again
+				{t("retry")}
 			</button>
 		</>
 	) : (
-		<Loading>Loading sign-in options…</Loading>
+		<Loading>{t("loadingOptions")}</Loading>
 	);
 }
 
@@ -1014,6 +1032,8 @@ function authCardStyle(
 	};
 }
 function ManagedBrandLogo({ branding }: { branding: AllAuthPublicBranding }) {
+	const { t } = useAllAuthLocalization();
+
 	const light = branding.logoUrl ?? branding.logoDarkUrl;
 	const dark = branding.logoDarkUrl ?? branding.logoUrl;
 	if (!light || !dark) return null;
@@ -1022,7 +1042,7 @@ function ManagedBrandLogo({ branding }: { branding: AllAuthPublicBranding }) {
 			<img
 				className="allauth-logo-light"
 				src={light}
-				alt={`${branding.name} logo`}
+				alt={t("logo", { name: branding.name })}
 				width={128}
 				height={40}
 				decoding="async"
@@ -1031,7 +1051,7 @@ function ManagedBrandLogo({ branding }: { branding: AllAuthPublicBranding }) {
 			<img
 				className="allauth-logo-dark"
 				src={dark}
-				alt={`${branding.name} logo`}
+				alt={t("logo", { name: branding.name })}
 				width={128}
 				height={40}
 				decoding="async"
@@ -1041,6 +1061,8 @@ function ManagedBrandLogo({ branding }: { branding: AllAuthPublicBranding }) {
 	);
 }
 function AuthFooter({ children }: { children?: ReactNode }) {
+	const { t } = useAllAuthLocalization();
+
 	const { publicBranding } = useAllAuth();
 	const supportEmail = publicBranding?.supportEmail;
 	const powered = publicBranding?.showPoweredBy === true;
@@ -1052,7 +1074,7 @@ function AuthFooter({ children }: { children?: ReactNode }) {
 				<div className="allauth-brand-footer">
 					{supportEmail && (
 						<a href={`mailto:${encodeURIComponent(supportEmail)}`}>
-							Contact support
+							{t("contactSupport")}
 						</a>
 					)}
 					{powered && (
@@ -1061,9 +1083,9 @@ function AuthFooter({ children }: { children?: ReactNode }) {
 							href="https://allauth.co"
 							target="_blank"
 							rel="noopener noreferrer"
-							aria-label="Secured by AllAuth"
+							aria-label={t("securedByAllAuth")}
 						>
-							<span>Secured by</span>
+							<span>{t("securedBy")}</span>
 							<AllAuthWordmark aria-hidden="true" />
 						</a>
 					)}
@@ -1100,7 +1122,7 @@ function AuthHeader({
 
 function PasswordField({
 	id,
-	label = "Password",
+	label,
 	value,
 	onChange,
 	autoComplete,
@@ -1119,9 +1141,11 @@ function PasswordField({
 	maxLength?: number;
 	autoFocus?: boolean;
 }) {
+	const { t } = useAllAuthLocalization();
+
 	const [visible, setVisible] = useState(false);
 	return (
-		<Field label={label} id={id}>
+		<Field label={label ?? t("password")} id={id}>
 			<div className="allauth-password-field">
 				<input
 					id={id}
@@ -1129,8 +1153,8 @@ function PasswordField({
 					type={visible ? "text" : "password"}
 					placeholder={
 						autoComplete === "new-password"
-							? "Create a password"
-							: "Enter your password"
+							? t("newPasswordPlaceholder")
+							: t("passwordPlaceholder")
 					}
 					autoComplete={autoComplete}
 					required
@@ -1144,7 +1168,7 @@ function PasswordField({
 				<button
 					type="button"
 					className="allauth-password-toggle"
-					aria-label={visible ? "Hide password" : "Show password"}
+					aria-label={visible ? t("hidePassword") : t("showPassword")}
 					aria-controls={id}
 					aria-pressed={visible}
 					disabled={disabled}
@@ -1170,6 +1194,8 @@ function AppleButton({
 	busy: boolean;
 	onClick: () => void;
 }) {
+	const { t } = useAllAuthLocalization();
+
 	return (
 		<button
 			type="button"
@@ -1178,7 +1204,7 @@ function AppleButton({
 			onClick={onClick}
 		>
 			<img src={appleIcon} alt="" width={18} height={18} aria-hidden="true" />
-			<span>Continue with Apple</span>
+			<span>{t("apple")}</span>
 		</button>
 	);
 }
@@ -1190,6 +1216,8 @@ function MicrosoftButton({
 	busy: boolean;
 	onClick: () => void;
 }) {
+	const { t } = useAllAuthLocalization();
+
 	return (
 		<button
 			type="button"
@@ -1209,7 +1237,7 @@ function MicrosoftButton({
 				<path fill="#00a4ef" d="M0 11h10v10H0z" />
 				<path fill="#ffb900" d="M11 11h10v10H11z" />
 			</svg>
-			<span>Continue with Microsoft</span>
+			<span>{t("microsoft")}</span>
 		</button>
 	);
 }
@@ -1223,6 +1251,8 @@ function GoogleButton({
 	connecting: boolean;
 	onClick: () => void;
 }) {
+	const { t } = useAllAuthLocalization();
+
 	return (
 		<button
 			type="button"
@@ -1231,7 +1261,7 @@ function GoogleButton({
 			onClick={onClick}
 		>
 			<img src={googleIcon} alt="" width={18} height={18} aria-hidden="true" />
-			<span>{connecting ? "Connecting…" : "Continue with Google"}</span>
+			<span>{connecting ? t("connecting") : t("google")}</span>
 		</button>
 	);
 }
@@ -1243,6 +1273,8 @@ function TwoFactorChallenge({
 	afterSignInUrl: string;
 	logo?: ReactNode;
 }) {
+	const { t, errorText } = useAllAuthLocalization();
+
 	const { client, challengeMethods, setChallenge, basePath, signInUrl } =
 		useAllAuth();
 	const broker =
@@ -1277,7 +1309,7 @@ function TwoFactorChallenge({
 					throw new Error(
 						typeof result.error === "string"
 							? result.error
-							: "Unable to verify this code. Try again or restart sign-in.",
+							: t("verificationFailed"),
 					);
 				window.location.assign(result.url);
 				return;
@@ -1297,7 +1329,7 @@ function TwoFactorChallenge({
 			if (response.data?.sessionTaskRedirect) return;
 			window.location.assign(appPath(afterSignInUrl));
 		} catch (error) {
-			setError(authError(error));
+			setError(errorText(error, authError(error)));
 		} finally {
 			setBusy(false);
 		}
@@ -1306,19 +1338,15 @@ function TwoFactorChallenge({
 		<>
 			<AuthHeader
 				logo={logo}
-				defaultTitle="Verify your sign-in"
-				defaultSubtitle={
-					backup
-						? "Enter one unused backup code."
-						: "Enter the code from your authenticator app."
-				}
+				defaultTitle={t("verifySignInTitle")}
+				defaultSubtitle={backup ? t("backupHelp") : t("authenticatorHelp")}
 			/>
 			<div className="allauth-auth-body">
 				<Notice message={error} error />
 				{totpAvailable || backup ? (
 					<form className="allauth-auth-form" onSubmit={verify}>
 						<Field
-							label={backup ? "Backup code" : "Authentication code"}
+							label={backup ? t("backupCode") : t("authenticationCode")}
 							id={id}
 						>
 							<input
@@ -1334,12 +1362,12 @@ function TwoFactorChallenge({
 							/>
 						</Field>
 						<button type="submit" className="allauth-primary" disabled={busy}>
-							{busy ? "Verifying…" : "Verify"}
+							{busy ? t("verifying") : t("verify")}
 							<ArrowRight size={16} aria-hidden="true" />
 						</button>
 					</form>
 				) : (
-					<Notice message="Use a backup code to complete this sign-in." />
+					<Notice message={t("backupRequired")} />
 				)}
 				<button
 					type="button"
@@ -1351,11 +1379,11 @@ function TwoFactorChallenge({
 						setError("");
 					}}
 				>
-					{backup ? "Use authenticator code" : "Use a backup code"}
+					{backup ? t("useAuthenticator") : t("useBackup")}
 				</button>
 				{broker && (
 					<a className="allauth-back-button" href={signInUrl}>
-						Start sign-in again
+						{t("restartSignIn")}
 					</a>
 				)}
 			</div>
@@ -1376,17 +1404,14 @@ export type AllAuthSignInMethods = {
 	enterpriseSSO?: boolean;
 };
 
-const alternativeLabels = {
-	emailOtp: "Continue with email code",
-	magicLink: "Continue with email link",
-	enterpriseSSO: "Continue with enterprise SSO",
-};
-type Alternative = keyof typeof alternativeLabels;
+type Alternative = "emailOtp" | "magicLink" | "enterpriseSSO";
 
 function useSignInAlternatives(
 	options: AllAuthSignInMethods,
 	disabled: boolean,
 ) {
+	const { t } = useAllAuthLocalization();
+
 	const { capabilities, basePath } = useAllAuth();
 	const [selected, choose] = useState<Alternative | null>(null);
 	const methods: Alternative[] = [];
@@ -1407,7 +1432,7 @@ function useSignInAlternatives(
 				disabled={disabled}
 				onClick={() => choose(method)}
 			>
-				{alternativeLabels[method]}
+				{t(method)}
 			</button>
 		)),
 	};
@@ -1424,6 +1449,8 @@ function AlternativeSignIn({
 	signUp?: boolean;
 	cancel: () => void;
 }) {
+	const { t, errorText } = useAllAuthLocalization();
+
 	const { client } = useAllAuth();
 	const id = useId();
 	const [email, setEmail] = useState("");
@@ -1460,12 +1487,10 @@ function AlternativeSignIn({
 					fetchOptions,
 				});
 				if (result.error?.code === "PROVIDER_NOT_FOUND")
-					throw new Error(
-						"There is no enterprise sign-in provider for this email address.",
-					);
+					throw new Error(t("enterpriseMissing"));
 				if (result.error) throw result.error;
 				if (!result.data?.redirect || !result.data.url)
-					throw new Error("Enterprise sign-in could not be started.");
+					throw new Error(t("enterpriseFailed"));
 				return;
 			}
 			if (!sent || resend) {
@@ -1482,8 +1507,7 @@ function AlternativeSignIn({
 						fetchOptions,
 					});
 					if (result.error) throw result.error;
-					if (!result.data?.status)
-						throw new Error("The sign-in link could not be requested.");
+					if (!result.data?.status) throw new Error(t("linkFailed"));
 				} else {
 					const result = await client.emailOtp.sendVerificationOtp({
 						email: address,
@@ -1491,8 +1515,7 @@ function AlternativeSignIn({
 						fetchOptions,
 					});
 					if (result.error) throw result.error;
-					if (!result.data?.success)
-						throw new Error("The email code could not be requested.");
+					if (!result.data?.success) throw new Error(t("emailCodeFailed"));
 				}
 				if (!controller.signal.aborted) {
 					setSent(true);
@@ -1514,11 +1537,11 @@ function AlternativeSignIn({
 				result.data?.redirect
 			)
 				return;
-			if (!result.data?.user?.id)
-				throw new Error("Sign-in could not be confirmed.");
+			if (!result.data?.user?.id) throw new Error(t("signInFailed"));
 			window.location.assign(targetPath);
 		} catch (cause) {
-			if (!controller.signal.aborted) setError(authError(cause));
+			if (!controller.signal.aborted)
+				setError(errorText(cause, authError(cause)));
 		} finally {
 			if (pending.current === controller) {
 				pending.current = null;
@@ -1530,15 +1553,7 @@ function AlternativeSignIn({
 	return (
 		<>
 			<Notice message={error} error />
-			{sent && (
-				<Notice
-					message={
-						link
-							? "Check your inbox for a sign-in link."
-							: "Check your inbox for a six-digit code."
-					}
-				/>
-			)}
+			{sent && <Notice message={link ? t("linkSent") : t("emailCodeSent")} />}
 			{(!sent || !link) && (
 				<form
 					className="allauth-auth-form"
@@ -1548,7 +1563,7 @@ function AlternativeSignIn({
 					}}
 				>
 					{sent ? (
-						<Field label="Email code" id={id}>
+						<Field label={t("emailCode")} id={id}>
 							<input
 								key="code"
 								id={id}
@@ -1563,7 +1578,7 @@ function AlternativeSignIn({
 							/>
 						</Field>
 					) : (
-						<Field label={sso ? "Work email address" : "Email address"} id={id}>
+						<Field label={sso ? t("workEmail") : t("email")} id={id}>
 							<input
 								key="email"
 								id={id}
@@ -1579,14 +1594,14 @@ function AlternativeSignIn({
 					)}
 					<button className="allauth-primary" type="submit" disabled={busy}>
 						{busy
-							? "Please wait…"
+							? t("pleaseWait")
 							: sent
-								? "Verify code"
+								? t("verifyCode")
 								: sso
-									? "Continue"
+									? t("continue")
 									: link
-										? "Send sign-in link"
-										: "Send code"}
+										? t("sendLink")
+										: t("sendCode")}
 					</button>
 				</form>
 			)}
@@ -1597,7 +1612,7 @@ function AlternativeSignIn({
 					disabled={busy || cooldown}
 					onClick={() => void submit(true)}
 				>
-					{link ? "Resend link" : "Resend code"}
+					{link ? t("resendLink") : t("resendCode")}
 				</button>
 			)}
 			<button
@@ -1606,7 +1621,7 @@ function AlternativeSignIn({
 				disabled={busy}
 				onClick={cancel}
 			>
-				Use another method
+				{t("anotherMethod")}
 			</button>
 		</>
 	);
@@ -1633,6 +1648,8 @@ export function SignIn({
 	username = false,
 	...methods
 }: SignInProps) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const context = useAllAuth();
 	const { client, capabilities, challenge, branding, publicBranding } = context;
 	const { targetPath, intent } = useAuthReturnTo(
@@ -1700,10 +1717,8 @@ export function SignIn({
 				error.code === "PASSWORD_RESET_REQUIRED"
 			) {
 				setPassword("");
-				setError(
-					"Reset your password before signing in. Use the password recovery option for this account.",
-				);
-			} else setError(authError(error));
+				setError(errorText(error, t("resetRequired")));
+			} else setError(errorText(error, authError(error)));
 		} finally {
 			setBusy(false);
 		}
@@ -1721,13 +1736,11 @@ export function SignIn({
 			});
 			if (controller.signal.aborted) return;
 			if (response.error) throw response.error;
-			if (!response.data)
-				throw new Error(
-					"Passkey sign-in could not be confirmed. Please try again.",
-				);
+			if (!response.data) throw new Error(t("passkeyFailed"));
 			finishSignIn(response.data);
 		} catch (error) {
-			if (!controller.signal.aborted) setError(authError(error));
+			if (!controller.signal.aborted)
+				setError(errorText(error, authError(error)));
 		} finally {
 			if (passkeyAttempt.current === controller) {
 				passkeyAttempt.current = null;
@@ -1766,16 +1779,17 @@ export function SignIn({
 			});
 			if (response.error) throw response.error;
 		} catch (error) {
-			setError(authError(error));
+			setError(errorText(error, authError(error)));
 			setBusy(false);
 			setConnecting(false);
 		}
 	}
 	return (
 		<section
+			{...attributes}
 			className={`allauth allauth-card allauth-auth-card ${className}`}
 			style={authCardStyle(style, publicBranding)}
-			aria-label="Sign in"
+			aria-label={t("signIn")}
 		>
 			{context.sessionTask ? (
 				<SessionTasks afterSignInUrl={targetPath} />
@@ -1787,12 +1801,8 @@ export function SignIn({
 						title={title}
 						subtitle={subtitle}
 						logo={logo}
-						defaultTitle={name ? `Sign in to ${name}` : "Sign in"}
-						defaultSubtitle={
-							passwordStep
-								? "Enter your password to continue."
-								: "Welcome back! Please sign in to continue."
-						}
+						defaultTitle={name ? t("signInTo", { name }) : t("signIn")}
+						defaultSubtitle={passwordStep ? t("passwordStep") : t("welcome")}
 					/>
 					<div className="allauth-auth-body">
 						{!alternatives.active && <Notice message={error} error />}
@@ -1824,7 +1834,7 @@ export function SignIn({
 												disabled={busy}
 												onChange={(event) => setPopup(event.target.checked)}
 											/>{" "}
-											Open provider sign-in in a new window
+											{t("openPopup")}
 										</label>
 									)}
 								{capabilities.oidcLabel && !passwordStep && (
@@ -1834,7 +1844,7 @@ export function SignIn({
 										disabled={busy}
 										onClick={() => void social("allauth_oidc")}
 									>
-										Continue with {capabilities.oidcLabel}
+										{t("continueWith", { name: capabilities.oidcLabel })}
 									</button>
 								)}
 								{capabilities.apple && !passwordStep && (
@@ -1878,7 +1888,7 @@ export function SignIn({
 										onClick={() => void signInWithPasskey()}
 									>
 										<KeyRound size={16} aria-hidden="true" />
-										Sign in with a passkey
+										{t("passkey")}
 									</button>
 								)}
 								{(capabilities.oidcLabel ||
@@ -1889,7 +1899,7 @@ export function SignIn({
 									capabilities.emailPassword &&
 									!passwordStep && (
 										<div className="allauth-divider">
-											<span>or</span>
+											<span>{t("or")}</span>
 										</div>
 									)}
 								{capabilities.emailPassword && (
@@ -1909,7 +1919,9 @@ export function SignIn({
 														}}
 													>
 														<ChevronLeft size={16} aria-hidden="true" />
-														{username ? "Change identifier" : "Change email"}
+														{username
+															? t("changeIdentifier")
+															: t("changeEmail")}
 													</button>
 												</div>
 												<input
@@ -1931,17 +1943,13 @@ export function SignIn({
 														className="allauth-forgot-password"
 														href={withAuthReturnTo(forgotPasswordUrl, intent)}
 													>
-														Forgot your password?
+														{t("forgotPassword")}
 													</a>
 												)}
 											</>
 										) : (
 											<Field
-												label={
-													username
-														? "Email address or username"
-														: "Email address"
-												}
+												label={username ? t("identifier") : t("email")}
 												id={`${id}-email`}
 											>
 												<input
@@ -1950,8 +1958,8 @@ export function SignIn({
 													type={username ? "text" : "email"}
 													placeholder={
 														username
-															? "Enter your email or username"
-															: "Enter your email address"
+															? t("identifierPlaceholder")
+															: t("emailPlaceholder")
 													}
 													autoComplete="username"
 													required
@@ -1966,7 +1974,7 @@ export function SignIn({
 											className="allauth-primary"
 											disabled={busy}
 										>
-											{busy ? "Signing in…" : "Continue"}
+											{busy ? t("signingIn") : t("continue")}
 											<ArrowRight size={16} aria-hidden="true" />
 										</button>
 									</form>
@@ -1978,17 +1986,15 @@ export function SignIn({
 									!capabilities.microsoft &&
 									!capabilities.oidcLabel &&
 									(!capabilities.sms || capabilities.smsSecondFactor) &&
-									!passkeySignIn && (
-										<Notice message="No sign-in methods are enabled for this app." />
-									)}
+									!passkeySignIn && <Notice message={t("noSignIn")} />}
 							</>
 						)}
 					</div>
 					<AuthFooter>
 						{signUpUrl && capabilities?.signUpEnabled !== false && (
 							<p>
-								Don’t have an account?{" "}
-								<a href={withAuthReturnTo(signUpUrl, intent)}>Sign up</a>
+								{t("noAccount")}{" "}
+								<a href={withAuthReturnTo(signUpUrl, intent)}>{t("signUp")}</a>
 							</p>
 						)}
 					</AuthFooter>
@@ -2007,6 +2013,8 @@ export type SignUpProps = AuthAppearance &
 
 /** Apply the current project's registration settings before offering any new-account method. */
 export function SignUp(props: SignUpProps) {
+	const { t, attributes } = useAllAuthLocalization();
+
 	const { capabilities, basePath, sessionTask, afterSignUpUrl } = useAllAuth();
 	const { targetPath } = useAuthReturnTo(
 		props.afterSignUpUrl,
@@ -2016,6 +2024,7 @@ export function SignUp(props: SignUpProps) {
 	if (sessionTask)
 		return (
 			<section
+				{...attributes}
 				className={`allauth allauth-card allauth-auth-card ${props.className ?? ""}`}
 				style={props.style}
 			>
@@ -2031,9 +2040,7 @@ export function SignUp(props: SignUpProps) {
 	try {
 		settings = publicRegistration(capabilities.registration);
 	} catch {
-		return (
-			<Notice message="Registration settings could not be loaded." error />
-		);
+		return <Notice message={t("registrationUnavailable")} error />;
 	}
 	return (
 		<Registration
@@ -2051,6 +2058,8 @@ function Registration({
 	settings: AllAuthRegistration;
 	form: SignUpProps;
 }) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const {
 		client,
 		capabilities,
@@ -2079,7 +2088,7 @@ function Registration({
 	);
 	const terms = settings.terms;
 	if (!waiting && (!terms || accepted)) return <SignUpForm {...form} />;
-	const heading = waiting ? "Join the waitlist" : "Review the terms";
+	const heading = waiting ? t("waitlist") : t("reviewTerms");
 	async function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		if (active.current || !event.currentTarget.reportValidity()) return;
@@ -2099,8 +2108,7 @@ function Registration({
 					{ ...bot.fetchOptions, signal },
 				);
 				if (result.error) throw result.error;
-				if (result.data?.received !== true)
-					throw new Error("Please request access again.");
+				if (result.data?.received !== true) throw new Error(t("retryRequest"));
 				if (!signal.aborted) setReceived(true);
 			} else if (terms) {
 				const result = await client.registration.accept(
@@ -2108,12 +2116,11 @@ function Registration({
 					{ signal },
 				);
 				if (result.error) throw result.error;
-				if (result.data?.accepted !== true)
-					throw new Error("Reload this page to review the current terms.");
+				if (result.data?.accepted !== true) throw new Error(t("refreshTerms"));
 				if (!signal.aborted) setAccepted(true);
 			}
 		} catch (reason) {
-			if (!signal.aborted) setError(authError(reason));
+			if (!signal.aborted) setError(errorText(reason, authError(reason)));
 		} finally {
 			if (!signal.aborted) {
 				if (waiting) bot.reset();
@@ -2124,6 +2131,7 @@ function Registration({
 	}
 	return (
 		<section
+			{...attributes}
 			className={`allauth allauth-card allauth-auth-card ${form.className ?? ""}`}
 			style={authCardStyle(form.style, publicBranding)}
 			aria-label={heading}
@@ -2131,21 +2139,17 @@ function Registration({
 			<AuthHeader
 				logo={form.logo}
 				defaultTitle={heading}
-				defaultSubtitle={
-					waiting
-						? "Request access with your email address."
-						: "Finish signing up in this browser within 15 minutes."
-				}
+				defaultSubtitle={waiting ? t("waitlistHelp") : t("termsHelp")}
 			/>
 			<div className="allauth-auth-body">
 				<Notice message={error} error />
 				{waiting ? (
 					<>
 						{received ? (
-							<Notice message="Request received. An administrator can review eligible requests." />
+							<Notice message={t("requestReceived")} />
 						) : (
 							<form className="allauth-auth-form" onSubmit={submit}>
-								<Field label="Email address" id={id}>
+								<Field label={t("email")} id={id}>
 									<input
 										id={id}
 										name="email"
@@ -2162,7 +2166,7 @@ function Registration({
 									className="allauth-primary"
 									disabled={busy || bot.blocked}
 								>
-									Request access
+									{t("requestAccess")}
 								</button>
 							</form>
 						)}
@@ -2175,7 +2179,7 @@ function Registration({
 								setWaiting(false);
 							}}
 						>
-							I have an invitation or approval
+							{t("alreadyInvited")}
 						</button>
 					</>
 				) : (
@@ -2189,18 +2193,18 @@ function Registration({
 									required
 									onChange={(event) => setChecked(event.target.checked)}
 								/>{" "}
-								I agree to the{" "}
+								{t("acceptTerms")}{" "}
 								<a href={terms.url} target="_blank" rel="noopener noreferrer">
-									terms of service
+									{t("terms")}
 								</a>{" "}
-								(version {terms.version}).
+								{t("termsVersion", { version: terms.version })}
 							</label>
 							<button
 								type="submit"
 								className="allauth-primary"
 								disabled={busy || !checked}
 							>
-								Continue
+								{t("continue")}
 							</button>
 						</form>
 					)
@@ -2208,9 +2212,9 @@ function Registration({
 			</div>
 			<AuthFooter>
 				<p>
-					Already have an account?{" "}
+					{t("hasAccount")}{" "}
 					<a href={withAuthReturnTo(form.signInUrl ?? signInUrl, intent)}>
-						Sign in
+						{t("signIn")}
 					</a>
 				</p>
 			</AuthFooter>
@@ -2230,6 +2234,8 @@ function SignUpForm({
 	username = false,
 	...methods
 }: SignUpProps) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const context = useAllAuth();
 	const { client, capabilities, branding, publicBranding } = context;
 	const [phoneOpen, setPhoneOpen] = useState(false);
@@ -2265,24 +2271,22 @@ function SignUpForm({
 		setError("");
 		if (bot.blocked) return;
 		if (!firstName.trim()) {
-			setError("Enter your first name.");
+			setError(t("firstNameRequired"));
 			return;
 		}
 		const desired = username ? handle.trim() : "";
 		if (desired && !/^[a-zA-Z0-9_.]{3,30}$/.test(desired)) {
-			setError(
-				"Use 3–30 letters, numbers, underscores or dots for your username.",
-			);
+			setError(t("usernameInvalid"));
 			return;
 		}
 		const fullName = [firstName.trim(), lastName.trim()]
 			.filter(Boolean)
 			.join(" ");
 		if (fullName.length > 200) {
-			setError("Your full name must be 200 characters or fewer.");
+			setError(t("fullNameTooLong"));
 			return;
 		}
-		const invalidPassword = passwordPolicyError(password, passwordPolicy);
+		const invalidPassword = passwordPolicyError(password, passwordPolicy, t);
 		if (invalidPassword) {
 			setError(invalidPassword);
 			return;
@@ -2309,14 +2313,12 @@ function SignUpForm({
 					withAuthReturnTo(signInPath ?? context.signInUrl, intent),
 				);
 			else {
-				setMessage(
-					"Check your email for a verification link. Open it to verify your address and continue.",
-				);
+				setMessage(t("verifyEmailSent"));
 				if (checkEmailPath) window.location.assign(checkEmailPath);
 			}
 		} catch (error) {
 			bot.reset();
-			setError(authError(error));
+			setError(errorText(error, authError(error)));
 		} finally {
 			setBusy(false);
 		}
@@ -2353,7 +2355,7 @@ function SignUpForm({
 			});
 			if (response.error) throw response.error;
 		} catch (error) {
-			setError(authError(error));
+			setError(errorText(error, authError(error)));
 			setBusy(false);
 			setConnecting(false);
 		}
@@ -2361,9 +2363,10 @@ function SignUpForm({
 	if (context.challenge && alternatives.active) {
 		return (
 			<section
+				{...attributes}
 				className={`allauth allauth-card allauth-auth-card ${className}`}
 				style={authCardStyle(style, publicBranding)}
-				aria-label="Verify sign-in"
+				aria-label={t("verifySignIn")}
 			>
 				<TwoFactorChallenge afterSignInUrl={targetPath} logo={logo} />
 			</section>
@@ -2371,18 +2374,17 @@ function SignUpForm({
 	}
 	return (
 		<section
+			{...attributes}
 			className={`allauth allauth-card allauth-auth-card ${className}`}
 			style={authCardStyle(style, publicBranding)}
-			aria-label={message ? "Check your email" : "Create an account"}
+			aria-label={message ? t("checkEmail") : t("createAnAccount")}
 		>
 			<AuthHeader
-				title={message ? "Check your email" : title}
-				subtitle={message ? "Verify your address to continue." : subtitle}
+				title={message ? t("checkEmail") : title}
+				subtitle={message ? t("verifyAddress") : subtitle}
 				logo={logo}
-				defaultTitle={
-					name ? `Create your ${name} account` : "Create your account"
-				}
-				defaultSubtitle="Welcome! Please fill in the details to get started."
+				defaultTitle={name ? t("signUpTo", { name }) : t("createYourAccount")}
+				defaultSubtitle={t("welcomeSignUp")}
 			/>
 			<div className="allauth-auth-body">
 				{!alternatives.active && <Notice message={error} error />}
@@ -2413,7 +2415,7 @@ function SignUpForm({
 				capabilities.signUpEnabled !== false ? null : !capabilities ? (
 					<ConfigState />
 				) : capabilities.signUpEnabled === false ? (
-					<Notice message="Account creation is not enabled for this app." />
+					<Notice message={t("noSignUp")} />
 				) : alternatives.active ? (
 					<AlternativeSignIn
 						key={alternatives.active}
@@ -2430,7 +2432,7 @@ function SignUpForm({
 						{!message &&
 							capabilities.registration &&
 							capabilities.registration.mode !== "open" && (
-								<Notice message="Use the email address your administrator approved." />
+								<Notice message={t("approvedEmail")} />
 							)}
 						{!message && alternatives.buttons}
 						{capabilities.oauthPopup &&
@@ -2446,7 +2448,7 @@ function SignUpForm({
 										disabled={busy}
 										onChange={(event) => setPopup(event.target.checked)}
 									/>{" "}
-									Open provider sign-in in a new window
+									{t("openPopup")}
 								</label>
 							)}
 						{capabilities.oidcLabel && !message && (
@@ -2456,7 +2458,7 @@ function SignUpForm({
 								disabled={busy}
 								onClick={() => void social("allauth_oidc")}
 							>
-								Continue with {capabilities.oidcLabel}
+								{t("continueWith", { name: capabilities.oidcLabel })}
 							</button>
 						)}
 						{capabilities.apple && !message && (
@@ -2482,17 +2484,17 @@ function SignUpForm({
 							capabilities.emailPassword &&
 							!message && (
 								<div className="allauth-divider">
-									<span>or</span>
+									<span>{t("or")}</span>
 								</div>
 							)}
 						{capabilities.emailPassword && !message && (
 							<form className="allauth-auth-form" onSubmit={submit}>
 								<div className="allauth-name-grid">
-									<Field label="First name" id={`${id}-first-name`}>
+									<Field label={t("firstName")} id={`${id}-first-name`}>
 										<input
 											id={`${id}-first-name`}
 											name="firstName"
-											placeholder="First name"
+											placeholder={t("firstName")}
 											autoComplete="given-name"
 											required
 											maxLength={200}
@@ -2501,11 +2503,11 @@ function SignUpForm({
 											disabled={busy}
 										/>
 									</Field>
-									<Field label="Last name (optional)" id={`${id}-last-name`}>
+									<Field label={t("lastNameOptional")} id={`${id}-last-name`}>
 										<input
 											id={`${id}-last-name`}
 											name="lastName"
-											placeholder="Last name"
+											placeholder={t("lastName")}
 											autoComplete="family-name"
 											maxLength={200}
 											value={lastName}
@@ -2514,12 +2516,12 @@ function SignUpForm({
 										/>
 									</Field>
 								</div>
-								<Field label="Email address" id={`${id}-email`}>
+								<Field label={t("email")} id={`${id}-email`}>
 									<input
 										id={`${id}-email`}
 										name="email"
 										type="email"
-										placeholder="Enter your email address"
+										placeholder={t("emailPlaceholder")}
 										autoComplete="email"
 										required
 										value={email}
@@ -2528,7 +2530,7 @@ function SignUpForm({
 									/>
 								</Field>
 								{username && (
-									<Field label="Username (optional)" id={`${id}-username`}>
+									<Field label={t("usernameOptional")} id={`${id}-username`}>
 										<input
 											id={`${id}-username`}
 											name="username"
@@ -2551,7 +2553,7 @@ function SignUpForm({
 									disabled={busy}
 								/>
 								<p className="allauth-muted">
-									{passwordPolicyDescription(passwordPolicy)}
+									{passwordPolicyDescription(passwordPolicy, t)}
 								</p>
 								{bot.field}
 								<button
@@ -2559,7 +2561,7 @@ function SignUpForm({
 									className="allauth-primary"
 									disabled={busy || bot.blocked}
 								>
-									{busy ? "Creating account…" : "Continue"}
+									{busy ? t("creatingAccount") : t("continue")}
 									<ArrowRight size={16} aria-hidden="true" />
 								</button>
 							</form>
@@ -2569,17 +2571,15 @@ function SignUpForm({
 							!capabilities.google &&
 							!capabilities.apple &&
 							!capabilities.microsoft &&
-							!capabilities.oidcLabel && (
-								<Notice message="Account creation is not enabled for this app." />
-							)}
+							!capabilities.oidcLabel && <Notice message={t("noSignUp")} />}
 					</>
 				)}
 			</div>
 			<AuthFooter>
 				<p>
-					{message ? "Already verified?" : "Already have an account?"}{" "}
+					{message ? t("alreadyVerified") : t("hasAccount")}{" "}
 					<a href={withAuthReturnTo(signInPath ?? context.signInUrl, intent)}>
-						Sign in
+						{t("signIn")}
 					</a>
 				</p>
 			</AuthFooter>
@@ -3880,6 +3880,8 @@ export function SessionTasks({
 }: {
 	afterSignInUrl?: string;
 } = {}) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const {
 		client,
 		basePath,
@@ -3891,7 +3893,11 @@ export function SessionTasks({
 	const [step, setStep] = useState<SignInStep>();
 	const [offset, setOffset] = useState(0);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
+	const [failure, setFailure] = useState<{
+		local?: "taskUnavailable" | "signInFailed";
+		message?: string;
+		code?: string;
+	}>();
 	const [password, setPassword] = useState("");
 	const [saved, setSaved] = useState(false);
 	const [code, setCode] = useState("");
@@ -3909,7 +3915,7 @@ export function SessionTasks({
 			const controller = new AbortController();
 			active.current = controller;
 			setBusy(true);
-			setError("");
+			setFailure(undefined);
 			try {
 				const { data, error } = await operation(controller.signal);
 				if (controller.signal.aborted) return;
@@ -3919,9 +3925,10 @@ export function SessionTasks({
 						error.code === "PASSWORD_RESET_REQUIRED"
 					)
 						setStep(undefined);
-					throw error;
+					setFailure(error);
+					return;
 				}
-				if (!data) throw new Error("Sign-in could not be confirmed.");
+				if (!data) return setFailure({ local: "signInFailed" });
 				if ("cancelled" in data && data.cancelled === true) {
 					setStep(undefined);
 					window.location.assign(restart);
@@ -3975,9 +3982,10 @@ export function SessionTasks({
 					setSaved(false);
 					return;
 				}
-				throw new Error("The next sign-in step is unavailable.");
+				setFailure({ local: "taskUnavailable" });
 			} catch (error) {
-				if (!controller.signal.aborted) setError(authError(error));
+				if (!controller.signal.aborted)
+					setFailure({ message: authError(error) });
 			} finally {
 				if (active.current === controller) {
 					setPassword("");
@@ -4007,21 +4015,33 @@ export function SessionTasks({
 	const select = step && "task" in step && step.task === "select-organization";
 	const sms = step && "task" in step && step.task === "verify-sms";
 	return (
-		<div className="allauth allauth-stack" aria-label="Complete sign-in">
-			<h2>
+		<div
+			{...attributes}
+			className="allauth allauth-stack"
+			role="group"
+			aria-label={t("completeSignIn")}
+		>
+			<h2 aria-live="polite" aria-atomic="true">
 				{sms
-					? "Verify your phone"
+					? t("verifyPhone")
 					: select
-						? "Choose an organisation"
+						? t("chooseOrganization")
 						: step
-							? "Set up an authenticator"
-							: "Complete sign-in"}
+							? t("setupAuthenticator")
+							: t("completeSignIn")}
 			</h2>
-			<Notice error message={error} />
+			<Notice
+				error
+				message={
+					failure?.local
+						? t(failure.local)
+						: errorText(failure, failure?.message ?? "")
+				}
+			/>
 			{!step && busy && <Loading />}
 			{!step && !busy && (
 				<a className="allauth-secondary" href={restart}>
-					Start sign-in again
+					{t("restartSignIn")}
 				</a>
 			)}
 			{sms && (
@@ -4055,7 +4075,7 @@ export function SessionTasks({
 						</button>
 					))}
 					{!step.organizations.length && (
-						<Notice message="No eligible organisation is available." />
+						<Notice message={t("noOrganizations")} />
 					)}
 					{(offset > 0 || step.hasMore) && (
 						<div className="allauth-row">
@@ -4065,7 +4085,7 @@ export function SessionTasks({
 								disabled={busy || !offset}
 								onClick={() => void status(Math.max(0, offset - 50))}
 							>
-								Previous
+								{t("previous")}
 							</button>
 							<button
 								type="button"
@@ -4073,7 +4093,7 @@ export function SessionTasks({
 								disabled={busy || !step.hasMore}
 								onClick={() => void status(offset + 50)}
 							>
-								Next
+								{t("next")}
 							</button>
 						</div>
 					)}
@@ -4092,10 +4112,7 @@ export function SessionTasks({
 						);
 					}}
 				>
-					<p>
-						Have your authenticator app ready. You’ll need to save backup codes
-						before continuing.
-					</p>
+					<p>{t("setupHelp")}</p>
 					{step.passwordRequired && (
 						<PasswordField
 							id={id + "-password"}
@@ -4110,7 +4127,7 @@ export function SessionTasks({
 						className="allauth-primary"
 						disabled={busy || (step.passwordRequired && !password)}
 					>
-						Start setup
+						{t("startSetup")}
 					</button>
 				</form>
 			)}
@@ -4125,23 +4142,18 @@ export function SessionTasks({
 							);
 					}}
 				>
-					<p>
-						Add this time-based key manually in your authenticator app. Keep it
-						private.
-					</p>
-					<Field label="Manual setup key" id={id + "-key"}>
+					<p>{t("manualKeyHelp")}</p>
+					<Field label={t("manualKey")} id={id + "-key"}>
 						<input
 							id={id + "-key"}
+							dir="ltr"
 							value={manualSetupKey(step.totpURI)}
 							readOnly
 							autoComplete="off"
 						/>
 					</Field>
-					<p>
-						Save these one-time backup codes somewhere safe. They won’t be shown
-						again.
-					</p>
-					<pre className="allauth-backup-codes">
+					<p>{t("saveBackupCodes")}</p>
+					<pre dir="ltr" className="allauth-backup-codes">
 						{step.backupCodes.join("\n")}
 					</pre>
 					<label>
@@ -4152,9 +4164,9 @@ export function SessionTasks({
 							onChange={(event) => setSaved(event.target.checked)}
 							required
 						/>{" "}
-						I saved my backup codes
+						{t("backupCodesSaved")}
 					</label>
-					<Field label="Authenticator code" id={id + "-code"}>
+					<Field label={t("authenticatorCode")} id={id + "-code"}>
 						<input
 							id={id + "-code"}
 							autoComplete="one-time-code"
@@ -4172,7 +4184,7 @@ export function SessionTasks({
 						className="allauth-primary"
 						disabled={busy || !saved || code.length !== 6}
 					>
-						Verify and continue
+						{t("verifyContinue")}
 					</button>
 				</form>
 			)}
@@ -4185,7 +4197,7 @@ export function SessionTasks({
 						void run((signal) => client.sessionTasks.cancel({}, { signal }))
 					}
 				>
-					Cancel sign-in
+					{t("cancelSignIn")}
 				</button>
 			)}
 		</div>
