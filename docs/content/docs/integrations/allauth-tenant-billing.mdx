@@ -22,6 +22,30 @@ Choose an application and its Development or Production environment, then open *
 | [Commet](https://commet.co/docs/api-reference/2026-07-11/subscriptions/create-subscription)             | Plan ID                 | Customer and subscription management, portal sessions and signed webhooks. Optional feature access, [usage events](https://commet.co/docs/track-usage) and exact seat counts.                                                                                                         |
 | [Chargebee](https://apidocs.chargebee.com/docs/api/hosted_pages/create-checkout-for-a-new-subscription) | Item price ID           | Product Catalog 2.0, hosted pages, subscriptions, portal sessions and [Basic-authenticated webhooks](https://www.chargebee.com/docs/billing/2.0/site-configuration/webhook_settings). Supply the site prefix only. Development uses a site ending in `-test`.                         |
 
+### Include features, trials and organisation seats
+
+Every provider supports an optional list of **Included feature codes** for each plan. Use up to 32 unique app-defined codes per plan. For example, include `reports` on two plans and reserve `custom-theme` for your highest tier. Keep these codes separate from metered features. Granting access to an included feature does not send a usage event. Removing the feature from a plan changes the next access decision for existing subscribers.
+
+Stripe has two additional options. Both start disabled.
+
+* **First checkout trial days** offers a trial of 1 to 90 days on the first Stripe checkout for that user or organisation in this environment. Leave it blank for normal checkout. [Stripe Checkout](https://docs.stripe.com/payments/checkout/free-trials) collects a payment method. A previously created checkout, including an abandoned one, or an existing Stripe customer or subscription mapping makes future checkouts ineligible for the introductory offer. Tell customers the price, first charge date and cancellation procedure before checkout. A verified trial can grant access only through the earlier of its trial end and current period end. A missing or expired Stripe trial date does not grant access.
+* **One paid seat per organisation member** requires an organisation-only catalog. Use a licensed, recurring [per-unit Stripe price](https://docs.stripe.com/billing/subscriptions/quantities) with no quantity transformation. Grant your restricted key [price read access](https://docs.stripe.com/api/prices/retrieve). AllAuth verifies the price before creating checkout. The server counts distinct members including the owner, excluding unaccepted invitations. The browser cannot set the quantity. Only subscriptions with a single eligible Stripe item and a confirmed quantity of 1 to 1,000,000 qualify.
+
+When membership grows beyond the purchased quantity, `active` becomes false and the status is `insufficient_seats`. The organisation owner can still open the billing portal. Enable quantity updates in Stripe or adjust the subscription in Stripe as the merchant. After provider reconciliation confirms sufficient seats, access resumes. AllAuth does not automatically increase charges, issue prorated refunds or remove members. Verify existing subscription quantities before enabling this option on an existing price.
+
+An example plan entry for an organisation-only Stripe catalog is shown below. Omit any optional fields you do not use.
+
+```json
+{
+  "code": "team",
+  "label": "Team",
+  "product": "price_example",
+  "entitlements": ["reports", "custom-theme"],
+  "trialDays": 14,
+  "perSeat": true
+}
+```
+
 ### Changing settings
 
 The admin endpoint `/api/admin/projects/{slug}/tenant-billing` supports authenticated `GET` and same-origin `PATCH`. A write includes the current `version`, complete `settings`, changed `secrets` and `usageKey` set to `keep`, `rotate` or `revoke`. Production activation also requires `confirmProduction: true`. The console sends these fields for you. Credentials are encrypted for the project, environment and revision. Reads return presence flags. Saving an old revision returns HTTP 409. Keep the current provider enabled while resolving open checkouts, active subscriptions and queued usage or seat changes. Changing providers or Chargebee sites is blocked while work is still outstanding. Select **None** to clear the billing provider after resolving these items. A provider or site change clears the old billing credentials and backend key. Generate a new key for the replacement integration.
@@ -62,6 +86,8 @@ An unavailable scope returns `{ enabled: false }` from `state`. An enabled respo
 
 AllAuth selects one recognized subscription per subject. Use one base subscription and one main line item per customer. Stripe and Chargebee check the first item on each of at most 100 returned subscriptions. Eligible states include active trials and subscriptions scheduled to end while their current period is valid. A mapped plan and a recent provider check are required for access. Browser success URLs and webhook bodies cannot grant entitlement.
 
+Catalog entries can include `trialDays` for an eligible checkout, `perSeat` and `entitlements`. A checkout label includes the offered trial and current seat count where applicable. The top-level `entitlements` field lists the features currently granted. A trial can have a `trialEnd` timestamp. An organisation with per-seat plans receives `requiredSeats` and a nullable `purchasedSeats`. Always check `active` before using subscription details. An earlier SDK may omit the new fields from its TypeScript types.
+
 ## Check access and record usage on your server
 
 Generate a backend key and save the one-time value in your server's secret manager. The **Server access and usage endpoint** is `POST /api/projects/{slug}/tenant-billing/usage`. Sign the exact JSON bytes with the generated key. AllAuth accepts timestamps within five minutes. The signature includes the timestamp, method, path and lowercase SHA-256 digest separated by newline characters. Use a clock synchronized to UTC and a JSON request body no larger than 16 KiB. Requests with query strings, browser cookies or an Origin header are rejected. Resolve the subject from your authenticated application and check the caller’s right to use it before sending `{ userId }` or `{ organizationId }`. This key authorizes all billing subjects in the selected environment. Keep it out of browsers and browser proxies. Rotation immediately invalidates the previous key.
@@ -92,11 +118,12 @@ if (!response.ok || (await response.json()).active !== true) {
 ```
 
 * `access` returns the subscription state. Treat an unavailable, stale, expired or inactive response as no entitlement.
-* `check` also takes `feature` for Autumn and Commet. The response contains `allowed`. Use the server result for authorization. `billing.check(feature, scope)` can update the browser display.
+* `check` takes `feature`. AllAuth evaluates included feature codes against the current subscription on all six providers. Metered checks still use Autumn and Commet. The response contains `allowed`. Use the server result for authorization. `billing.check(feature, scope)` can update the browser display.
+* `guard` checks one or more of `plan`, `entitlement` and `minimumSeats` in the signed server request. All supplied conditions must match the active subscription. An entitlement means an included feature, and a seat minimum requires a verified per-seat subscription. For example, sign `{ "action": "guard", "subject": { "organizationId": "org_example" }, "plan": "team", "entitlement": "reports", "minimumSeats": 3 }` and require a successful response with `allowed: true`. Your application must still verify the caller's membership and permissions.
 * `usage` takes `feature`, a positive integer `value` and an `idempotencyKey`. Configure the corresponding feature code for Autumn, Polar or Commet. Send one stable key per operation, including retries.
 * `seats` is Commet-only. Supply the same fields with `value` set to the desired absolute headcount, including zero. Your backend must calculate and send the current count when membership changes. AllAuth does not watch organization membership automatically. Seat changes can affect charges.
 
-Plan codes, feature codes and idempotency keys accept 1 to 100 characters. Start with an ASCII letter or digit, then use letters, digits, dots, underscores, colons or hyphens. Usage and seat values cannot exceed 1,000,000,000. The server endpoint allows 1,200 signed requests per project per minute across all four actions. Back off after HTTP 429 and sign retries with the current time.
+Plan codes, feature codes and idempotency keys accept 1 to 100 characters. Start with an ASCII letter or digit, then use letters, digits, dots, underscores, colons or hyphens. Usage and Commet seat values cannot exceed 1,000,000,000. The server endpoint allows 1,200 signed requests per project per minute across all actions. Back off after HTTP 429 and sign retries with the current time.
 
 Usage and seat changes require an active subscription and mapped provider customer. HTTP 202 acknowledges queue acceptance. It does not confirm delivery. The worker sends Commet seat changes in order per subject. A retry with the same key for a subject, provider and action returns `queued: false`, even if the payload changed or the earlier delivery failed. Use a new key for each distinct operation. Keep a record of the intended event in your backend.
 
@@ -108,12 +135,14 @@ The worker retries unsuccessful delivery with increasing delays for up to eight 
 
 ## Operation and recovery
 
-1. Run `pnpm run db:migrate` from `apps/auth` on the configured deployment. Platform migration `028-tenant-billing.sql` creates integration, customer and event tables. Keep the deployment’s `ALLAUTH_AUTH_SECRET` stable and protected. Existing credentials and signing keys depend on it. Plan credential re-encryption before replacing that secret.
+1. Run `pnpm run db:migrate` from `apps/auth` on the configured deployment. Platform migration `028-tenant-billing.sql` creates integration, customer and event tables. Migration `037-tenant-subscription-terms.sql` adds provider-confirmed seat quantity and trial end to the customer records. Keep the deployment’s `ALLAUTH_AUTH_SECRET` stable and protected. Existing credentials and signing keys depend on it. Plan credential re-encryption before replacing that secret.
 2. Run an always-on production Node instance with `AUTH_RUNTIME=node`, `NODE_ENV=production` and `DATABASE_URL`. Next.js starts the in-process worker on the Node runtime. A development server or edge-only deployment does not start this worker. A Development application environment can use the production Node service with sandbox provider credentials.
 3. Check **Integrations** for the last successful subscription update and queued or failed event counts. The worker polls every 15 seconds, claiming up to eight customers and eight events per tick. A backlog can delay checks. Active subscriptions normally refresh every 15 minutes. Failed reads retry after about three minutes. After one hour without confirmation, local access fails closed. A known period end can expire access sooner.
 4. If checkout stays pending, check the selected account, provider mode, plan mapping and worker logs. Verify delivery to the exact webhook URL for this environment. Webhooks trigger fresh reads for known customers. An open checkout can reserve the subject for 24 hours. Check the provider before starting another checkout. The separate workspace billing commands do not process these tenant queues.
 5. Before enabling Production, exercise a sandbox checkout through payment, verify the active plan through signed `access`, test cancellation and check access again after reconciliation. Where applicable, verify a metered event, a seat change and a consenting Dub lead in the provider dashboard.
 
 ### Verification scope
+
+The trial, licensed seat and included feature checks use isolated PostgreSQL and simulated provider responses. Test the exact Stripe price, trial dates, portal quantity changes and post-trial payment in your sandbox before enabling these options in Production.
 
 The Stripe sandbox check verified the test account and price, created a disposable Checkout Session and confirmed the customer reference. An open checkout returned no subscription. Stripe issued a customer portal session. The check expired the checkout and deleted the test customer. A second run used the Stripe API with a test payment method and confirmed a simulated paid invoice, active plan access, continued access during scheduled cancellation and removal of access after immediate cancellation. Neither run completed the Checkout UI, tested a renewal or received a provider-delivered webhook. The other five payment integrations and Dub were exercised with mocked provider responses. Verify each provider against its sandbox before accepting customer payments or reporting conversions.

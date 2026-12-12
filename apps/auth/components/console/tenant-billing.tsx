@@ -8,6 +8,7 @@ import type {
 	PublicSettings,
 	Secrets,
 	Settings,
+	SubscriptionPlan,
 } from "@/lib/tenant-billing/settings";
 import {
 	meterProviders,
@@ -150,6 +151,14 @@ function SettingsForm({
 	const current =
 		provider === model.settings.provider &&
 		settings.site === model.settings.site;
+	function changePlan(index: number, patch: Partial<SubscriptionPlan>) {
+		set({
+			...settings,
+			plans: settings.plans.map((plan, i) =>
+				index === i ? { ...plan, ...patch } : plan,
+			),
+		});
+	}
 	function credential(name: keyof Secrets, label: string) {
 		const configured =
 			(current || name === "dubToken") && model.configured[name];
@@ -181,6 +190,12 @@ function SettingsForm({
 			version: model.version,
 			settings: {
 				...settings,
+				plans: settings.plans.map((plan) => ({
+					...plan,
+					entitlements: plan.entitlements
+						?.map((value) => value.trim())
+						.filter(Boolean),
+				})),
 				features: features
 					.split(",")
 					.map((v) => v.trim())
@@ -192,7 +207,15 @@ function SettingsForm({
 		});
 		if (!input.success) {
 			setError(
-				"Check all fields. Enabled billing needs at least one plan. Use unique plan codes and provider IDs without spaces.",
+				"Check the plan codes, provider IDs and features. Use distinct codes for included and metered features. Per-seat prices require organisation billing only.",
+			);
+			return;
+		}
+		if (
+			new TextEncoder().encode(JSON.stringify(input.data)).byteLength > 16_384
+		) {
+			setError(
+				"The settings exceed 16 KiB. Shorten the plan or feature lists before saving.",
 			);
 			return;
 		}
@@ -369,18 +392,83 @@ function SettingsForm({
 											value={plan[field]}
 											className={inputClass}
 											onChange={(event) =>
-												set({
-													...settings,
-													plans: settings.plans.map((entry, i) =>
-														index === i
-															? { ...entry, [field]: event.target.value }
-															: entry,
-													),
-												})
+												changePlan(index, { [field]: event.target.value })
 											}
 										/>
 									</label>
 								))}
+								<label className={fieldClass + " md:col-span-3"}>
+									Included feature codes, separated by commas
+									<input
+										className={inputClass}
+										placeholder="reports, custom-themes"
+										value={plan.entitlements?.join(",") ?? ""}
+										onChange={(event) =>
+											changePlan(index, {
+												entitlements: event.target.value
+													? event.target.value.split(",")
+													: undefined,
+											})
+										}
+									/>
+									<span className={helpClass}>
+										Up to 32 features on this plan. Keep these separate from
+										metered usage. Removing a feature ends that access
+										immediately.
+									</span>
+								</label>
+								{provider === "stripe" && (
+									<>
+										<label className={fieldClass}>
+											First checkout trial days
+											<input
+												className={inputClass}
+												type="number"
+												min={1}
+												max={90}
+												step={1}
+												placeholder="Off"
+												value={plan.trialDays ?? ""}
+												onChange={(event) =>
+													changePlan(index, {
+														trialDays: event.target.value
+															? event.target.valueAsNumber
+															: undefined,
+													})
+												}
+											/>
+											<span className={helpClass}>
+												Leave blank to charge immediately. A trial lasts 1–90
+												days and requires a payment method. An abandoned first
+												checkout uses the offer.
+											</span>
+										</label>
+										<div className="grid content-start gap-2 md:col-span-2">
+											<label className="flex gap-2 text-sm">
+												<input
+													type="checkbox"
+													checked={!!plan.perSeat}
+													disabled={
+														settings.scope !== "organization" && !plan.perSeat
+													}
+													onChange={(event) =>
+														changePlan(index, {
+															perSeat: event.target.checked ? true : undefined,
+														})
+													}
+												/>
+												One paid seat per organisation member
+											</label>
+											<p className={helpClass}>
+												Requires an organisation-only catalog and a licensed
+												recurring Stripe price. Checkout counts current members.
+												If membership exceeds purchased seats, access pauses
+												until the owner updates the quantity in Stripe or
+												membership falls.
+											</p>
+										</div>
+									</>
+								)}
 								<Button
 									type="button"
 									variant="outline"

@@ -383,6 +383,7 @@ async function checkProjectProvisioning(origin) {
 		"028-tenant-billing.sql",
 		"029-managed-services.sql",
 		"032-oauth-integrations.sql",
+		"037-tenant-subscription-terms.sql",
 	]) {
 		assert.equal(
 			await query(

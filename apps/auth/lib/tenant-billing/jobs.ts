@@ -8,7 +8,13 @@ import type { WorkspaceDatabase } from "../workspaces/authorization";
 import type { ActiveIntegration, Binding } from "./configuration";
 import { activate, digest, readIntegration } from "./configuration";
 import type { Customer } from "./provider";
-import { reconcile, sendMeter, startCheckout, trackLead } from "./provider";
+import {
+	introductoryTrial,
+	reconcile,
+	sendMeter,
+	startCheckout,
+	trackLead,
+} from "./provider";
 
 export async function getCustomer(
 	db: WorkspaceDatabase,
@@ -28,6 +34,7 @@ export async function getCustomer(
 function enrolled(account: Customer) {
 	return (
 		account.status === "active" &&
+		(!account.trialEnd || account.trialEnd.valueOf() > Date.now()) &&
 		(!account.periodEnd || account.periodEnd.valueOf() > Date.now())
 	);
 }
@@ -36,6 +43,7 @@ export function customerState(
 	config: ActiveIntegration,
 	account: Customer | undefined,
 	canManage: boolean,
+	requiredSeats?: number,
 ) {
 	const { plans } = config.settings;
 	const current =
@@ -45,28 +53,66 @@ export function customerState(
 	const stale =
 		!!account &&
 		(!account.checkedAt || Date.now() - account.checkedAt.valueOf() >= 3600000);
-	const active = !!account && !!current && !stale && enrolled(account);
+	const currentSubscription =
+		!!account && !!current && !stale && enrolled(account);
+	const covered =
+		!current?.perSeat ||
+		(!!requiredSeats &&
+			requiredSeats > 0 &&
+			!!account?.purchasedSeats &&
+			account.purchasedSeats >= requiredSeats);
+	const active = currentSubscription && covered;
+	const canCheckout =
+		canManage &&
+		!pending &&
+		!stale &&
+		(!account || ["none", "canceled", "expired"].includes(account.status));
+	const hasEntitlements = plans.some((plan) => plan.entitlements?.length);
 	return {
 		enabled: true,
 		active,
 		canManage,
-		plans: plans.map(({ code, label }) => ({ code, label })),
+		plans: plans.map((plan) => {
+			const trialDays = canCheckout && introductoryTrial(plan, account);
+			const seats = plan.perSeat && requiredSeats;
+			const suffix = [
+				...(trialDays ? [trialDays + "-day trial"] : []),
+				...(seats && canCheckout
+					? [seats + (seats === 1 ? " seat" : " seats")]
+					: []),
+			];
+			return {
+				code: plan.code,
+				label: [plan.label, ...suffix].join(" · "),
+				...(trialDays && { trialDays }),
+				...(plan.perSeat && { perSeat: true }),
+				...(plan.entitlements?.length && { entitlements: plan.entitlements }),
+			};
+		}),
+		...(hasEntitlements && {
+			entitlements: active ? (current.entitlements ?? []) : [],
+		}),
+		...(requiredSeats !== undefined && {
+			requiredSeats,
+			purchasedSeats: current?.perSeat
+				? (account?.purchasedSeats ?? null)
+				: null,
+		}),
+		...(account?.trialEnd && { trialEnd: account.trialEnd.toISOString() }),
 		plan: active ? current.code : null,
 		status:
-			pending && !active
-				? "pending"
-				: stale
-					? "stale"
-					: account?.status === "active" && !active
-						? current
-							? "expired"
-							: "unmapped"
-						: (account?.status ?? "none"),
-		canCheckout:
-			canManage &&
-			!pending &&
-			!stale &&
-			(!account || ["none", "canceled", "expired"].includes(account.status)),
+			currentSubscription && !covered
+				? "insufficient_seats"
+				: pending && !active
+					? "pending"
+					: stale
+						? "stale"
+						: account?.status === "active" && !active
+							? current
+								? "expired"
+								: "unmapped"
+							: (account?.status ?? "none"),
+		canCheckout,
 		canOpenPortal: canManage && !!account?.customerId && !!account.checkedAt,
 		periodEnd: account?.periodEnd?.toISOString() ?? null,
 		checkedAt: account?.checkedAt?.toISOString() ?? null,
@@ -81,6 +127,7 @@ export async function checkout(
 	reference: string,
 	product: string,
 	email: string,
+	requiredSeats?: number,
 ) {
 	const lease = randomUUID();
 	const ids = [project.id, config.provider, reference, lease];
@@ -114,10 +161,12 @@ export async function checkout(
 			email,
 			project.primaryOrigin + "/",
 			lease,
+			requiredSeats,
 		);
 		const saved = await db.query(
 			`UPDATE public."allauthTenantCustomer" SET
 			"customerId"=$5,"checkoutId"=$6,"subscriptionId"=$7,
+			"trialEnd"=NULL,"purchasedSeats"=NULL,"periodEnd"=NULL,
 			"checkoutUntil"=now()+interval '24 hours',status='pending',product=NULL,"checkedAt"=NULL,
 			"leaseId"=NULL,"leaseUntil"=NULL,"reconcileAt"=now()
 			WHERE "projectId"=$1 AND provider=$2 AND reference=$3 AND "leaseId"=$4`,
@@ -126,6 +175,18 @@ export async function checkout(
 		if (!saved.rowCount) throw httpError("CONFLICT");
 		return { url: result.url };
 	} catch (error) {
+		// A newly claimed Stripe checkout has no remote state to poll if the
+		// price or customer was rejected. Release only our own empty reservation.
+		if (config.provider === "stripe" && account.status === "pending") {
+			await db.query(
+				`DELETE FROM public."allauthTenantCustomer"
+				WHERE "projectId"=$1 AND provider=$2 AND reference=$3 AND "leaseId"=$4
+				AND status='pending' AND "customerId" IS NULL AND "checkoutId" IS NULL
+				AND "subscriptionId" IS NULL AND "checkedAt" IS NULL`,
+				ids,
+			);
+			throw error;
+		}
 		await db.query(
 			`UPDATE public."allauthTenantCustomer" SET "leaseId"=NULL,"leaseUntil"=NULL,
 		status=CASE WHEN status='pending' AND "customerId" IS NULL THEN 'none' ELSE status END,
@@ -222,6 +283,7 @@ async function syncCustomer(
 		await db.query(
 			`UPDATE public."allauthTenantCustomer" SET
 			"customerId"=$5,"subscriptionId"=$6,product=$7,status=$8,"periodEnd"=$9,"checkedAt"=now(),
+			"trialEnd"=$11,"purchasedSeats"=$12,
 			"leaseId"=NULL,"leaseUntil"=NULL,
 			"checkoutUntil"=CASE WHEN $8='none' THEN "checkoutUntil" ELSE NULL END,
 			"reconcileAt"=least("reconcileAt",now()+CASE WHEN $8='none' AND "checkoutUntil">now() THEN interval '2 minutes'
@@ -236,6 +298,8 @@ async function syncCustomer(
 				current.status,
 				current.periodEnd,
 				config.version,
+				current.trialEnd ?? null,
+				current.purchasedSeats ?? null,
 			],
 		);
 	} catch {
