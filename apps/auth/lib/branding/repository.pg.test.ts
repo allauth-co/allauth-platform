@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthEnvironment } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
 import { projectRegistryPool, provisionProject } from "../projects/registry";
+import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import {
 	readApplicationBranding,
 	readApplicationSettings,
@@ -183,10 +184,11 @@ describe.skipIf(!existsSync(fixturePath))(
 			if (registryUsed) await projectRegistryPool(env).end();
 			if (pool) await pool.end();
 			if (administratorPool) {
-				await administratorPool.query(
-					`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`,
-				);
-				await administratorPool.end();
+				try {
+					await dropClosedFixtureDatabase(administratorPool, databaseName);
+				} finally {
+					await administratorPool.end();
+				}
 			}
 		});
 		it("backfills one shared row preferring production and exposes only public presentation to both environments", async () => {

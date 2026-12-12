@@ -12,6 +12,7 @@ import {
 } from "vitest";
 import type { AuthEnvironment } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
+import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { updateProjectBrokerRedirects } from "../workspaces/broker";
 import { readProjectOrigins, updateProjectOrigins } from "./origin-settings";
 
@@ -191,10 +192,11 @@ describe.skipIf(!existsSync(fixturePath))(
 			vi.unstubAllGlobals();
 			if (pool) await pool.end();
 			if (administrator) {
-				await administrator.query(
-					`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`,
-				);
-				await administrator.end();
+				try {
+					await dropClosedFixtureDatabase(administrator, databaseName);
+				} finally {
+					await administrator.end();
+				}
 			}
 		});
 		/** @see ../../../../docs/content/docs/integrations/allauth-project-origins.mdx */
