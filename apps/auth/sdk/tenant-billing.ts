@@ -7,7 +7,17 @@ export type TenantBillingState =
 			canManage: boolean;
 			canCheckout: boolean;
 			canOpenPortal: boolean;
-			plans: { code: string; label: string }[];
+			plans: {
+				code: string;
+				label: string;
+				perSeat?: boolean;
+				trialDays?: number;
+				entitlements?: string[];
+			}[];
+			entitlements?: string[];
+			requiredSeats?: number;
+			purchasedSeats?: number | null;
+			trialEnd?: string;
 			plan: string | null;
 			periodEnd: string | null;
 			checkedAt: string | null;

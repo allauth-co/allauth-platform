@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -859,5 +859,114 @@ describe("machine credentials", () => {
 		await expect(machines.issue(access)).rejects.toMatchObject({
 			code: "INVALID_ALLAUTH_RESPONSE",
 		});
+	});
+});
+
+// cspell:words aatu
+describe("signed customer billing", () => {
+	const billingKey = "aatu_" + "x".repeat(43);
+	const subject = { organizationId: "org" };
+	it("signs the exact resource and body without proxy, browser or directory credentials", async () => {
+		const calls: unknown[] = [];
+		const { billing } = createAllAuthServer({
+			...options,
+			billingKey,
+			fetch: async (url, init) => {
+				const target = new URL(url);
+				expect(target.href).toBe(
+					"https://allauth.co/api/projects/" +
+						project.slug +
+						"/tenant-billing/usage",
+				);
+				const body = String(init.body);
+				const headers = new Headers(init.headers);
+				const timestamp = headers.get("x-allauth-usage-timestamp");
+				expect(timestamp).toMatch(/^\d{10}$/);
+				expect([...headers.keys()].sort()).toEqual([
+					"accept",
+					"content-type",
+					"x-allauth-usage-signature",
+					"x-allauth-usage-timestamp",
+				]);
+				expect(headers.get("x-allauth-usage-signature")).toBe(
+					createHmac("sha256", billingKey)
+						.update(
+							[
+								timestamp,
+								"POST",
+								target.pathname,
+								createHash("sha256").update(body).digest("hex"),
+							].join("\n"),
+						)
+						.digest("hex"),
+				);
+				const fields = JSON.parse(body);
+				calls.push(fields);
+				return Response.json(
+					fields.action === "guard"
+						? { allowed: false }
+						: fields.action === "check"
+							? { allowed: true }
+							: { queued: true },
+				);
+			},
+		});
+		const requirements = {
+			plan: "team",
+			minimumSeats: 4,
+			entitlement: "reports",
+		};
+		const event = { feature: "exports", value: 5, idempotencyKey: "event1" };
+		expect(await billing.guard(subject, requirements)).toBe(false);
+		expect(await billing.check(subject, "reports")).toBe(true);
+		expect(await billing.usage(subject, event)).toEqual({ queued: true });
+		expect(
+			await billing.seats(subject, {
+				...event,
+				value: 0,
+				idempotencyKey: "event2",
+			}),
+		).toEqual({ queued: true });
+		expect(calls).toEqual([
+			{ action: "guard", subject, ...requirements },
+			{ action: "check", subject, feature: "reports" },
+			{ action: "usage", subject, ...event },
+			{
+				action: "seats",
+				subject,
+				...event,
+				value: 0,
+				idempotencyKey: "event2",
+			},
+		]);
+	});
+	it("refuses ambiguous subjects, bad requirements and malformed approvals", async () => {
+		const fetch = vi.fn(async () => Response.json({ allowed: "true" }));
+		const { billing } = createAllAuthServer({ ...options, billingKey, fetch });
+		await expect(billing.guard(subject, { minimumSeats: 0 })).rejects.toThrow(
+			TypeError,
+		);
+		await expect(
+			billing.guard(
+				{ ...subject, userId: "mixed" } as unknown as typeof subject,
+				{ plan: "team" },
+			),
+		).rejects.toThrow(TypeError);
+		await expect(
+			billing.usage(subject, {
+				feature: "exports",
+				value: 0,
+				idempotencyKey: "none",
+			}),
+		).rejects.toThrow(TypeError);
+		await expect(
+			createAllAuthServer({ ...options, fetch }).billing.guard(subject, {
+				plan: "team",
+			}),
+		).rejects.toThrow(TypeError);
+		expect(fetch).not.toHaveBeenCalled();
+		await expect(
+			billing.guard(subject, { plan: "team" }),
+		).rejects.toMatchObject({ code: "INVALID_ALLAUTH_RESPONSE" });
 	});
 });

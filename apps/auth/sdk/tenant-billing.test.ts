@@ -87,3 +87,40 @@ it("hides disabled billing, offers plan checkout to owners, and hides controls f
 	expect(container.textContent).toContain("Pro is active.");
 	expect(container.querySelectorAll("button")).toHaveLength(0);
 });
+
+it("shows the seat shortfall and trial expiry for the current billing subject", async () => {
+	const state = {
+		enabled: true,
+		plans: [{ code: "team", label: "Team" }],
+		plan: "team",
+		canCheckout: false,
+		canManage: true,
+		requiredSeats: 4,
+	};
+	http.mockResolvedValueOnce(
+		Response.json({
+			...state,
+			active: false,
+			status: "insufficient_seats",
+			purchasedSeats: 2,
+		}),
+	);
+	await act(async () =>
+		root.render(createElement(TenantBillingPanel, { organizationId: "a" })),
+	);
+	expect(container.textContent).toContain("4 seats required, 2 purchased");
+	http.mockResolvedValueOnce(
+		Response.json({
+			...state,
+			active: true,
+			status: "active",
+			purchasedSeats: 4,
+			trialEnd: "2099-01-01T00:00:00Z",
+		}),
+	);
+	await act(async () =>
+		root.render(createElement(TenantBillingPanel, { organizationId: "b" })),
+	);
+	expect(container.textContent).toContain("Trial ends");
+	expect(container.textContent).not.toContain("restore access");
+});

@@ -1,4 +1,4 @@
-// cspell:words aamk aamt aaok
+// cspell:words aamk aamt aaok aatu
 import { proxyBasePath } from "../sdk/helpers";
 import type { AllAuthProxyOptions as ProxyOptions } from "../sdk/next";
 import { createAllAuthProxy as createProxy } from "../sdk/next";
@@ -66,6 +66,8 @@ export interface AllAuthServerOptions {
 	organizationsKey?: string;
 	/** Credential of a single machine in this environment. Never expose it in a browser. */
 	machineKey?: string;
+	/** Separate tenant billing usage key. This can act on all billing subjects in the project. */
+	billingKey?: string;
 	/** Optional trusted Fetch implementation, e.g. a worker service binding. */
 	fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
@@ -698,6 +700,152 @@ function machineClient(
 	};
 }
 
+/** Identify exactly one authenticated customer in this application. */
+export type BillingSubject =
+	| { userId: string; organizationId?: never }
+	| { organizationId: string; userId?: never };
+
+/** Every specified requirement must pass. */
+export type BillingRequirements = {
+	plan?: string;
+	entitlement?: string;
+	minimumSeats?: number;
+} & ({ plan: string } | { entitlement: string } | { minimumSeats: number });
+
+/** A provider operation identified by a stable application event ID. */
+export interface BillingEvent {
+	feature: string;
+	value: number;
+	idempotencyKey: string;
+}
+
+function billingClient(
+	transport: NonNullable<AllAuthServerOptions["fetch"]>,
+	url: URL,
+	secret: string | undefined,
+) {
+	function hex(bytes: ArrayBuffer) {
+		return Array.from(new Uint8Array(bytes), (n) =>
+			n.toString(16).padStart(2, "0"),
+		).join("");
+	}
+	function code(value: unknown) {
+		if (!string(value) || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/.test(value))
+			throw new TypeError("Invalid billing code.");
+		return value;
+	}
+	async function call(
+		subject: BillingSubject,
+		action: string,
+		fields: Record<string, unknown>,
+	) {
+		if (!secret || !/^aatu_[\w-]{43}$/.test(secret))
+			throw new TypeError("Supply a server-only billing usage key.");
+		if (
+			!object(subject) ||
+			Object.keys(subject).length !== 1 ||
+			(!Object.hasOwn(subject, "userId") &&
+				!Object.hasOwn(subject, "organizationId"))
+		)
+			throw new TypeError("Select exactly one billing subject.");
+		const field = Object.hasOwn(subject, "userId")
+			? "userId"
+			: "organizationId";
+		const id = subject[field];
+		if (!string(id) || id.length > 160)
+			throw new TypeError("Invalid billing subject.");
+		const body = JSON.stringify({
+			action,
+			subject: { [field]: id },
+			...fields,
+		});
+		const timestamp = String(Math.floor(Date.now() / 1000));
+		const digest = hex(
+			await crypto.subtle.digest("SHA-256", encoder.encode(body)),
+		);
+		const message = [timestamp, "POST", url.pathname, digest].join("\n");
+		const key = await crypto.subtle.importKey(
+			"raw",
+			encoder.encode(secret),
+			algorithm,
+			false,
+			["sign"],
+		);
+		const signature = hex(
+			await crypto.subtle.sign("HMAC", key, encoder.encode(message)),
+		);
+		const { value } = await send(
+			transport,
+			url.href,
+			new Headers({
+				accept: "application/json",
+				"content-type": "application/json",
+				"x-allauth-usage-timestamp": timestamp,
+				"x-allauth-usage-signature": signature,
+			}),
+			body,
+		);
+		if (!object(value)) invalidResponse();
+		return value;
+	}
+	async function report(
+		subject: BillingSubject,
+		action: "usage" | "seats",
+		{ feature, value, idempotencyKey }: BillingEvent,
+	) {
+		if (
+			!Number.isInteger(value) ||
+			value < (action === "usage" ? 1 : 0) ||
+			value > 1_000_000_000
+		)
+			throw new TypeError("Invalid metered amount.");
+		const response = await call(subject, action, {
+			feature: code(feature),
+			value,
+			idempotencyKey: code(idempotencyKey),
+		});
+		if (typeof response.queued !== "boolean") invalidResponse();
+		return { queued: response.queued };
+	}
+	return {
+		/** Check an entitlement, plan or seat threshold on a current subscription. */
+		async guard(
+			subject: BillingSubject,
+			{ plan, entitlement, minimumSeats }: BillingRequirements,
+		) {
+			if (
+				(plan === undefined &&
+					entitlement === undefined &&
+					minimumSeats === undefined) ||
+				(minimumSeats !== undefined &&
+					(!Number.isInteger(minimumSeats) ||
+						minimumSeats < 1 ||
+						minimumSeats > 1_000_000))
+			)
+				throw new TypeError("Supply valid subscription requirements.");
+			const response = await call(subject, "guard", {
+				plan: plan === undefined ? undefined : code(plan),
+				entitlement: entitlement === undefined ? undefined : code(entitlement),
+				minimumSeats,
+			});
+			if (typeof response.allowed !== "boolean") invalidResponse();
+			return response.allowed;
+		},
+		/** Ask the configured billing service for feature access. */
+		async check(subject: BillingSubject, feature: string) {
+			const response = await call(subject, "check", { feature: code(feature) });
+			if (typeof response.allowed !== "boolean") invalidResponse();
+			return response.allowed;
+		},
+		/** Record positive usage with an idempotency key. May incur customer charges. */
+		usage: (subject: BillingSubject, event: BillingEvent) =>
+			report(subject, "usage", event),
+		/** Set absolute headcount on a supported provider. May incur customer charges. */
+		seats: (subject: BillingSubject, event: BillingEvent) =>
+			report(subject, "seats", event),
+	};
+}
+
 /** Create a project-scoped server client. No caller-supplied URL, token or HTTP headers select authority. */
 export function createAllAuthServer(options: AllAuthServerOptions) {
 	const { project, proxySecret, directoryKey, organizationsKey } = options;
@@ -1081,6 +1229,11 @@ export function createAllAuthServer(options: AllAuthServerOptions) {
 
 	return {
 		getSession,
+		billing: billingClient(
+			transport,
+			new URL("/api/projects/" + project + "/tenant-billing/usage", service),
+			options.billingKey,
+		),
 		machines: machineClient(
 			transport,
 			service.origin + "/api/projects/" + project + "/machines",

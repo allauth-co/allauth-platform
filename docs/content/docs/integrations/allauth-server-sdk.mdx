@@ -114,3 +114,19 @@ await sender.machines.revoke({ id: issued.id })
 ```
 
 Use `receiver.machines.verifyOrganizationKey({ ...access, key, organizationId })` for an organisation-owned key. Resolve the organisation ID from the protected resource and require the scopes for the operation. Reject access on errors, including service outages. Keep credentials out of browser code, logs and query strings. Verification checks the live grant on every call and does not establish a user session.
+
+## Check customer subscriptions
+
+Supply `billingKey` from the environment's billing usage settings. Resolve the user or organisation from authenticated resources and check membership first. The usage key covers all subjects in that project.
+
+```ts
+const { billing } = createAllAuthServer({ project, billingKey })
+const allowed = await billing.guard(
+  { organizationId },
+  { plan: "team", entitlement: "reports", minimumSeats: 3 },
+)
+```
+
+Every supplied requirement must pass. Treat errors as unavailable access. For one provider feature use `billing.check(subject, feature)`. The browser's status display is advisory.
+
+For enabled metered providers, `billing.usage(subject, { feature, value, idempotencyKey })` reports a positive increment. Commet also supports `billing.seats(subject, event)` for an absolute quantity including zero. Both can affect charges. Reuse the same key only for an identical event. A queue acknowledgement does not confirm provider processing.
