@@ -99,7 +99,7 @@
     "oauth4webapi": "3.8.9",
     "pg": "8.23.1",
     "react": "19.3.1",
-    "react-day-picker": "9.14.0",
+    "react-day-picker": "10.0.2",
     "react-dom": "19.3.1",
     "react-hook-form": "^7.92.0",
     "react-qr-code": "^2.2.0",
