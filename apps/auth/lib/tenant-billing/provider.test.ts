@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Binding, Integration } from "./configuration";
 import { activate, customerReference, mergeCredentials } from "./configuration";
+import { customerState } from "./jobs";
 import type { Customer } from "./provider";
 import {
 	checkFeature,
@@ -17,6 +18,7 @@ import {
 	meterProviders,
 	providers,
 	settingsPatch,
+	tenantSettings,
 } from "./settings";
 import { verifiedNotice } from "./webhook";
 
@@ -238,6 +240,181 @@ const workflows: Record<Provider, Reply[]> = {
 
 afterEach(() => vi.unstubAllGlobals());
 describe("application subscription provider contracts", () => {
+	it("keeps legacy plans unchanged and rejects unsafe combinations before saving", () => {
+		const legacy = configFor("stripe").settings;
+		expect(tenantSettings.parse(legacy)).toEqual(legacy);
+		const plan = legacy.plans[0]!;
+		const valid = {
+			...plan,
+			trialDays: 14,
+			perSeat: true,
+			entitlements: ["reports", "custom-theme"],
+		};
+		expect(
+			tenantSettings.parse({ ...legacy, scope: "organization", plans: [valid] })
+				.plans[0],
+		).toEqual(valid);
+		for (const option of [
+			{ scope: "user", plans: [valid] },
+			{ scope: "both", plans: [valid] },
+			{ provider: "polar", plans: [{ ...plan, trialDays: 14 }] },
+			{ provider: "polar", plans: [{ ...plan, perSeat: true }] },
+			{
+				provider: "commet",
+				features: ["reports"],
+				plans: [{ ...plan, entitlements: ["reports"] }],
+			},
+			{ plans: [{ ...plan, entitlements: ["a", "a"] }] },
+			{ plans: [{ ...plan, entitlements: ["bad code"] }] },
+			{
+				plans: [
+					{
+						...plan,
+						entitlements: Array.from({ length: 33 }, (_, i) => "f" + i),
+					},
+				],
+			},
+			...[0, 91, -1, 1.5].map((trialDays) => ({
+				plans: [{ ...plan, trialDays }],
+			})),
+		])
+			expect(
+				tenantSettings.safeParse({
+					...legacy,
+					scope: "organization",
+					...option,
+				}).success,
+			).toBe(false);
+	});
+
+	it("offers included features on fresh subscriptions only across every provider", () => {
+		for (const provider of providers) {
+			const config = configFor(provider);
+			config.settings.plans[0]!.entitlements = ["reports"];
+			const account = {
+				...customer,
+				product,
+				status: "active",
+				checkedAt: new Date(),
+			};
+			expect(customerState(config, account, false)).toMatchObject({
+				active: true,
+				entitlements: ["reports"],
+			});
+			for (const override of [
+				{ product: "removed" },
+				{ status: "past_due" },
+				{ periodEnd: new Date(1) },
+				{ trialEnd: new Date(1) },
+				{ checkedAt: null },
+				{ checkedAt: new Date(1) },
+			])
+				expect(
+					customerState(config, { ...account, ...override }, false),
+				).toMatchObject({ active: false, entitlements: [], plan: null });
+		}
+	});
+
+	it("requires valid Stripe trial evidence and licensed quantities and never submits an empty seat checkout", async () => {
+		const config = configFor("stripe");
+		config.settings.scope = "organization";
+		config.settings.plans[0]!.perSeat = true;
+		const account = { ...customer, customerId: "cus" };
+		const http = vi.fn<typeof fetch>();
+		vi.stubGlobal("fetch", http);
+		for (const quantity of [undefined, 0, 2.5, 1_000_001])
+			await expect(
+				startCheckout(
+					config,
+					account,
+					product,
+					"owner@example.com",
+					"https://app.example",
+					"key",
+					quantity,
+				),
+			).rejects.toMatchObject({ statusCode: 409 });
+		expect(http).not.toHaveBeenCalled();
+		const basePrice = {
+			id: product,
+			active: true,
+			livemode: false,
+			type: "recurring",
+			recurring: { usage_type: "licensed" },
+			billing_scheme: "per_unit",
+			transform_quantity: null,
+		};
+		for (const override of [
+			{ transform_quantity: { divide_by: 2 } },
+			{ active: false },
+			{ id: "other" },
+			{ billing_scheme: "tiered" },
+			{ recurring: { usage_type: "metered" } },
+		]) {
+			http.mockResolvedValueOnce(Response.json({ ...basePrice, ...override }));
+			await expect(
+				startCheckout(
+					config,
+					account,
+					product,
+					"owner@example.com",
+					"https://app.example",
+					"key",
+					2,
+				),
+			).rejects.toMatchObject({ statusCode: 409 });
+			expect(http.mock.calls.at(-1)?.[0]).toBe(
+				"https://api.stripe.com/v1/prices/product",
+			);
+			expect(http.mock.calls.at(-1)?.[1]?.method).toBe("GET");
+		}
+		for (const [trialEnd, quantity, usage, status] of [
+			[undefined, 2, "licensed", "unconfirmed_trial"],
+			[1, 2, "licensed", "trial_ended"],
+			[timestamp, undefined, "licensed", "insufficient_seats"],
+			[timestamp, 1.5, "licensed", "insufficient_seats"],
+			[timestamp, 2, "metered", "insufficient_seats"],
+			[timestamp, 1, "licensed", "insufficient_seats"],
+			[timestamp, 2, "licensed", "active"],
+		] as const) {
+			http.mockResolvedValueOnce(
+				Response.json({
+					data: [
+						{
+							id: "sub",
+							customer: "cus",
+							livemode: false,
+							status: "trialing",
+							trial_end: trialEnd,
+							items: {
+								data: [
+									{
+										quantity,
+										current_period_end: timestamp,
+										price: { ...basePrice, recurring: { usage_type: usage } },
+									},
+								],
+							},
+						},
+					],
+				}),
+			);
+			const snapshot = await reconcile(config, account);
+			expect(
+				customerState(
+					config,
+					{ ...account, ...snapshot, checkedAt: new Date() },
+					true,
+					2,
+				),
+			).toMatchObject({
+				active: status === "active",
+				status,
+				canCheckout: false,
+			});
+		}
+	});
+
 	it.each(
 		providers,
 	)("creates a hosted %s checkout, resolves a mapped plan and opens the matching portal", async (provider) => {

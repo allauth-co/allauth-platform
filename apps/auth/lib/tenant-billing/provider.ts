@@ -1,6 +1,7 @@
 import { httpError } from "../http-error";
 import type { ActiveIntegration } from "./configuration";
 import { digest } from "./configuration";
+import type { SubscriptionPlan } from "./settings";
 
 export interface Customer {
 	reference: string;
@@ -10,6 +11,8 @@ export interface Customer {
 	checkoutUntil: Date | null;
 	product: string | null;
 	periodEnd: Date | null;
+	trialEnd?: Date | null;
+	purchasedSeats?: number | null;
 	status: string;
 	checkedAt: Date | null;
 }
@@ -152,6 +155,23 @@ function transport(config: ActiveIntegration) {
 	};
 }
 
+/** Only a first checkout for this Stripe billing subject may advertise a trial. */
+export function introductoryTrial(plan: SubscriptionPlan, account?: Customer) {
+	return account?.checkoutId || account?.customerId || account?.subscriptionId
+		? undefined
+		: plan.trialDays;
+}
+
+function seatPrice(value: unknown) {
+	const price = fields(value);
+	return (
+		price.type === "recurring" &&
+		fields(price.recurring).usage_type === "licensed" &&
+		price.billing_scheme === "per_unit" &&
+		price.transform_quantity === null
+	);
+}
+
 /** Create one checkout for an administrator-mapped plan and the selected, locally authorized customer. */
 export async function startCheckout(
 	config: ActiveIntegration,
@@ -160,7 +180,10 @@ export async function startCheckout(
 	email: string,
 	returnUrl: string,
 	key: string,
+	requiredSeats?: number,
 ) {
+	const plan = config.settings.plans.find((item) => item.product === product);
+	if (!plan) throw httpError("BAD_REQUEST");
 	const call = transport(config);
 	const ref = account.reference;
 	let customerId = account.customerId;
@@ -169,6 +192,29 @@ export async function startCheckout(
 	let url: unknown;
 	switch (config.provider) {
 		case "stripe": {
+			const quantity = plan.perSeat ? requiredSeats : 1;
+			if (
+				!quantity ||
+				!Number.isSafeInteger(quantity) ||
+				quantity < 1 ||
+				quantity > 1_000_000
+			)
+				throw httpError("CONFLICT", {
+					message: "Check organisation membership before starting checkout.",
+				});
+			if (plan.perSeat) {
+				const price = await call("/prices/" + encodeURIComponent(product));
+				if (
+					price?.id !== product ||
+					price.active !== true ||
+					price.livemode !== config.live ||
+					!seatPrice(price)
+				)
+					throw httpError("CONFLICT", {
+						message: "Select an active Stripe price billed per licensed seat.",
+					});
+			}
+			const trialDays = introductoryTrial(plan, account);
 			customerId ??= required(
 				(
 					await call("/customers", {
@@ -183,7 +229,11 @@ export async function startCheckout(
 					mode: "subscription",
 					customer: customerId,
 					"line_items[0][price]": product,
-					"line_items[0][quantity]": 1,
+					"line_items[0][quantity]": quantity,
+					...(trialDays && {
+						"subscription_data[trial_period_days]": trialDays,
+						payment_method_collection: "always",
+					}),
 					success_url: returnUrl,
 					cancel_url: returnUrl,
 					client_reference_id: ref,
@@ -356,6 +406,8 @@ export interface Snapshot {
 	product: string | null;
 	status: string;
 	periodEnd: Date | null;
+	trialEnd?: Date | null;
+	purchasedSeats?: number | null;
 }
 /** Resolve entitlement from current provider data. Event payloads and browser returns grant nothing. */
 export async function reconcile(
@@ -376,12 +428,38 @@ export async function reconcile(
 			subscriptions = list(result.data).map((s) => {
 				if (identifier(s.customer) !== customerId || s.livemode !== config.live)
 					return unavailable();
-				const item = list(fields(s.items).data)[0];
+				const items = list(fields(s.items).data);
+				const item = items[0];
+				const quantity = item?.quantity;
+				const licensed =
+					items.length === 1 &&
+					fields(s.items).has_more !== true &&
+					seatPrice(item?.price);
+				const trialEnd =
+					s.status === "trialing" &&
+					typeof s.trial_end === "number" &&
+					Number.isSafeInteger(s.trial_end) &&
+					s.trial_end > 0 &&
+					s.trial_end < 1e11
+						? timestamp(s.trial_end)
+						: null;
 				return {
 					id: s.id,
-					status: s.status,
+					status:
+						s.status === "trialing" && !trialEnd
+							? "unconfirmed_trial"
+							: s.status,
 					product: item?.price,
 					end: item?.current_period_end ?? s.current_period_end,
+					trialEnd,
+					purchasedSeats:
+						licensed &&
+						typeof quantity === "number" &&
+						Number.isSafeInteger(quantity) &&
+						quantity >= 1 &&
+						quantity <= 1_000_000
+							? quantity
+							: null,
 				};
 			});
 			break;
@@ -511,18 +589,28 @@ export async function reconcile(
 			periodEnd: null,
 		};
 	const product = required(selected.product);
-	const periodEnd = timestamp(selected.end);
+	const trialEnd = selected.trialEnd instanceof Date ? selected.trialEnd : null;
+	const paidThrough = timestamp(selected.end);
+	const periodEnd =
+		trialEnd && (!paidThrough || trialEnd < paidThrough)
+			? trialEnd
+			: paidThrough;
 	let status = required(selected.status);
 	if (active(selected)) status = catalog.has(product) ? "active" : "unmapped";
 	if (status === "cancelled") status = "canceled";
 	if (periodEnd && periodEnd.valueOf() <= Date.now() && status === "active")
-		status = "expired";
+		status = trialEnd ? "trial_ended" : "expired";
 	return {
 		customerId,
 		subscriptionId: required(selected.id),
 		product,
 		status,
 		periodEnd,
+		trialEnd,
+		purchasedSeats:
+			typeof selected.purchasedSeats === "number"
+				? selected.purchasedSeats
+				: null,
 	};
 }
 
