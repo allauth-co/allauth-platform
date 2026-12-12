@@ -11,13 +11,18 @@ ENV LEFTHOOK=0
 ENV AUTH_RUNTIME=node
 WORKDIR /app
 
-RUN corepack enable && corepack prepare pnpm@11.1.1 --activate
+# Node 25+ omits Corepack. Pin the build tool to the service's packageManager.
+ADD --checksum=sha256:05b282d06332295c736f0b20c8bdf185325bf1bca682c91ed81154a3c6851cc0 https://registry.npmjs.org/pnpm/-/pnpm-11.1.1.tgz /tmp/pnpm.tgz
+RUN mkdir -p "$PNPM_HOME" \
+    && tar -xzf /tmp/pnpm.tgz -C "$PNPM_HOME" --strip-components=1 \
+    && ln -s "$PNPM_HOME/bin/pnpm.mjs" "$PNPM_HOME/pnpm"
 
 COPY LICENSE.md THIRD_PARTY_NOTICES.md ./
 COPY apps/auth/package.json apps/auth/pnpm-lock.yaml apps/auth/pnpm-workspace.yaml ./apps/auth/
 COPY apps/auth/patches ./apps/auth/patches
 WORKDIR /app/apps/auth
-RUN pnpm install --frozen-lockfile --store-dir=/pnpm/store
+RUN node -e 'require("node:assert/strict").equal(require("./package.json").packageManager, "pnpm@" + require("/pnpm/package.json").version)' \
+    && pnpm install --frozen-lockfile --store-dir=/pnpm/store
 # Next bundles these packages for the app. The standalone writer command loads them directly.
 RUN mkdir -p /operator-node-modules/zod /operator-node-modules/@xmldom/xmldom \
     && cp -aL node_modules/zod/. /operator-node-modules/zod/ \
