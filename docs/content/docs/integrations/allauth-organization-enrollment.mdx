@@ -69,3 +69,20 @@ The workspace console uses `POST /api/admin/projects/{slug}/organization-policy`
 | `define` | Project-wide `name` and `roles` using the object shown above. |
 | `assign` | `organizationId` and `roleSet`. Use `null` to unassign. |
 | `grant` | `organizationId`, current `roleSet`, `memberId` and `role`. Use `null` for the role to revoke. |
+
+## Work in different organisations across tabs
+
+Use the organisation ID from the current page to bind the browser client to that
+page. Create a new binding when the route changes. React and framework-neutral
+JavaScript clients both support this method.
+
+```ts
+const team = client.organization.forTab(organizationId);
+const members = await team.listMembers({ limit: 25 });
+const check = await team.hasPermission({ project: ["write"] });
+```
+
+The binding also supports `getMemberRole`, `profile`, `listInvitations`, `listRoles`
+and `listTeams`. Each request includes the explicit ID. It leaves the session-wide
+active organisation alone. For writes, pass the same ID explicitly and check
+permissions on the server for the actual resource. Reload after an account switch.

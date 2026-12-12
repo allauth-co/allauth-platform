@@ -1334,7 +1334,39 @@ export function createBrowserClient(
 				{ newEmail: string; otp: string }
 			>("email-otp/change-email"),
 		},
-		organization,
+		organization: {
+			...organization,
+			/** Bind reads to one tab's organisation without changing the session's active organisation. */
+			forTab(organizationId: string) {
+				if (
+					typeof organizationId !== "string" ||
+					!organizationId.trim() ||
+					organizationId.trim() !== organizationId
+				)
+					throw new TypeError("Provide an explicit organization ID.");
+				const query = { organizationId };
+				return Object.freeze({
+					organizationId,
+					getMemberRole: () => organization.getActiveMemberRole({ query }),
+					hasPermission: (permissions: AllAuthPermissions) =>
+						organization.hasPermission({ organizationId, permissions }),
+					profile: () => organization.enrollment.profile(organizationId),
+					listMembers: ({
+						limit,
+						offset,
+					}: {
+						limit?: number;
+						offset?: number;
+					} = {}) =>
+						organization.listMembers({
+							query: { organizationId, limit, offset },
+						}),
+					listTeams: () => organization.listTeams({ query }),
+					listRoles: () => organization.listRoles({ query }),
+					listInvitations: () => organization.listInvitations({ query }),
+				});
+			},
+		},
 		twoFactor: {
 			enable: post<
 				{ method: string; totpURI: string; backupCodes: string[] },
