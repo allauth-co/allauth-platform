@@ -26,7 +26,7 @@ vi.mock("@tanstack/react-query", () => ({
 						version: 0,
 						policy: { ...defaultAuthPolicy },
 						providers: { email: true },
-						capabilities: {},
+						capabilities: { sms: true },
 						updatedAt: null,
 					},
 		isPending: false,
@@ -138,6 +138,8 @@ it("keeps account controls project-only and sends the selected policy with its v
 	await render("project-a");
 	await click("Account security");
 	for (const label of [
+		"Sign up with SMS",
+		"Use SMS as a second factor",
 		"Set up MFA at sign-in",
 		"Choose an organization",
 		"Lock repeated password failures",
@@ -179,6 +181,7 @@ it("keeps account controls project-only and sends the selected policy with its v
 		policy: {
 			...defaultAuthPolicy,
 			sessionTasks: { requireMfaEnrollment: true, selectOrganization: true },
+			phoneAuthentication: { phoneSignUp: true, smsSecondFactor: true },
 			accountSecurity: {
 				passwordLockout: {
 					maxFailures: 5,

@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import * as z from "zod";
 import type { AuthPolicy } from "../auth-policy/policy";
+import type { ManagedOptions } from "../managed/phone";
+import { checkBoundSms } from "../managed/phone-proof";
 import { credentialCookiePrefix } from "./credential-realm";
 import type { LegacyMfaKeys } from "./legacy-mfa-record";
 import { createOwnedRealmMfaEnrollment } from "./owned-mfa-enrollment";
@@ -25,6 +27,8 @@ interface Task {
 	selectOrganization: boolean;
 	organizationId: string | null;
 	enrollMfa: boolean;
+	smsDigest?: string | null;
+	smsVerified?: boolean;
 	factorDigest: string | null;
 	attempts: number;
 	expiresAt: Date;
@@ -38,6 +42,10 @@ const commands = {
 	}),
 	"start-mfa": z.strictObject({ password: z.string().max(128).optional() }),
 	"verify-mfa": z.strictObject({ code: z.string().regex(/^\d{6}$/) }),
+	"verify-sms": z.strictObject({
+		id: z.uuid(),
+		code: z.string().regex(/^\d{4,10}$/),
+	}),
 	cancel: z.strictObject({}),
 };
 type Command = keyof typeof commands;
@@ -63,7 +71,7 @@ const invalid = () =>
 		},
 		400,
 	);
-const required = (task: "select-organization" | "enroll-mfa") =>
+const required = (task: "select-organization" | "enroll-mfa" | "verify-sms") =>
 	({ sessionTaskRedirect: true, task }) as const;
 
 /** A pending proof is an expiring, account-bound challenge. No session row exists until every step succeeds. */
@@ -71,6 +79,8 @@ export function createProjectSessionTasks(options: {
 	project: { slug: string; schemaName: string };
 	store: Store;
 	policy: NonNullable<AuthPolicy["sessionTasks"]>;
+	smsSecondFactor: boolean;
+	services?: ManagedOptions;
 	origin: string;
 	secure: boolean;
 	issuer: string;
@@ -94,6 +104,22 @@ export function createProjectSessionTasks(options: {
 	): Promise<{ session: ProjectSession; user: object; headers: Headers }>;
 }) {
 	const { store, policy } = options;
+	async function linkedPhone(client: PoolClient, user: ProjectUser) {
+		if (
+			!options.smsSecondFactor ||
+			user.twoFactorEnabled ||
+			user.directoryManaged
+		)
+			return null;
+		return (
+			(
+				await client.query<{ digest: string; suffix: string }>(
+					'SELECT digest,suffix FROM "allauthPhone" WHERE "userId"=$1 FOR SHARE',
+					[user.id],
+				)
+			).rows[0] ?? null
+		);
+	}
 	async function begin(
 		client: PoolClient,
 		user: ProjectUser,
@@ -101,6 +127,7 @@ export function createProjectSessionTasks(options: {
 		rememberMe: boolean,
 		path: string,
 		callback?: string,
+		phoneProved = false,
 	) {
 		if (user.isAnonymous) return null;
 		const enroll = Boolean(
@@ -115,7 +142,9 @@ export function createProjectSessionTasks(options: {
 					)
 				).rowCount,
 		);
-		if (!enroll && !choose) return null;
+		const phone = await linkedPhone(client, user);
+		const sms = Boolean(phone && !phoneProved);
+		if (!enroll && !choose && !sms) return null;
 		if (!user.emailVerified)
 			return reply(
 				{
@@ -148,10 +177,17 @@ export function createProjectSessionTasks(options: {
 				lifetime,
 			],
 		);
+		if (phone)
+			await client.query(
+				'UPDATE "allauthSessionTask" SET "smsDigest"=$2,"smsVerified"=$3 WHERE digest=$1',
+				[digest(nonce), phone.digest, phoneProved],
+			);
 		const headers = new Headers();
 		options.clearPrimary(headers);
 		options.writeCookie(headers, nonce, lifetime);
-		const next = required(choose ? "select-organization" : "enroll-mfa");
+		const next = required(
+			sms ? "verify-sms" : choose ? "select-organization" : "enroll-mfa",
+		);
 		await store.recordEvent(client, {
 			type: "auth.session-task-required",
 			outcome: "success",
@@ -205,6 +241,16 @@ export function createProjectSessionTasks(options: {
 		if (!input.success) return invalid();
 		const key = digest(token);
 		const caller = request.headers.get("origin");
+		const consumeSms =
+			operation === "verify-sms" && options.smsSecondFactor && options.services
+				? await checkBoundSms(
+						{ ...options.services, store },
+						"second-factor",
+						caller,
+						key,
+						commands["verify-sms"].parse(input.data),
+					)
+				: null;
 		return store.transaction(async (client) => {
 			const owner = await client.query<{ userId: string }>(
 				`SELECT "userId" FROM "allauthSessionTask" WHERE digest=$1 AND origin=$2 AND "expiresAt">clock_timestamp()`,
@@ -259,6 +305,35 @@ export function createProjectSessionTasks(options: {
 			)
 				return expired();
 			const choosing = task.selectOrganization && !task.organizationId;
+			const phone = await linkedPhone(client, user);
+			if ((task.smsDigest ?? null) !== (phone?.digest ?? null))
+				return expired();
+			const sms = phone && !task.smsVerified;
+			if (sms) {
+				if (operation === "status")
+					return reply({ ...required("verify-sms"), suffix: phone.suffix });
+				if (operation !== "verify-sms") return invalid();
+				if (!consumeSms || !(await consumeSms(client, user.id, phone.digest)))
+					return reply(
+						{
+							code: "INVALID_CODE",
+							message: "The SMS code is invalid or expired.",
+						},
+						400,
+					);
+				await client.query(
+					'UPDATE "allauthSessionTask" SET "smsVerified"=true WHERE digest=$1',
+					[key],
+				);
+				await store.recordEvent(client, {
+					type: "auth.sms-factor-verified",
+					outcome: "success",
+					userId: user.id,
+					metadata: { path: task.path },
+				});
+				if (choosing) return organizations(client, user.id, 0);
+				if (task.enrollMfa) return nextFactor(client, user.id);
+			} else if (operation === "verify-sms") return invalid();
 			if (operation === "status")
 				return choosing
 					? organizations(
@@ -309,7 +384,7 @@ export function createProjectSessionTasks(options: {
 				});
 				return result;
 			};
-			if (operation === "select-organization") {
+			if (operation === "select-organization" || operation === "verify-sms") {
 				if (!task.enrollMfa) {
 					const { session, user: profile, headers } = await issue(user);
 					return reply({ session, user: profile }, 200, headers);

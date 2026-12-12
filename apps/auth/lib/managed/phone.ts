@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import * as z from "zod";
 import type { AuthEnvironment } from "../configuration";
@@ -10,6 +10,8 @@ import type {
 } from "../projects/owned-project-engine-store";
 import { admitOwnedProjectNativeRoute } from "../projects/owned-project-native-admission";
 import { recordDelivery } from "./delivery";
+import type { PhoneAccess } from "./phone-proof";
+import { checkBoundSms, phoneBinding } from "./phone-proof";
 import {
 	approveVerification,
 	providerReadiness,
@@ -24,6 +26,7 @@ export const phonePaths = new Set([
 	"/phone-number/remove",
 	"/phone-number/send-otp",
 	"/phone-number/verify",
+	"/phone-number/confirm-sign-up",
 	"/sign-in/phone-number",
 ]);
 
@@ -35,6 +38,7 @@ type Services = {
 export type ManagedOptions = Omit<Services, "store">;
 type Browser = { token: string; user: ProjectUser; session: ProjectSession };
 type PhoneRequest = Services & {
+	access?: PhoneAccess;
 	request: Request;
 	path: string;
 	body: unknown;
@@ -46,7 +50,7 @@ type PhoneRequest = Services & {
 const sendInput = z
 	.object({
 		phone: z.string().regex(/^\+[1-9]\d{7,14}$/),
-		purpose: z.enum(["enroll", "sign-in"]),
+		purpose: z.enum(["enroll", "sign-in", "sign-up", "second-factor"]),
 	})
 	.strict();
 const proofInput = z
@@ -151,6 +155,30 @@ async function send(input: PhoneRequest, origin: string, version: number) {
 			400,
 		);
 	const { phone, purpose } = parsed.data;
+	const access = input.access;
+	const signup = purpose === "sign-up";
+	const second = purpose === "second-factor";
+	if (
+		(signup && !access?.phoneSignUp) ||
+		(second && (!access?.smsSecondFactor || !access.taskBinding)) ||
+		(purpose === "sign-in" && access?.smsSecondFactor)
+	)
+		return unavailable();
+	// Verify can reuse the same provider reference on a resend. Keep that
+	// reference bound to the original browser without resetting its attempts.
+	const nonce = signup
+		? (access?.signupNonce ?? randomBytes(32).toString("base64url"))
+		: null;
+	const binding = nonce
+		? phoneBinding(nonce)
+		: second
+			? access?.taskBinding
+			: null;
+	const result = () => {
+		const response = reply({ id });
+		if (nonce) access?.writeSignup(response.headers, nonce);
+		return response;
+	};
 	const digestOf = (values: string[]) =>
 		createHmac("sha256", signingSecret)
 			.update(JSON.stringify(["allauth-phone-v1", scope.realmId, ...values]))
@@ -190,15 +218,24 @@ async function send(input: PhoneRequest, origin: string, version: number) {
 			return prior
 				? null
 				: { userId: account.user.id, sessionId: account.session.id };
+		if (signup) return prior ? null : { userId: null, sessionId: null };
 		if (!prior || !eligible(await store.lockUser(tx, prior.userId)))
 			return null;
+		if (second) {
+			const match = await tx.query(
+				`SELECT 1 FROM "allauthSessionTask" WHERE digest=$1 AND "userId"=$2 AND origin=$3
+				AND "smsDigest"=$4 AND NOT "smsVerified" AND "expiresAt">clock_timestamp()`,
+				[binding, prior.userId, origin, digest],
+			);
+			if (!match.rowCount) return null;
+		}
 		return { userId: prior.userId, sessionId: null };
 	});
 	if (target instanceof Response) return target;
 	const blocked = await checkChallenge(input, request, "sms");
 	if (blocked) return blocked;
 	// Don't create an identity, charge the workspace or disclose registration for an unknown number.
-	if (!target) return reply({ id });
+	if (!target) return result();
 	const denied = await reserve(input, "sms", version);
 	if (denied) return denied;
 	const sid = await sendVerification(env, phone).catch(() => null);
@@ -212,19 +249,34 @@ async function send(input: PhoneRequest, origin: string, version: number) {
 		if (!sid) return;
 		const { userId, sessionId } = target;
 		const context = digestOf([
-			userId,
+			userId ?? "",
 			sessionId ?? "",
 			digest,
 			origin,
 			String(version),
+			...(binding ? [purpose, binding] : []),
 		]);
-		const binding = await tx.query(
+		const reservation = await tx.query(
 			`INSERT INTO public."allauthVerificationBinding" AS v (id,context,"expiresAt")
 			VALUES ($1,$2,now()+interval '24 hours') ON CONFLICT (id) DO UPDATE SET "expiresAt"=EXCLUDED."expiresAt"
 			WHERE v.context=EXCLUDED.context`,
 			[createHash("sha256").update(sid).digest("hex"), context],
 		);
-		if (!binding.rowCount) return;
+		if (!reservation.rowCount) return;
+		if (binding) {
+			await tx.query(
+				`DELETE FROM "allauthPhoneProof" WHERE id IN (SELECT id FROM "allauthPhoneProof" WHERE "expiresAt"<=clock_timestamp() LIMIT 50 FOR UPDATE SKIP LOCKED)`,
+			);
+			await tx.query(
+				`INSERT INTO "allauthPhoneProof" AS active (id,purpose,"userId",binding,digest,suffix,sid,origin,version,"expiresAt")
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '5 minutes')
+				ON CONFLICT (purpose,binding) DO UPDATE SET id=EXCLUDED.id,sid=EXCLUDED.sid,version=EXCLUDED.version,
+				digest=EXCLUDED.digest,suffix=EXCLUDED.suffix,origin=EXCLUDED.origin,"confirmedAt"=NULL,
+				attempts=CASE WHEN active.sid=EXCLUDED.sid THEN active.attempts ELSE 0 END,"expiresAt"=EXCLUDED."expiresAt"`,
+				[id, purpose, userId, binding, digest, suffix, sid, origin, version],
+			);
+			return;
+		}
 		await tx.query(
 			`INSERT INTO "allauthPhoneChallenge" (id,"userId","sessionId",digest,suffix,sid,origin,version,"expiresAt")
 			SELECT $1,id,$3,$4,$5,$6,$7,$8,now()+interval '5 minutes' FROM "user" WHERE id=$2
@@ -234,7 +286,7 @@ async function send(input: PhoneRequest, origin: string, version: number) {
 		);
 	});
 	if (!sid && purpose === "enroll") return unavailable();
-	return reply({ id });
+	return result();
 }
 
 async function verify(input: PhoneRequest, origin: string, version: number) {
@@ -321,6 +373,22 @@ export async function handlePhone(input: PhoneRequest) {
 		readServicePolicy(tx, scope.realmId),
 	);
 	const ready = providerReadiness(env);
+	if (path === "/sign-in/phone-number" && input.access?.smsSecondFactor)
+		return unavailable();
+	if (path === "/phone-number/confirm-sign-up") {
+		const proof = proofInput.safeParse(input.body);
+		if (!input.access?.phoneSignUp || !proof.success) return invalid();
+		const consume = await checkBoundSms(
+			input,
+			"sign-up",
+			origin,
+			phoneBinding(input.access.signupNonce),
+			proof.data,
+		);
+		if (!consume || !(await store.transaction((tx) => consume(tx))))
+			return invalid();
+		return reply({ verified: true });
+	}
 	if (status)
 		return store.transaction(async (tx) => {
 			const browser = await input.current(tx);
@@ -337,12 +405,15 @@ export async function handlePhone(input: PhoneRequest) {
 				policy.sms || policy.challenge
 					? await serviceUsage(tx, env, scope.workspaceId)
 					: null;
+			const sms =
+				policy.sms &&
+				ready.sms &&
+				!!usage?.sms.available &&
+				(!policy.challenge || (ready.challenge && usage.challenge.available));
 			return reply({
-				sms:
-					policy.sms &&
-					ready.sms &&
-					!!usage?.sms.available &&
-					(!policy.challenge || (ready.challenge && usage.challenge.available)),
+				...(input.access?.smsSecondFactor && { smsSecondFactor: true }),
+				...(input.access?.phoneSignUp && sms && { phoneSignUp: true }),
+				sms,
 				suffix: suffix ?? null,
 				challenge: policy.challenge,
 				siteKey:
@@ -361,6 +432,15 @@ export async function handlePhone(input: PhoneRequest) {
 				'DELETE FROM "allauthPhone" WHERE "userId"=$1',
 				[userId],
 			);
+			if (removed.rowCount && input.access?.smsSecondFactor) {
+				await tx.query(
+					'DELETE FROM "allauthSessionTask" WHERE "userId"=$1 AND "smsDigest" IS NOT NULL',
+					[userId],
+				);
+				await tx.query('DELETE FROM "allauthPhoneProof" WHERE "userId"=$1', [
+					userId,
+				]);
+			}
 			if (removed.rowCount)
 				await store.recordEvent(tx, {
 					type: "auth.phone-removed",

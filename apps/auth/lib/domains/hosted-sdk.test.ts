@@ -1362,6 +1362,7 @@ it("permits same-origin session task POSTs and exposes enrollment material only 
 		"select-organization",
 		"start-mfa",
 		"verify-mfa",
+		"verify-sms",
 		"cancel",
 	]) {
 		const path = "session-tasks/" + action;
@@ -1394,7 +1395,7 @@ it("permits same-origin session task POSTs and exposes enrollment material only 
 	).toEqual({ twoFactorRedirect: true, twoFactorMethods: ["session-task"] });
 });
 
-it("permits only same-origin account POSTs for reauthentication and device trust", async () => {
+it("permits only same-origin POSTs for account security and phone registration", async () => {
 	verifiedFixture();
 	gateway.dispatch.mockImplementation(async () =>
 		Response.json({ verified: true, password: "private", secret: "private" }),
@@ -1403,6 +1404,8 @@ it("permits only same-origin account POSTs for reauthentication and device trust
 		"session/devices",
 		"session/forget-device",
 		"session/reverify",
+		"sign-up/phone-number",
+		"phone-number/confirm-sign-up",
 	]) {
 		expect((await GET(request(endpoint))).status).toBe(404);
 		const bearer = request(endpoint, "POST", { origin, body: {} });

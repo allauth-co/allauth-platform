@@ -103,7 +103,19 @@ function ScopedConfiguration({
 	const invalidSupportCallback =
 		!!policy?.supportAccess &&
 		!supportCallbackSchema.safeParse(policy.supportAccess.callbackUrl).success;
+	const phone = policy?.phoneAuthentication ?? {
+		phoneSignUp: false,
+		smsSecondFactor: false,
+	};
+	const phoneAvailable = !!(
+		policy?.requireEmailVerification &&
+		data?.providers.email &&
+		data.capabilities.sms
+	);
 	const invalidAccountSecurity =
+		((phone.smsSecondFactor || phone.phoneSignUp) && !phoneAvailable) ||
+		(phone.phoneSignUp &&
+			(!policy?.signUpEnabled || policy.mfaMode === "required")) ||
 		(Boolean(
 			policy?.sessionTasks?.requireMfaEnrollment ||
 				policy?.sessionTasks?.selectOrganization,
@@ -543,6 +555,47 @@ function ScopedConfiguration({
 							)}
 							{tab === "Account security" && project && (
 								<>
+									<div className="console-card mb-6">
+										<div className="console-card-heading">
+											<div>
+												<h2>Phone verification</h2>
+												<p>
+													Enable SMS, email delivery and verified email
+													addresses first. Check your monthly SMS allowance
+													before requiring codes.
+												</p>
+											</div>
+										</div>
+										<Setting
+											title="Sign up with SMS"
+											description="New users prove their phone number, then enter a separate email code. Existing accounts must sign in first."
+											checked={phone.phoneSignUp}
+											disabled={
+												busy ||
+												(!phone.phoneSignUp &&
+													(!phoneAvailable ||
+														!policy.signUpEnabled ||
+														policy.mfaMode === "required"))
+											}
+											onChange={(phoneSignUp) =>
+												change("phoneAuthentication", { ...phone, phoneSignUp })
+											}
+										/>
+										<Setting
+											title="Use SMS as a second factor"
+											description="Require an extra code for accounts with a verified phone and no authenticator. This turns off SMS-only sign-in. If messages are unavailable, affected users cannot finish sign-in."
+											checked={phone.smsSecondFactor}
+											disabled={
+												busy || (!phoneAvailable && !phone.smsSecondFactor)
+											}
+											onChange={(smsSecondFactor) =>
+												change("phoneAuthentication", {
+													...phone,
+													smsSecondFactor,
+												})
+											}
+										/>
+									</div>
 									<div className="console-card mb-6">
 										<div className="console-card-heading">
 											<div>

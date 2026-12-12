@@ -5,6 +5,8 @@ import type { AllAuthPublicBranding } from "@/sdk/branding";
 import { publicBranding } from "@/sdk/branding";
 export interface Configuration {
 	sms?: boolean;
+	phoneSignUp?: boolean;
+	smsSecondFactor?: boolean;
 	botChallenge?: boolean;
 	oidcLabel?: string;
 	oauthPopup?: boolean;

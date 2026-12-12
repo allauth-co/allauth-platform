@@ -12,6 +12,7 @@ import {
 } from "vitest";
 import { createProjectEngineStore } from "../projects/owned-project-engine-store";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { checkChallenge, handlePhone } from "./phone";
 import { defaultBudget, defaultPolicy } from "./policy";
 import {
@@ -43,13 +44,7 @@ describe.skipIf(!existsSync(marker))(
 		let store: ReturnType<typeof createProjectEngineStore>;
 		beforeAll(async () => {
 			const fixture = JSON.parse(readFileSync(marker, "utf8"));
-			const url = new URL(fixture.DATABASE_URL);
-			if (
-				fixture.container !== "allauth-production-test-20261007" ||
-				url.hostname !== "127.0.0.1" ||
-				url.port !== "55445"
-			)
-				throw new Error("Isolated PostgreSQL fixture required");
+			const url = projectPostgresFixture(fixture);
 			admin = new Pool({ connectionString: url.href });
 			await admin.query('CREATE DATABASE "' + name + '"');
 			url.pathname = "/" + name;

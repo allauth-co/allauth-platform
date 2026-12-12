@@ -82,6 +82,7 @@ const tables = [
 	"allauthOrganizationProfile",
 	"allauthPhone",
 	"allauthPhoneChallenge",
+	"allauthPhoneProof",
 	"allauthDelivery",
 	"allauthTravel",
 	"allauthRegistration",

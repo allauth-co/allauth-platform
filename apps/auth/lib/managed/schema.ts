@@ -13,7 +13,15 @@ const challenge = {
 };
 
 /** Browser operations shared between the platform issuer and managed tenant issuers. */
-export function phoneOperations(cookie: string) {
+export function phoneOperations(
+	cookie: string,
+	settings?: { phoneSignUp: boolean; smsSecondFactor: boolean },
+) {
+	const purposes = [
+		"enroll",
+		settings?.smsSecondFactor ? "second-factor" : "sign-in",
+	];
+	if (settings?.phoneSignUp) purposes.push("sign-up");
 	function operation(
 		operationId: string,
 		summary: string,
@@ -26,6 +34,15 @@ export function phoneOperations(cookie: string) {
 				summary,
 				security: signedIn ? [{ [cookie]: [] }] : [],
 				...(operationId === "sendSms" && { parameters: [challenge] }),
+				...(operationId === "registerWithPhone" && {
+					parameters: [
+						{
+							...challenge,
+							description:
+								"Required when bot checks are enabled. Use a fresh Turnstile token for the register action.",
+						},
+					],
+				}),
 				requestBody: {
 					required: true,
 					content: {
@@ -63,14 +80,14 @@ export function phoneOperations(cookie: string) {
 		),
 		"/phone-number/send-otp": operation(
 			"sendSms",
-			"Request SMS for sign-in or enrolment on a recent verified session",
+			"Request an SMS code for a supported purpose",
 			{
 				phone: {
 					type: "string",
 					pattern: "^\\+[1-9][0-9]{7,14}$",
 					writeOnly: true,
 				},
-				purpose: { type: "string", enum: ["enroll", "sign-in"] },
+				purpose: { type: "string", enum: purposes },
 			},
 		),
 		"/phone-number/verify": operation(
@@ -85,10 +102,36 @@ export function phoneOperations(cookie: string) {
 			{},
 			true,
 		),
-		"/sign-in/phone-number": operation(
-			"phoneLogin",
-			"Sign in with a previously verified phone and continue MFA",
-			proof,
-		),
+		...(settings?.phoneSignUp && {
+			"/phone-number/confirm-sign-up": operation(
+				"confirmSignUpPhone",
+				"Verify a registration phone in the original browser",
+				proof,
+			),
+			"/sign-up/phone-number": operation(
+				"registerWithPhone",
+				"Create a new account with a confirmed phone and an email code in the original browser",
+				{
+					id,
+					name: { type: "string", maxLength: 256 },
+					email: { type: "string", format: "email", maxLength: 320 },
+					otp: { type: "string", pattern: "^[0-9]{6}$", writeOnly: true },
+				},
+			),
+		}),
+		...(settings?.smsSecondFactor && {
+			"/session-tasks/verify-sms": operation(
+				"verifySmsFactor",
+				"Continue a pending sign-in using the original task cookie and SMS code",
+				proof,
+			),
+		}),
+		...(!settings?.smsSecondFactor && {
+			"/sign-in/phone-number": operation(
+				"phoneLogin",
+				"Sign in with a previously verified phone and continue MFA",
+				proof,
+			),
+		}),
 	};
 }

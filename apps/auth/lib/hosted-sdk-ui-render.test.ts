@@ -774,6 +774,52 @@ async function submit(container: HTMLElement) {
 	);
 }
 
+it("offers phone registration only after accepting the configured project terms", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const fetcher = vi.fn(async (url: string) => {
+		if (url === basePath + "/registration/accept")
+			return Response.json({ accepted: true });
+		if (url === basePath + "/phone-number/status")
+			return Response.json({ sms: true, phoneSignUp: true, challenge: false });
+		return Response.json({
+			emailPassword: true,
+			google: false,
+			organizations: true,
+			twoFactor: true,
+			signUpEnabled: true,
+			phoneSignUp: true,
+			sms: true,
+		});
+	});
+	vi.stubGlobal("fetch", fetcher);
+	const terms = { version: "v2", url: "https://example.org/terms" };
+	const container = await renderHostedAuth(
+		"signUp",
+		destination,
+		false,
+		undefined,
+		true,
+		undefined,
+		{ mode: "open", terms },
+	);
+	expect(container.textContent).not.toContain("Sign up with SMS");
+	expect(fetcher.mock.calls.map(([url]) => url)).not.toContain(
+		basePath + "/phone-number/status",
+	);
+	await act(async () =>
+		container.querySelector<HTMLInputElement>('[type="checkbox"]')!.click(),
+	);
+	await act(async () => container.querySelector("button")!.click());
+	const button = [...container.querySelectorAll("button")].find(
+		(item) => item.textContent === "Sign up with SMS",
+	);
+	expect(button).toBeDefined();
+	await act(async () => button!.click());
+	expect(container.querySelector('input[type="tel"]')).not.toBeNull();
+	expect(container.querySelector('input[type="password"]')).toBeNull();
+	expect(native.signUp).not.toHaveBeenCalled();
+});
+
 it("keeps waitlist requests separate from terms acceptance and profile creation", async () => {
 	const terms = { version: "v1", url: "https://example.org/terms" };
 	const post = hostedRequests((path) =>
