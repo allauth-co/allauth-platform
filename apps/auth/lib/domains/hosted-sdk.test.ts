@@ -272,6 +272,22 @@ describe("hosted SDK transport", () => {
 		expect(gateway.withPortalAuthEngine).not.toHaveBeenCalled();
 	});
 
+	it("confines profile email operations to browser sessions on the accounts domain", async () => {
+		verifiedFixture();
+		gateway.dispatch.mockImplementation(async () =>
+			Response.json({ ok: true }),
+		);
+		expect((await GET(request("profile/emails"))).status).toBe(200);
+		for (const path of ["profile/emails/request", "profile/emails/verify"]) {
+			expect((await GET(request(path))).status).toBe(404);
+			expect((await POST(request(path, "POST", { origin }))).status).toBe(200);
+			const bearer = request(path, "POST", { origin });
+			bearer.headers.set("authorization", "Bearer blocked");
+			expect((await POST(bearer)).status).toBe(403);
+		}
+		verifiedFixture(id, "frontend-api");
+		expect((await GET(request("profile/emails"))).status).toBe(403);
+	});
 	it("confines registration posts, challenge tokens and terms cookies to the hosted realm", async () => {
 		verifiedFixture();
 		for (const path of ["registration/accept", "registration/request"]) {

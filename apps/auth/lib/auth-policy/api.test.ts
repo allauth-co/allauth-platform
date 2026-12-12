@@ -143,15 +143,13 @@ describe("configuration console authority and admission", () => {
 			policy: { ...defaultAuthPolicy, registration },
 		});
 		const update = { version: 0, policy: defaultAuthPolicy };
+		const save = async (body: object) =>
+			(await (await state.request("PATCH", body)).json()) as ReturnType<
+				typeof defaultStoredAuthPolicy
+			>;
+		expect((await save(update)).policy.registration).toEqual(registration);
 		expect(
-			(await (await state.request("PATCH", update)).json()).policy.registration,
-		).toEqual(registration);
-		expect(
-			(
-				await (
-					await state.request("PATCH", { ...update, clearRegistration: true })
-				).json()
-			).policy.registration,
+			(await save({ ...update, clearRegistration: true })).policy.registration,
 		).toBeUndefined();
 		await expect(
 			state.request("PATCH", {
@@ -190,6 +188,45 @@ describe("configuration console authority and admission", () => {
 			statusCode: 400,
 		});
 		expect(state.update).toHaveBeenCalledOnce();
+	});
+	it("requires verified email delivery and preserves opted-in profile addresses on older writes", async () => {
+		const policy = {
+			...defaultAuthPolicy,
+			accountSecurity: { profileEmails: true },
+		};
+		const save = async (next: typeof defaultAuthPolicy) =>
+			(await (
+				await state.request("PATCH", { version: 0, policy: next })
+			).json()) as ReturnType<typeof defaultStoredAuthPolicy>;
+		const stored = await save(policy);
+		expect(stored.policy.accountSecurity?.profileEmails).toBe(true);
+		state.read.mockResolvedValue(stored);
+		expect(
+			(
+				await save({
+					...defaultAuthPolicy,
+					accountSecurity: { idleSeconds: 600 },
+				})
+			).policy.accountSecurity,
+		).toEqual({ idleSeconds: 600, profileEmails: true });
+		await expect(
+			save({ ...policy, requireEmailVerification: false }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		state.providers.mockReturnValue({
+			email: false,
+			google: true,
+			github: false,
+			microsoft: false,
+		});
+		await expect(save(policy)).rejects.toMatchObject({ statusCode: 400 });
+		expect(
+			(
+				await save({
+					...defaultAuthPolicy,
+					accountSecurity: { profileEmails: false },
+				})
+			).policy.accountSecurity?.profileEmails,
+		).toBe(false);
 	});
 	it("accepts bounded project account controls, preserves them on legacy updates and permits explicit removal", async () => {
 		const accountSecurity = {

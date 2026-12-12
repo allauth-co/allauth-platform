@@ -19,6 +19,7 @@ export interface Configuration {
 	emailPassword?: boolean;
 	signUpEnabled?: boolean;
 	emailVerificationRequired?: boolean;
+	profileEmails?: boolean;
 	passwordPolicy?: PasswordPolicy;
 	enterpriseSSO: boolean;
 	apiKeys: boolean;

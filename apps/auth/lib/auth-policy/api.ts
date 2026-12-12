@@ -121,12 +121,21 @@ async function configurationResponse(
 		if (
 			scope.type === "project" &&
 			(!input.policy.accountSecurity ||
+				input.policy.accountSecurity.profileEmails === undefined ||
 				(!input.policy.registration && !input.clearRegistration))
 		) {
 			// A legacy settings editor omits policies it does not yet understand.
 			const existing = (await dependencies.read(scope.id)).policy;
 			if (existing.accountSecurity && !input.policy.accountSecurity)
 				input.policy.accountSecurity = existing.accountSecurity;
+			if (
+				existing.accountSecurity?.profileEmails &&
+				input.policy.accountSecurity?.profileEmails === undefined
+			)
+				input.policy.accountSecurity = {
+					...input.policy.accountSecurity,
+					profileEmails: true,
+				};
 			if (
 				existing.registration &&
 				!input.policy.registration &&
@@ -140,6 +149,14 @@ async function configurationResponse(
 				input.policy.registration = existing.registration;
 			}
 		}
+		if (
+			input.policy.accountSecurity?.profileEmails &&
+			(!input.policy.requireEmailVerification || !providers.email)
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Additional verified addresses require email delivery and required email verification.",
+			});
 		if (
 			input.policy.accountSecurity?.verifyNewDevices &&
 			(!input.policy.requireEmailVerification ||

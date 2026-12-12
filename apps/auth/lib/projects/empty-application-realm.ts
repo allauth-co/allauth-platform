@@ -87,6 +87,8 @@ const tables = [
 	"allauthRegistration",
 	"allauthRegistrationAcceptance",
 	"allauthJwtTemplateSettings",
+	"allauthProfileEmail",
+	"allauthProfileEmailChallenge",
 ];
 const triggers = [
 	"enqueueAllauthWebhookEvent",
@@ -100,6 +102,7 @@ const triggers = [
 	"allauth_clear_organization_requests",
 	"allauth_track_organization_membership",
 	"allauth_retire_agent_tasks",
+	"allauth_guard_profile_email",
 ];
 
 function realm(project: Project) {
