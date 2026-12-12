@@ -2527,6 +2527,56 @@ describe.skipIf(!existsSync(fixturePath))(
 				});
 			}, 30000);
 
+			/** @see ../../app/api/health/route.ts */
+			it("protects each explicitly deployed environment even after a clean removal preview", async () => {
+				const { owner, workspaceId, first, applicationId, provision } =
+					await setup("deployed-empty");
+				const second = await provision("development", applicationId);
+				const target = { workspaceId, applicationId };
+				const preview = (extra: Record<string, string>) =>
+					previewApplicationRemoval(owner.principal, target, {
+						...env,
+						...extra,
+					});
+				const initial = await preview({});
+				expect(initial.blocked).toBeNull();
+				const approval = {
+					confirmation: "Example",
+					revision: initial.revision,
+				};
+				for (const [name, value] of [
+					["PRODUCTION_REVISIONS", JSON.stringify({ [first.id]: 0 })],
+					["DEVELOPMENT_REVISIONS", JSON.stringify({ [second.id]: 0 })],
+					["PRODUCTION_AGENT_BRIDGE_IDS", first.id],
+					["DEVELOPMENT_AGENT_BRIDGE_IDS", `${randomUUID()}, ${second.id}`],
+					["PROTECTED_REVISIONS", JSON.stringify({ [second.id]: 1 })],
+					["PROTECTED_AGENT_BRIDGE_IDS", second.id],
+					["INTERNAL_ID", first.id],
+					["AGENT_BRIDGE_ID", second.id],
+					["DEVELOPMENT_REVISIONS", "{invalid"],
+					["PRODUCTION_AGENT_BRIDGE_IDS", "invalid"],
+				] as const) {
+					const selection = { [`ALLAUTH_PROJECT_ENGINE_${name}`]: value };
+					expect((await preview(selection)).blocked, name).toBeTruthy();
+					await expect(
+						removeUnusedApplication(owner.principal, target, approval, {
+							...env,
+							...selection,
+						}),
+					).rejects.toMatchObject({ statusCode: 409 });
+				}
+				const other = {
+					ALLAUTH_PROJECT_ENGINE_PRODUCTION_REVISIONS: JSON.stringify({
+						[randomUUID()]: 0,
+					}),
+				};
+				expect((await preview(other)).blocked).toBeNull();
+				await removeUnusedApplication(owner.principal, target, approval, {
+					...env,
+					...other,
+				});
+			}, 30000);
+
 			/** @see ../../../../docs/content/docs/integrations/allauth-managed-organizations.mdx */
 			it("requires a dedicated live credential for managed writes and protects the provisioned realm from removal", async () => {
 				const {

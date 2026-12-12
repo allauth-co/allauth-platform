@@ -40,7 +40,9 @@ Workspace Team and Settings support permission-checked membership, roles,
 pending invitations and renaming. Only an owner or platform administrator can
 change ownership or delete an empty workspace; the last owner is protected.
 An invitation is stored for the recipient's verified email and appears when
-they sign in to AllAuth. This workflow does not send an invitation email.
+they sign in to AllAuth. AllAuth attempts delivery after saving the invitation.
+If the provider rejects it, the team can retry after one minute. Provider
+acceptance does not guarantee inbox delivery.
 Default self-service limits are three owned workspaces, five applications per
 workspace, two environments per application, 50 members and 20 pending
 invitations; invitations expire after seven days. The server publishes effective
@@ -65,15 +67,15 @@ Project auth base path: `https://allauth.co/api/projects/<slug>/auth`.
 
 Open the selected environment's `/admin/setup-guide` for server variables,
 integration snippets and the SDK download. For a new Next.js application,
-install the [AllAuth React SDK 2.0.0 archive](https://allauth.co/sdk/allauth-react-2.0.0.tgz)
+install the [AllAuth React SDK 2.1.0 archive](https://allauth.co/sdk/allauth-react-2.1.0.tgz)
 and its icon peer.
 
 ```sh
-pnpm add https://allauth.co/sdk/allauth-react-2.0.0.tgz lucide-react@0.575.0
+pnpm add https://allauth.co/sdk/allauth-react-2.1.0.tgz lucide-react@0.575.0
 ```
 
 Use compatible React and React DOM versions from the
-[SDK package manifest](https://github.com/allauth-co/allauth-sdk/blob/v2.0.0/packages/react/package.json)
+[SDK package manifest](https://github.com/allauth-co/allauth-sdk/blob/v2.1.0/packages/react/package.json)
 and Next.js 15 or later for the Next.js adapter. The SDK uses a first-party AllAuth
 client and UI with no Better Auth package dependencies. Add
 `transpilePackages: ["@allauth/react"]` to the consuming Next.js configuration
@@ -82,12 +84,12 @@ from the app layout. Theme the components with CSS variables or their
 `className` and `style` props.
 
 The [SDK quickstart](https://allauth.co/sdk/quickstart) has the full setup.
-To package from source, check out the [v2.0.0 SDK tag](https://github.com/allauth-co/allauth-sdk/tree/v2.0.0)
+To package from source, check out the [v2.1.0 SDK tag](https://github.com/allauth-co/allauth-sdk/tree/v2.1.0)
 and run `pnpm --dir packages/react pack` from the SDK repository.
 Existing portable components keep their imports and signed proxy configuration.
 If you use the v1 registry provider or custom client methods, follow the
 [SDK v2 upgrade guide](./sdk/UI_UPGRADE.md). Review the
-[v2.0.0 release and checksum](https://github.com/allauth-co/allauth-sdk/releases/tag/v2.0.0).
+[v2.1.0 release and checksum](https://github.com/allauth-co/allauth-sdk/releases/tag/v2.1.0).
 [Earlier SDK archives](https://allauth.co/sdk) remain available to existing apps.
 
 Create `app/api/allauth/[...all]/route.ts` in the consuming app:
@@ -254,7 +256,9 @@ available.
 complete page. Profile changes update the native name/avatar and refresh the
 session without leaving the current app screen. Connected accounts show their
 actual provider IDs; an `allauth` broker identity is labelled **AllAuth**.
-Unsupported phone and multiple-email controls are not displayed.
+When SMS is enabled, existing users can verify a phone in account security.
+See [SMS sign-in and bot challenges](../../docs/content/docs/integrations/allauth-managed-services.mdx)
+for provider settings and limits. Multiple-email controls are unavailable.
 
 `OrganizationProfile` accepts `organizationId`, `view="general" | "members"`,
 `embedded`, `onUpdated`, `onDeleted` and `onLeft`. Its matching
