@@ -3,10 +3,10 @@ import { agentHostJSON as json } from "./owned-project-agent-enrollment";
 import { parseOwnedAgentStoredJSON } from "./owned-project-agent-grants";
 import {
 	agentMachineAudience,
-	agentMachineProblem as problem,
 	authorizeOwnedAgentHostRead,
 	decodeAgentMachineJWT,
 	invalidAgentJWT,
+	agentMachineProblem as problem,
 } from "./owned-project-agent-machine";
 import {
 	authorizeOwnedActiveAgent,
@@ -75,6 +75,8 @@ export async function readOwnedAgentSession(
 	);
 	if (principal instanceof Response) return principal;
 	const { agent, hostUserId } = principal;
+	// Task-only identities must use the consent-bound projection for profile reads.
+	if (agent.allauthTaskOnly) return noAgentSession();
 	const userId = agent.userId ?? hostUserId;
 	const {
 		rows: [user],

@@ -1282,3 +1282,43 @@ describe("hosted SDK transport", () => {
 		});
 	});
 });
+
+it("exposes only the account owner's agent task review and decisions through the browser gateway", async () => {
+	verifiedFixture();
+	gateway.dispatch.mockImplementation(async () =>
+		Response.json({ status: "pending" }),
+	);
+	expect((await GET(request("agent/tasks"))).status).toBe(200);
+	for (const action of ["decide", "revoke"]) {
+		const req = request("agent/tasks/" + action, "POST", {
+			origin,
+			body: { task_id: "fixture" },
+		});
+		expect((await POST(req)).status).toBe(200);
+	}
+	const bearer = request("agent/tasks");
+	bearer.headers.set("authorization", "Bearer fixture");
+	expect((await GET(bearer)).status).toBe(403);
+	expect(
+		(
+			await POST(
+				request("agent/tasks/decide", "POST", {
+					origin: "https://wrong.example",
+					body: {},
+				}),
+			)
+		).status,
+	).toBe(403);
+	for (const endpoint of [
+		"agent/register",
+		"agent/tasks/status",
+		"capability/execute",
+		"agent/request-capability",
+	]) {
+		expect(
+			(await POST(request(endpoint, "POST", { origin, body: {} }))).status,
+		).toBe(404);
+	}
+	verifiedFixture(id, "frontend-api");
+	expect((await GET(request("agent/tasks"))).status).toBe(403);
+});

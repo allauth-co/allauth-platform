@@ -1,11 +1,12 @@
 import type { PoolClient } from "pg";
 import * as z from "zod";
+import { taskCatalog } from "./agent-task-scopes";
 import { agentHostJSON as json } from "./owned-project-agent-enrollment";
 import {
 	agentMachineAudience,
-	agentMachineProblem as problem,
 	authorizeOwnedAgentHostRead,
 	decodeAgentMachineJWT,
+	agentMachineProblem as problem,
 } from "./owned-project-agent-machine";
 import {
 	authorizeOwnedActiveAgent,
@@ -33,7 +34,7 @@ function authenticationRequired(origin: string) {
 	);
 }
 
-/** Project fixtures expose the configured empty catalog only to a live machine principal. */
+/** Expose the explicit task catalog while keeping the default grant catalog empty. */
 export async function readOwnedAgentCatalog(
 	client: PoolClient,
 	request: Request,
@@ -87,6 +88,27 @@ export async function readOwnedAgentCatalog(
 		);
 		if (refreshed instanceof Response)
 			return authenticationRequired(url.origin);
+	}
+	if ("name" in input.data) {
+		const name = input.data.name;
+		const entry = taskCatalog.find((item) => item.name === name);
+		if (entry) return json(entry);
+	} else if (queryValue(url, "catalog") === "tasks") {
+		const { query = "", cursor = "0", limit = taskCatalog.length } = input.data;
+		if (
+			!/^[0-9]$/.test(cursor) ||
+			!Number.isInteger(limit) ||
+			limit < 1 ||
+			limit > 100
+		)
+			return problem(400, "invalid_query", "Invalid task catalog page.");
+		const matches = taskCatalog.filter((item) => item.name.includes(query));
+		const end = Number(cursor) + limit;
+		return json({
+			capabilities: matches.slice(Number(cursor), end),
+			has_more: end < matches.length,
+			...(end < matches.length ? { next_cursor: String(end) } : {}),
+		});
 	}
 	return "name" in input.data
 		? problem(

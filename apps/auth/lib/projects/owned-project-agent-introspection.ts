@@ -2,8 +2,8 @@ import type { PoolClient } from "pg";
 import * as z from "zod";
 import { hasRemoteAgentKeys } from "../features/helpers";
 import {
-	agentHostJSON as json,
 	invalidAgentBody,
+	agentHostJSON as json,
 } from "./owned-project-agent-enrollment";
 import {
 	agentMachineAudience,
@@ -17,6 +17,7 @@ export const agentIntrospectionPath = "/agent/introspect";
 const input = z.object({ token: z.string() });
 
 type Agent = {
+	allauthTaskOnly: boolean;
 	id: string;
 	hostId: string;
 	userId: string | null;
@@ -70,7 +71,7 @@ export async function introspectOwnedProjectAgent(
 	const {
 		rows: [agent],
 	} = await client.query<Agent>(
-		`SELECT id,"hostId","userId","publicKey","jwksUrl",mode,"expiresAt" FROM "agent"
+		`SELECT id,"hostId","userId","publicKey","jwksUrl",mode,"expiresAt","allauthTaskOnly" FROM "agent"
 		 WHERE id=$1 AND "hostId"=$2 AND status='active' AND mode='delegated' FOR SHARE`,
 		[id, observed.hostId],
 	);
@@ -113,7 +114,7 @@ export async function introspectOwnedProjectAgent(
 		active: true,
 		agent_id: agent.id,
 		host_id: agent.hostId,
-		user_id: agent.userId,
+		user_id: agent.allauthTaskOnly ? null : agent.userId,
 		agent_capability_grants: claims.size
 			? grants.filter(({ capability }) => claims.has(capability))
 			: grants,

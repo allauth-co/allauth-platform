@@ -368,6 +368,7 @@ export function hostedSdkViewRequest(
 
 const getEndpoints = new Set([
 	"sdk/device-accounts",
+	"agent/tasks",
 	"sdk/config",
 	"get-session",
 	"api-key/list",
@@ -395,6 +396,8 @@ const postEndpoints = new Set([
 	"sdk/device-accounts/remove",
 	"registration/accept",
 	"registration/request",
+	"agent/tasks/decide",
+	"agent/tasks/revoke",
 	"phone-number/status",
 	"phone-number/send-otp",
 	"phone-number/verify",

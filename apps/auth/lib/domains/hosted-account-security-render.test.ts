@@ -486,3 +486,60 @@ it("retains the supplied security settings outside the verified preview", async 
 	expect(container.textContent).toBe("Native security settings");
 	expect(fetch).not.toHaveBeenCalled();
 });
+
+it("loads agent requests on demand and grants exactly the displayed actions before revocation", async () => {
+	const task_id = "ae612e26-9b5e-4f68-99ac-f088c4946280";
+	const capabilities = ["allauth.profile.read", "allauth.sessions.summary"];
+	let status = "pending";
+	const decisions: unknown[] = [];
+	let reads = 0;
+	const { container } = await render(async (path, request) => {
+		if (path === "agent/tasks") {
+			reads++;
+			return {
+				tasks: [
+					{
+						task_id,
+						status,
+						agent_id: "report-helper",
+						agent_name: "Reporting",
+						host_name: "My desktop",
+						reason: "Review my account activity",
+						capabilities,
+						executed: [],
+						expires_at: new Date(Date.now() + 60_000).toISOString(),
+					},
+				],
+				analytics: { pending: status === "pending" ? 1 : 0, executions: 0 },
+			};
+		}
+		if (path === "agent/tasks/decide" || path === "agent/tasks/revoke") {
+			decisions.push(await request.json());
+			status = path === "agent/tasks/revoke" ? "revoked" : "approved";
+			return { status };
+		}
+		return common(path);
+	});
+	await settled(() =>
+		expect(button(container, "Review agent tasks")).toBeTruthy(),
+	);
+	expect(reads).toBe(0);
+	await click(container, "Review agent tasks");
+	await settled(() =>
+		expect(container.textContent).toContain("Review my account activity"),
+	);
+	expect(container.textContent).toContain(
+		"Read your user ID and display name.",
+	);
+	expect(container.textContent).toContain(
+		"Count your active signed-in sessions.",
+	);
+	expect(container.textContent).not.toContain("your roles");
+	expect(decisions).toEqual([]);
+	await click(container, "Allow each action once");
+	await settled(() => expect(button(container, "Revoke access")).toBeTruthy());
+	expect(decisions).toEqual([{ task_id, capabilities, action: "approve" }]);
+	await click(container, "Revoke access");
+	await settled(() => expect(container.textContent).toContain("Revoked"));
+	expect(decisions[1]).toEqual({ task_id });
+});

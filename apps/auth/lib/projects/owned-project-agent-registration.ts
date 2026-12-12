@@ -23,6 +23,12 @@ import {
 	validAgentIdentifier,
 	verifyAgentMachineJWT,
 } from "./owned-project-agent-machine";
+import {
+	createAgentTask,
+	eligibleTaskOwner,
+	taskProofMatches,
+	taskRequest,
+} from "./owned-project-agent-tasks";
 
 const registrationPath = "/agent/register";
 const maxActiveAgents = 5;
@@ -136,7 +142,7 @@ export async function claimOwnedProjectAgent(
 	);
 }
 
-/** Register an owned delegated agent with an existing signed host and no executable grants. */
+/** An inline host may request review. Registration itself never grants task access. */
 export async function registerOwnedProjectAgent(
 	client: PoolClient,
 	request: Request,
@@ -219,8 +225,10 @@ export async function registerOwnedProjectAgent(
 			"agent_limit_reached",
 			"Maximum number of active agents per user reached",
 		);
+	const task = parsed.data.capabilities?.length ? taskRequest(body) : null;
 	if (
-		parsed.data.capabilities?.length ||
+		(parsed.data.capabilities?.length &&
+			(!task || parsed.data.force_approval)) ||
 		agentHostCapabilities(host.defaultCapabilities).length
 	)
 		return problem(
@@ -228,6 +236,16 @@ export async function registerOwnedProjectAgent(
 			"invalid_capabilities",
 			"One or more requested capability names don't exist or are blocked",
 		);
+	if (task) {
+		if (!taskProofMatches(request, registrationPath, body, proof, host.id))
+			return invalidAgentJWT();
+		if (!(await eligibleTaskOwner(client, host.userId, host.id)))
+			return problem(
+				403,
+				"owner_required",
+				"An eligible verified owner is required.",
+			);
+	}
 	const { rows: sameKey } = await client.query<{
 		id: string;
 		name: string;
@@ -242,7 +260,7 @@ export async function registerOwnedProjectAgent(
 			? displayText(parsed.data.binding_message, 500)
 			: undefined,
 	};
-	if (sameKey.length === 1 && sameKey[0].status === "pending") {
+	if (!task && sameKey.length === 1 && sameKey[0].status === "pending") {
 		if (host.status !== "active") return unsupported();
 		const pending = sameKey[0];
 		const target = {
@@ -312,6 +330,16 @@ export async function registerOwnedProjectAgent(
 		status: pending ? "pending" : "active",
 		agent_capability_grants: [],
 	};
+	if (task) {
+		await client.query(
+			'UPDATE "agent" SET "allauthTaskOnly"=true WHERE id=$1',
+			[id],
+		);
+		const pendingTask = await createAgentTask(client, id, host.userId, task);
+		if (!pendingTask)
+			throw new Error("The agent and its task must be registered together.");
+		return json({ ...result, task: pendingTask });
+	}
 	if (!pending) return json(result);
 	const approval = await writeOwnedAgentDeviceCode(client, request, {
 		agentId: id,
