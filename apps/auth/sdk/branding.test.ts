@@ -31,6 +31,29 @@ function contrast(first: string, second: string): number {
 }
 
 describe("public application branding", () => {
+	it("accepts only the public registration mode and safe versioned terms", () => {
+		const terms = { version: "v1", url: "https://app.example/terms" };
+		const registration = { mode: "waitlist", terms };
+		expect(
+			publicSDKConfiguration({
+				...flags,
+				registration: { ...registration, deny: ["private.example"] },
+			}).capabilities.registration,
+		).toEqual(registration);
+		for (const value of [
+			{ mode: "unexpected" },
+			{ mode: "waitlist", terms: { ...terms, version: "not valid" } },
+			...[
+				"javascript:alert(1)",
+				"https://a:b@example.com/terms",
+				"http://app.example/terms",
+				"https://app.example/t?key=value",
+			].map((url) => ({ mode: "invite-only", terms: { ...terms, url } })),
+		])
+			expect(() =>
+				publicSDKConfiguration({ ...flags, registration: value }),
+			).toThrow("Registration settings");
+	});
 	it("accepts centrally owned assets, normalizes colors and ignores unrelated/private fields", () => {
 		expect(
 			publicBranding({
