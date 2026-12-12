@@ -149,6 +149,7 @@ describe.skipIf(!existsSync(fixturePath))(
 						"005-free-plugins.sql",
 						"006-analytics.sql",
 						"016-invitation-import-provenance.sql",
+						"030-auth-methods.sql",
 					]) {
 						await client.query(
 							readFileSync(
@@ -159,6 +160,15 @@ describe.skipIf(!existsSync(fixturePath))(
 					}
 				}
 				await client.query("RESET search_path");
+				await client.query(
+					readFileSync(
+						new URL(
+							"../../migrations/029-managed-services.sql",
+							import.meta.url,
+						),
+						"utf8",
+					),
+				);
 			} finally {
 				client.release();
 			}
@@ -322,6 +332,108 @@ describe.skipIf(!existsSync(fixturePath))(
 				cookie: `${cookieName}=${encodeURIComponent(`${token}.${signature}`)}`,
 			};
 		}
+
+		it("keeps SMS inside its project and requires MFA with a single-use recovery code", async () => {
+			const scope = { realmId: randomUUID(), workspaceId: randomUUID() };
+			const env = {
+				ALLAUTH_DEPLOYMENT_MODE: "self-hosted",
+				ALLAUTH_TWILIO_ACCOUNT_SID: "AC" + "a".repeat(32),
+				ALLAUTH_TWILIO_VERIFY_SERVICE_SID: "VA" + "b".repeat(32),
+				ALLAUTH_TWILIO_AUTH_TOKEN: "fixture",
+			};
+			const realm = engine(schema, "203.0.113.231", {
+				managedServices: { scope, env },
+			});
+			const sibling = engine(otherSchema, "203.0.113.232", {
+				managedServices: { scope: { ...scope, realmId: randomUUID() }, env },
+			});
+			await database.query(
+				'INSERT INTO public."allauthServicePolicy" ("realmId",version,policy) VALUES ($1,1,$2)',
+				[scope.realmId, { sms: true, challenge: false, travel: false }],
+			);
+			const id = await seed("phone-mfa@fixture.example", { mfa: true });
+			const { cookie } = await legacySession(id, 600);
+			await database.query(
+				`INSERT INTO "${schema}"."twoFactor"(id,"userId",secret,"backupCodes",verified)
+				VALUES ($1,$2,$3,$4,true)`,
+				[
+					randomUUID(),
+					id,
+					await symmetricEncrypt({
+						key: signingSecret,
+						data: "fixture-secret",
+					}),
+					await symmetricEncrypt({
+						key: signingSecret,
+						data: '["safet-ycode"]',
+					}),
+				],
+			);
+			const provider = vi.fn(async (url: string, init: RequestInit) => {
+				const body = init.body as URLSearchParams;
+				expect(url).toMatch(/^https:\/\/verify\.twilio\.com\//);
+				return Response.json({
+					service_sid: env.ALLAUTH_TWILIO_VERIFY_SERVICE_SID,
+					sid:
+						body.get("VerificationSid") ??
+						"VE" + randomUUID().replaceAll("-", ""),
+					status: body.get("Code") === "123456" ? "approved" : "pending",
+				});
+			});
+			const data = { phone: "+12025550123", purpose: "sign-in" };
+			const send = async (enrol: boolean) => {
+				const response = await realm.dispatch(
+					request(
+						"/phone-number/send-otp",
+						enrol ? { ...data, purpose: "enroll" } : data,
+						enrol ? { cookie } : {},
+					),
+				);
+				expect(response.status).toBe(200);
+				return {
+					id: ((await response.json()) as { id: string }).id,
+					code: "123456",
+				};
+			};
+			vi.stubGlobal("fetch", provider);
+			try {
+				expect(
+					(await sibling.dispatch(request("/phone-number/send-otp", data)))
+						.status,
+				).toBe(403);
+				expect(provider).not.toHaveBeenCalled();
+				const linked = await realm.dispatch(
+					request("/phone-number/verify", await send(true), { cookie }),
+				);
+				expect(linked.status).toBe(200);
+				for (const expected of [200, 401]) {
+					const pending = await realm.dispatch(
+						request("/sign-in/phone-number", await send(false)),
+					);
+					expect(await pending.json()).toMatchObject({
+						twoFactorRedirect: true,
+					});
+					expect(cookies(pending)).not.toContain(".session_token");
+					const completed = await realm.dispatch(
+						request(
+							"/two-factor/verify-backup-code",
+							{ code: "safet-ycode" },
+							{ cookie: cookies(pending) },
+						),
+					);
+					expect(completed.status).toBe(expected);
+					if (expected === 200)
+						expect(
+							await nativeGetSession(
+								new Headers({ cookie: cookies(completed) }),
+							),
+						).toMatchObject({ user: { id } });
+					else expect(cookies(completed)).not.toContain(".session_token");
+				}
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
 
 		it("signs in through a realm alias using the same verified legacy account and cookie", async () => {
 			const primary = "alias-primary@fixture.example";
@@ -1572,6 +1684,9 @@ describe.skipIf(!existsSync(fixturePath))(
 			});
 			expect(JSON.stringify(signInValue)).not.toMatch(
 				/private|password|token|enrolledFactor/,
+			);
+			expect(signedIn.headers.getSetCookie()).toContain(
+				`__Secure-allauth_project_${slug}.last_used_login_method=email; Path=/; SameSite=Lax; Max-Age=2592000; Secure`,
 			);
 			expect(signedIn.headers.getSetCookie()[0]).toContain(
 				"HttpOnly; SameSite=Lax; Secure",

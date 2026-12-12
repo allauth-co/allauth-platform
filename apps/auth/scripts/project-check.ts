@@ -520,6 +520,18 @@ try {
 			message,
 			"Project verification must send only to the local email sink.",
 		);
+		const delivery = await projectDatabase(project).query(
+			`SELECT provider, recipient, status FROM "allauthDelivery" WHERE channel='email'`,
+		);
+		check(
+			delivery.rows.some(
+				(row) =>
+					row.provider === "resend" &&
+					row.recipient === "s***@e***" &&
+					row.status === "accepted",
+			),
+			"Each project must record its own provider acceptance with a masked recipient.",
+		);
 		const verificationURL = new URL(
 			message.text.match(/https?:\/\/[^\s<>]+\/verify-email\?[^\s<>]+/)?.[0] ||
 				"",

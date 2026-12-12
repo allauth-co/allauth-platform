@@ -12,10 +12,12 @@ export interface ConfigurationScope {
 	name: string;
 	slug?: string;
 	schemaName: string;
+	workspaceId?: string;
 	origins?: string[];
 	primaryOrigin?: string;
 }
 export interface ConfigurationProviders {
+	oidc?: boolean;
 	apple?: boolean;
 	google: boolean;
 	github: boolean;
@@ -23,6 +25,9 @@ export interface ConfigurationProviders {
 	email: boolean;
 }
 export interface ConfigurationDependencies {
+	capabilities?: (
+		scope: ConfigurationScope,
+	) => Promise<{ sms: boolean; challenge: boolean }>;
 	origin: string;
 	authorize: (
 		headers: Headers,
@@ -96,6 +101,7 @@ async function configurationResponse(
 	input?: ReturnType<typeof authPolicyUpdateSchema.parse>,
 ): Promise<Response> {
 	const providers = await dependencies.providers(scope);
+	const managed = await dependencies.capabilities?.(scope);
 	let stored: StoredAuthPolicy;
 	if (input) {
 		if (
@@ -163,7 +169,12 @@ async function configurationResponse(
 		);
 	} else if (method === "GET") stored = await dependencies.read(scope.id);
 	else throw httpError("METHOD_NOT_ALLOWED");
-	const { schemaName: _schemaName, origins: _origins, ...publicScope } = scope;
+	const {
+		schemaName: _schemaName,
+		origins: _origins,
+		workspaceId: _workspaceId,
+		...publicScope
+	} = scope;
 	return Response.json(
 		{
 			scope: publicScope,
@@ -174,7 +185,8 @@ async function configurationResponse(
 				twoFactor: true,
 				organizations: true,
 				enterpriseSSO: true,
-				sms: false,
+				sms: managed?.sms === true,
+				challenge: managed?.challenge === true,
 				requiredMFA: true,
 				requiredMFANeedsEnrollment: true,
 				verificationPolicyAppliesTo: "sign-in",

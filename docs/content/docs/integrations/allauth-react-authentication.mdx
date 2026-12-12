@@ -1,0 +1,64 @@
+---
+title: React sign-in and access hooks
+description: Add usernames, email codes, magic links or enterprise OIDC and read the signed-in user's organization and permissions.
+---
+
+Upgrade the React package and the app's same-origin proxy together. The methods and hooks below are available from both `@allauth/react` and `@allauth/react/ui`. Import `@allauth/react/styles.css` once in the application. Keep the project proxy secret in the server environment.
+
+## Choose sign-in methods
+
+Wrap the authentication pages in one `AllAuthProvider`. On the sign-in page, opt in to the methods configured for your project.
+
+```tsx
+"use client";
+
+import { AllAuthProvider, SignIn } from "@allauth/react";
+
+export function LoginPage() {
+  return (
+    <AllAuthProvider afterSignInUrl="/account">
+      <SignIn username emailOtp magicLink enterpriseSSO signUpUrl="/sign-up" />
+    </AllAuthProvider>
+  );
+}
+```
+
+For registration, render `<SignUp username emailOtp magicLink enterpriseSSO />` under the provider on the sign-up page. The new props default to false. The service controls whether users can create accounts. When registration is disabled, the sign-up component hides all methods. Users with existing accounts can still sign in.
+
+| Prop            | What to configure and test                                                                                                                                                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `username`      | Enable password sign-in. This adds an optional username on registration and accepts an email or username in the same field on sign-in. A username can contain 3–30 letters, digits, underscores or dots.                                                                                   |
+| `emailOtp`      | Configure email delivery and test with a controlled address. The form sends a six-digit code. Enter it in the same form and complete any required second factor.                                                                                                                           |
+| `magicLink`     | Use the primary registered app origin and the standard `/api/allauth` proxy. Implement `/account` and `/sign-in` in your app. The link returns to `/` when the requested destination is exactly `/`, or to `/account` otherwise. Errors and second-factor challenges return to `/sign-in`. |
+| `enterpriseSSO` | Configure enterprise OIDC for the user's domain. The option appears on the standard proxy when the service advertises `enterpriseSSO`. That flag indicates engine support. A provider must also match the submitted address.                                                               |
+
+Email codes and magic links expire after five minutes. A successful send request confirms acceptance only. After verifying an address, the service can create a new account when registration is enabled. For custom forms, use `client.emailOtp.sendVerificationOtp({ email, type: "sign-in" })` followed by `client.signIn.emailOtp({ email, otp })`, or `client.signIn.magicLink({ email, callbackURL, errorCallbackURL })` with the registered paths above. Handle errors and MFA before checking for a session.
+
+## Register the enterprise callback
+
+At the identity provider, register the exact callback `https://app.example/api/allauth/sso/callback/PROVIDER_ID`. Replace the example origin with the primary application origin for this environment and use its actual provider ID. Keep the callback reachable without a session. Preserve existing callback registrations for hosted integrations.
+
+For a custom button, call `client.signIn.sso({ email, callbackURL })` with an absolute return URL on the same app origin. The client posts to `sign-in/sso` through the signed proxy and follows the provider redirect. The proxy keeps the browser's state cookie on the app domain. The server checks the signed origin and binds the callback to the same provider and app through the one-time state. Use the hosted flow for SAML. A project-wide social OIDC button uses the separate [managed provider flow](./allauth-managed-oauth).
+
+## Read the session and access state
+
+Mount the following inside the provider. The session, user and permission hooks share the session request. Check permissions again on your server before carrying out a protected action.
+
+```tsx
+import { usePermission, useUser } from "@allauth/react";
+
+export function InviteLink() {
+  const { user, isSignedIn, error } = useUser();
+  const access = usePermission({ invitation: ["create"] });
+  if (error || access.error) return <span>Could not check access.</span>;
+  if (!isSignedIn || !user || !access.allowed) return null;
+  return <a href="/members/invite">Invite a member</a>;
+}
+```
+
+* `useSession()` returns `data`, `isSignedIn`, `isPending`, `isRefetching`, `error` and `refetch`. The signed-in flag is undefined during the initial read or on error. A successful read with no session sets it to false.
+* `useUser()` exposes the same status and a nullable `user`. The optional `publicMetadata` field is JSON. Validate the shape before using it. Keep secrets and access decisions on the server.
+* `useOrganization()`, `useMembership()` and `useOrganizationList()` expose the active organization, the current user's membership and their organizations in `data`, with loading, error and refresh state.
+* `usePermission(permissions, organizationId?)` defaults to the active organization and returns `allowed`, `isPending`, `error` and `refetch`. The hook hides a prior grant while it checks a new scope. Call `refetch()` after an out-of-band permission change.
+
+For [open managed organizations](./allauth-managed-organizations), obtain `client` from `useAllAuth()` and call `const { data, error } = await client.organization.joinManaged({ organizationId })` from a user action. The service checks the signed-in user and the join policy. On success, read `data?.member`. The organization list refreshes automatically. Call `client.organization.setActive({ organizationId })` separately when the user wants to switch to it.

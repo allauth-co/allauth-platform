@@ -439,6 +439,8 @@ it("waits for the verified account transport before loading organizations", asyn
 });
 
 it("edits the selected hosted organization and requires explicit confirmation to delete it", async () => {
+	const diagnostics = vi.spyOn(console, "error");
+	const billing = vi.fn();
 	let current = organization;
 	const permissions = vi.fn();
 	const check = vi.fn();
@@ -456,6 +458,9 @@ it("edits the selected hosted organization and requires explicit confirmation to
 			case "organization/has-permission":
 				permissions(await request.json());
 				return { success: true };
+			case "sdk/tenant-billing":
+				billing(await request.json());
+				return { enabled: false };
 			case "organization/check-slug":
 				check(await request.json());
 				return { status: true };
@@ -488,18 +493,25 @@ it("edits the selected hosted organization and requires explicit confirmation to
 	expect(
 		container.querySelector('a[aria-current="page"]')?.getAttribute("href"),
 	).toBe("/organization/settings");
+	expect(diagnostics.mock.calls.flat().join(" ")).not.toMatch(
+		/two children with the same key/,
+	);
+	expect(billing).toHaveBeenCalledExactlyOnceWith({
+		action: "state",
+		organizationId: organization.id,
+	});
 	const [name, slug] = [...container.querySelectorAll("input")];
 	expect(name!.value).toBe(organization.name);
 	await act(async () => {
 		setInput(name!, "Operations Group");
 		setInput(slug!, "Operations Group");
 	});
-	await vi.waitFor(async () => {
-		await act(
-			async () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
-		);
-		expect(check).toHaveBeenCalledExactlyOnceWith({ slug: "operations-group" });
-	});
+	// Flush the slug debounce and the resulting query notification in separate turns.
+	await act(
+		async () => new Promise<void>((resolve) => setTimeout(resolve, 510)),
+	);
+	await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+	expect(check).toHaveBeenCalledExactlyOnceWith({ slug: "operations-group" });
 	await act(async () => {
 		container
 			.querySelector("form")!
@@ -537,6 +549,7 @@ it("preserves read-only organization settings and native errors from the leave c
 		if (path === "get-session") return session;
 		if (path === "organization/get-full-organization") return organization;
 		if (path === "organization/has-permission") return { success: false };
+		if (path === "sdk/tenant-billing") return { enabled: false };
 		expect(path).toBe("organization/leave");
 		leave(await request.json());
 		return Response.json(
@@ -865,13 +878,13 @@ it("manages hosted people, multi-role membership and invitation actions in the s
 		}
 	});
 	const container = await render("people");
-	await vi.waitFor(async () => {
+	for (let i = 0; i < 10 && !container.textContent?.includes(team.name); i++) {
 		await act(
 			async () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
 		);
-		expect(teamLookup).toHaveBeenCalledWith(teammate.userId);
-		expect(container.textContent).toContain(team.name);
-	});
+	}
+	expect(teamLookup).toHaveBeenCalledWith(teammate.userId);
+	expect(container.textContent).toContain(team.name);
 	const leave = [...container.querySelectorAll("button")].find(
 		(button) => button.textContent === "Leave organization",
 	)!;

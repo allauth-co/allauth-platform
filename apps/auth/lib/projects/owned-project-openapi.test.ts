@@ -58,3 +58,24 @@ it("describes only documented browser operations supported by the project candid
 	])
 		expect(json).not.toContain(internal);
 });
+
+it("describes the optional phone lifecycle and keeps enrolment separate from login", () => {
+	const schema = ownedProjectOpenApi({
+		serverURL: "https://app.example/api/auth",
+		cookieName: "session_token",
+		managedServices: true,
+	});
+	for (const path of [
+		"/phone-number/status",
+		"/phone-number/send-otp",
+		"/phone-number/verify",
+		"/phone-number/remove",
+		"/sign-in/phone-number",
+	])
+		expect(schema.paths).toHaveProperty([path, "post"]);
+	expect(schema.paths["/phone-number/verify"]?.post.security).toEqual([
+		{ sessionCookie: [] },
+	]);
+	expect(schema.paths["/sign-in/phone-number"]?.post.security).toEqual([]);
+	expect(schema.paths).not.toHaveProperty(["/phone-number/reset-password"]);
+});

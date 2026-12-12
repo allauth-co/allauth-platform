@@ -1,6 +1,6 @@
 <!-- cspell:words organisation organisations -->
 
-# AllAuth React SDK 2.0.0 candidate
+# AllAuth React SDK 2.1.0
 
 The first-party React client uses the application's same-origin AllAuth proxy.
 Install the versioned archive and use compatible React and React DOM versions
@@ -8,8 +8,20 @@ and the declared `lucide-react` peer. The Next.js peer is required for the
 `@allauth/react/next` adapter. Import `@allauth/react/styles.css` in your app.
 See [Upgrade from SDK v1](UI_UPGRADE.md) for changes to the optional UI entry.
 
-The v2 source is a release candidate. For published versions, use the
+For published versions, use the
 [AllAuth SDK downloads](https://allauth.co/sdk).
+
+## Optional integrations
+
+Use the matching server and same-origin Next.js proxy before enabling these options. The service advertises optional capabilities for each environment. If you pass capabilities manually, synchronize `sms`, `phoneSettings`, `botChallenge`, `tenantBilling` and the provider settings with that environment. Published archives retain their original behavior.
+
+- `SignIn` and `SignUp` accept opt-in `username`, `emailOtp`, `magicLink` and `enterpriseSSO`. Use the primary application origin and standard `/api/allauth` proxy for email links and enterprise OIDC. Register the app's `/api/allauth/sso/callback/PROVIDER_ID` with the identity provider. Keep SAML on the hosted flow.
+- `useSession`, `useUser`, `useOrganization`, `useMembership`, `useOrganizationList` and `usePermission` share the provider client. Recheck permissions on the server. For verified users, `client.organization.joinManaged({ organizationId })` joins an open managed organization. See `docs/content/docs/integrations/allauth-react-authentication.mdx`.
+- `SignIn` and the security section of the account UI include SMS sign-in and enrolment. Custom screens can import `PhoneSignIn` and `PhoneSettings` from `@allauth/react`. Pass the proxy base path to both. In the `complete` callback, continue MFA if `twoFactorRedirect` is true. Confirm a fresh session before granting access.
+- `SignUp` handles Turnstile for email registration. In a custom form, call `useRegistrationChallenge(basePath, enabled)`, render `field`, honour `blocked`, include `fetchOptions` in `signUp.email` and call `reset()` after each submission. Send a separate challenge for SMS. Keep an alternative sign-in method available.
+- Connected account buttons support a managed OpenID Connect provider and optional popup sign-in. The billing controls use the environment’s selected provider, plans and billing audience. Only owners can manage organisation billing.
+
+See the platform guides `docs/content/docs/integrations/allauth-managed-services.mdx`, `allauth-managed-oauth.mdx` and `allauth-tenant-billing.mdx` for setup and rollout.
 
 ## Existing integrations
 
@@ -26,7 +38,7 @@ AllAuth's service-side session-check resilience fix works with existing SDK vers
 SDK 1.4.2 refines the native account dialog and preserves profile editing after a successful save. Account actions continue to use native AllAuth sessions and the selected environment's policy.
 `UserButton variant="avatar" managementMode="modal"` accepts an optional async `onProfileUpdated` callback after the native profile has been saved and the session refreshed. Use this callback to synchronize the application's own member profile. The SDK owns the dialog, forms, security actions and responsive layout.
 
-The working 1.4.0 candidate aligns signup with the selected environment's registration and email
+SDK 1.4.0 aligns signup with the selected environment's registration and email
 verification policy. The optional `signUpEnabled` and
 `emailVerificationRequired` capability flags hide disabled registration and
 route completed signups to sign-in when verification is explicitly disabled.
@@ -40,7 +52,7 @@ Configure the rules in User & authentication → Email & password for the select
 application environment. This release also preserves
 checked local return destinations through native authentication and recovery.
 
-The working candidate also accepts the optional `googleProvider` capability:
+SDK 1.4.0 also accepts the optional `googleProvider` capability:
 `"google"` selects the environment's direct Google client, `"allauth"` selects
 the shared broker, and `null` accompanies `google: false`. Sign-in and signup
 use that exact provider while preserving callback and MFA behavior. Older servers
@@ -141,7 +153,7 @@ same-origin proxy along with the SDK to allow native permission and role routes.
 
 ## Connected-app support
 
-The 1.4.0 candidate supports an explicit handoff from an existing console support
+SDK 1.4.0 supports an explicit handoff from an existing console support
 session. Enable `supportAccess: { enabled: true, basePath: "/api/allauth" }` in
 `createAllAuthProxy`, and add `supportAccess` to your shared `AllAuthProvider`.
 The server option accepts an optional fixed local

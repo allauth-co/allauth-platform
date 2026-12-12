@@ -69,7 +69,9 @@ async function setup() {
 			email: true,
 		}),
 	);
+	const capabilities = vi.fn(async () => ({ sms: false, challenge: false }));
 	const handler = configurationHandler({
+		capabilities,
 		origin,
 		authorize: async (headers) => {
 			const current = await fixture.auth.api.getSession({
@@ -108,6 +110,7 @@ async function setup() {
 		);
 	return {
 		fixture,
+		capabilities,
 		context,
 		userId: signUp.user.id,
 		cookie,
@@ -125,6 +128,14 @@ describe("configuration console authority and admission", () => {
 	let state: Awaited<ReturnType<typeof setup>>;
 	beforeEach(async () => {
 		state = await setup();
+	});
+	it("reports the selected realm's live managed capabilities", async () => {
+		state.capabilities.mockResolvedValue({ sms: true, challenge: true });
+		const document = await (await state.request()).json();
+		expect(document).toMatchObject({
+			capabilities: { sms: true, challenge: true },
+		});
+		expect(state.capabilities).toHaveBeenCalledWith(scope);
 	});
 	it("uses fresh platform-cookie authority and projects only credential-free capabilities", async () => {
 		const response = await state.request();

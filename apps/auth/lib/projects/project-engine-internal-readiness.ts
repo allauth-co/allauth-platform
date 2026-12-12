@@ -55,16 +55,17 @@ async function verifyProjectTransports(
 			setting(env, "ALLAUTH_DEPLOYMENT_MODE") === "self-hosted" &&
 			setting(env, "CLOUDFLARE_SAAS_READY") !== "true" &&
 			custom.length === 0;
-		const hosted = directOnly
-			? []
-			: [
-					{ kind: "accounts", hostname: new URL(managed.accounts).hostname },
-					{
-						kind: "frontend-api",
-						hostname: new URL(managed.frontendApi).hostname,
-					},
-					...custom,
-				];
+		const hosted =
+			directOnly || !managed
+				? custom
+				: [
+						{ kind: "accounts", hostname: new URL(managed.accounts).hostname },
+						{
+							kind: "frontend-api",
+							hostname: new URL(managed.frontendApi).hostname,
+						},
+						...custom,
+					];
 		const bindings = await Promise.all(
 			hosted.map(async ({ kind, hostname }) => {
 				const binding = await resolveHostedBinding(hostname, env);

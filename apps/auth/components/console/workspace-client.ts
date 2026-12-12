@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { WorkspaceRole, workspaceLimits } from "@/lib/workspaces/types";
 import { managementRequest } from "./common";
+
 export {
 	canManageWorkspace,
 	workspaceProjectQueryKey,
@@ -11,6 +12,7 @@ export {
 
 export type WorkspaceLimits = ReturnType<typeof workspaceLimits>;
 export interface ConsoleWorkspace {
+	ownsWorkspace?: boolean;
 	id: string;
 	name: string;
 	slug: string;
@@ -69,17 +71,22 @@ export function workspaceDetailQueryKey(id?: string) {
 export function useConsoleWorkspaceDetail(id?: string, enabled = true) {
 	return useQuery({
 		queryKey: workspaceDetailQueryKey(id),
-		queryFn: ({ signal }) => managementRequest<WorkspaceDetail>(workspacePath(id!), { signal }),
+		queryFn: ({ signal }) =>
+			managementRequest<WorkspaceDetail>(workspacePath(id!), { signal }),
 		enabled: enabled && isConsoleWorkspaceId(id),
 	});
 }
 
 /** Directory links can select an authorized workspace outside the capped picker. */
-export function useSelectedConsoleWorkspace(id: string | undefined, picker?: WorkspaceList) {
+export function useSelectedConsoleWorkspace(
+	id: string | undefined,
+	picker?: WorkspaceList,
+) {
 	const listed = picker?.workspaces.find((workspace) => workspace.id === id);
 	const needsDetail = !!picker && !listed && isConsoleWorkspaceId(id);
 	const detail = useConsoleWorkspaceDetail(id, needsDetail);
-	const fetched = needsDetail && !detail.error ? detail.data?.workspace : undefined;
+	const fetched =
+		needsDetail && !detail.error ? detail.data?.workspace : undefined;
 	return {
 		workspace: listed ?? (fetched?.id === id ? fetched : undefined),
 		isPending: needsDetail && detail.isPending,

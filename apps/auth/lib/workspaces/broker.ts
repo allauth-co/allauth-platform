@@ -47,8 +47,11 @@ export async function createWorkspaceBroker(
 				client_name: `${value.name} identity connection`,
 				redirect_uris: [
 					...origins.map((origin) => `${origin}/api/allauth/callback/allauth`),
-					`${defaults.accounts}/api/auth/callback/allauth`,
-					`${defaults.frontendApi}/api/auth/callback/allauth`,
+					...(defaults
+						? [defaults.accounts, defaults.frontendApi].map(
+								(origin) => `${origin}/api/auth/callback/allauth`,
+							)
+						: []),
 				],
 				application_type: allowLocalhost ? "native" : "web",
 				token_endpoint_auth_method: "client_secret_basic",
@@ -116,7 +119,7 @@ export async function updateProjectBrokerRedirects(
 		database,
 	});
 	const defaults = domainDefaults(current.slug, env);
-	const origins = [defaults.accounts, defaults.frontendApi];
+	const origins = defaults ? [defaults.accounts, defaults.frontendApi] : [];
 	const installed = (
 		await database.query<{ installed: boolean }>(
 			"SELECT to_regclass('public.\"allauthCustomHostname\"') IS NOT NULL AS installed",

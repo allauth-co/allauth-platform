@@ -5,6 +5,7 @@ import { projectEmailEnvironment, setting } from "./configuration";
 import { webhookEventTypes } from "./control/webhook-contract";
 import { reactInvitationEmail } from "./email/invitation";
 import { emailConfigured, sendAuthEmail } from "./email/send";
+import { providerOptions, readOAuth } from "./managed/oauth-storage";
 import { createPlatformDeletionGuard } from "./platform-deletion-guard";
 import type { createPlatformSessionRevocation } from "./platform-issuer-logout";
 import { platformSocialProviders } from "./platform-social-providers";
@@ -96,6 +97,7 @@ export function createPlatformManagement(options: {
 				signingSecret: options.signingSecret,
 				mfaKeys: options.keys,
 				security: {
+					services: { env: options.env, realmId: "platform" },
 					secret: options.securitySecret,
 					management: true,
 					requireTrustedIP: options.requireTrustedIP,
@@ -116,6 +118,12 @@ export function createPlatformManagement(options: {
 					defaultErrorURL: options.issuer + "/auth-error",
 					tokenKeys: options.keys,
 					...providers,
+					...providerOptions(
+						await readOAuth(options.database, "platform"),
+						"platform",
+						options.env,
+						options.issuer + "/api/auth",
+					),
 				},
 				deliverBackchannel: options.revocation.deliver,
 				sso: {

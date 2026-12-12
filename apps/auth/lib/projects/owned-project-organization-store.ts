@@ -40,6 +40,21 @@ export type OrganizationCreate = {
 
 /** All queries use a realm transaction with a schema selected by the server. */
 export function projectOrganizations(client: PoolClient) {
+	async function managedPolicy(organizationId: string) {
+		const { rows } = await client.query<{ joinPolicy: "open" | "restricted" }>(
+			'SELECT "joinPolicy" FROM "allauthManagedOrganization" WHERE "organizationId" = $1',
+			[organizationId],
+		);
+		return rows[0]?.joinPolicy ?? null;
+	}
+
+	async function allowManagedWrite(organizationId: string) {
+		await client.query(
+			"SELECT set_config('allauth.managed_organization_write', $1, true)",
+			[organizationId],
+		);
+	}
+
 	async function organization(
 		value: string,
 		by: "id" | "slug",
@@ -159,12 +174,13 @@ export function projectOrganizations(client: PoolClient) {
 	async function listInvitations(
 		organizationId: string,
 		limit: number | null = null,
+		offset = 0,
 	) {
 		return (
 			await client.query<InvitationRecord>(
 				`SELECT id, "organizationId", email, role, "teamId", status, "inviterId", "createdAt", "expiresAt"
-			 FROM "invitation" WHERE "organizationId" = $1 ORDER BY "createdAt", id LIMIT $2`,
-				[organizationId, limit],
+			 FROM "invitation" WHERE "organizationId" = $1 ORDER BY "createdAt", id LIMIT $2 OFFSET $3`,
+				[organizationId, limit, offset],
 			)
 		).rows;
 	}
@@ -329,6 +345,8 @@ export function projectOrganizations(client: PoolClient) {
 	return {
 		...projectOrganizationLifecycle(client),
 		organization,
+		managedPolicy,
+		allowManagedWrite,
 		member,
 		insertMember,
 		updateActive,

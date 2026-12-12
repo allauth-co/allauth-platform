@@ -7,6 +7,8 @@ description: Read one environment's identities and memberships without a workspa
 
 Application backends can opt into `directory:read` using a separate, project-bound credential. No credential exists by default. A proxy HMAC, ordinary native API key, OAuth token or application-user role does not grant this directory authority.
 
+Omitting `scope` issues a directory reader. To manage [application-owned organizations](./allauth-managed-organizations), issue a second credential with `scope` set to `organizations:manage`. The two scopes are independent. A managed organization writer cannot read the service directory.
+
 A current verified workspace owner/admin issues the credential through `POST /api/admin/projects/<exact-slug>/backend-credentials` with `{ "name": "Application workers", "expiresInDays": 90 }`. The lifetime is 1–90 days. The response returns `{ credential, key }` once; store `key` only in the application's private server environment. `GET` lists safe credential metadata. `DELETE .../backend-credentials/<credential-id>` revokes immediately. Issue a replacement and install it before revoking an older key; existing credentials are never overwritten. The named management tools are `allauth_backend_credentials_list`, `allauth_backend_credential_create` (sensitive), and `allauth_backend_credential_revoke`.
 
 The registry retains a SHA-256 key hash, exact project, fixed scope, version, expiry and revocation state. Every request rechecks current database expiry/revocation. This credential creates no user session and cannot mutate users, organisations, roles, invitations, authentication settings or support sessions. Never install an administrator's workspace cookie in an application.

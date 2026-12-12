@@ -24,7 +24,7 @@ export function requireConsoleInvitationDelivery(
 		(!delivery || !emailConfigured(delivery.email))
 	)
 		throw httpError("CONFLICT", {
-			message: "Configure Cloudflare email before sending invitations.",
+			message: "Configure an email sender before sending invitations.",
 		});
 }
 

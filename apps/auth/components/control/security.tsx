@@ -1,11 +1,10 @@
 "use client";
 
-import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
-
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, RefreshCw, ShieldCheck, ShieldOff } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 import { Button } from "@/components/ui/button";
 import {
 	Card,
@@ -395,7 +394,9 @@ function BlockRules({
 								}
 							>
 								<AppSelectOption value="ip">IP address</AppSelectOption>
-								<AppSelectOption value="email-domain">Email domain</AppSelectOption>
+								<AppSelectOption value="email-domain">
+									Email domain
+								</AppSelectOption>
 							</AppSelect>
 						</div>
 						<div className="space-y-2">
@@ -577,12 +578,16 @@ export function ControlSecurity({ project }: { project?: string }) {
 		{
 			key: "botChallenge",
 			title: "Bot challenges",
-			description: "An interactive bot challenge is not configured.",
+			description: data.capabilities.botChallenge
+				? "Turnstile checks email registration and SMS requests. At the monthly limit, those requests stop until the budget resets."
+				: "An interactive bot challenge is not configured.",
 		},
 		{
 			key: "impossibleTravel",
 			title: "Impossible-travel detection",
-			description: "Location-based sign-in risk detection is not configured.",
+			description: data.capabilities.impossibleTravel
+				? "Unusual changes in approximate sign-in location appear in Logs as security.impossible-travel. Monitoring never blocks a sign-in."
+				: "Location-based sign-in monitoring is off or the local location database is unavailable.",
 		},
 		{
 			key: "breachedPasswords",
@@ -682,8 +687,11 @@ export function ControlSecurity({ project }: { project?: string }) {
 							? "Not active"
 							: !enabled
 								? "Off"
-								: ["credentialStuffing", "velocity", "blockRules"].includes(key) &&
-										data.policy.mode === "monitor"
+								: key === "impossibleTravel" ||
+										(["credentialStuffing", "velocity", "blockRules"].includes(
+											key,
+										) &&
+											data.policy.mode === "monitor")
 									? "Monitoring"
 									: "Active";
 						return (

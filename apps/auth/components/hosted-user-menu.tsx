@@ -23,7 +23,7 @@ import {
 } from "./ui/dropdown-menu";
 import "./user-menu.css";
 
-type HostedUser = AllAuthUser & { username?: string; displayUsername?: string };
+type HostedUser = AllAuthUser;
 
 function AccountAvatar({ user, large }: { user: HostedUser; large?: boolean }) {
 	const initials = (user.username || user.name || user.email)

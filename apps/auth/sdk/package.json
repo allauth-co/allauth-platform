@@ -1,6 +1,6 @@
 {
   "name": "@allauth/react",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -12,12 +12,18 @@
   },
   "files": [
     "react.tsx",
+    "tenant-billing.ts",
+    "tenant-billing-panel.tsx",
+    "oauth-popup.ts",
+    "phone.tsx",
     "client.ts",
+    "client-core.ts",
     "client-query.ts",
     "client-passkeys.ts",
     "helpers.ts",
     "styles.css",
     "next.ts",
+    "proxy-transport.ts",
     "ui.tsx",
     "UI_UPGRADE.md",
     "google-icon.ts",

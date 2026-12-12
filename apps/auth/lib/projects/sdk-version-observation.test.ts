@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
 	open: vi.fn(),
 	verify: vi.fn(),
 	authorizeDirectory: vi.fn(async () => {}),
+	authorizeManaged: vi.fn(async () => "managed-credential-id"),
 	environment: {
 		BETTER_AUTH_SECRET: "disposable-project-proxy-fixture-secret",
 		ALLAUTH_PROJECT_ENGINE_INTERNAL_ID: "82340693-70e3-44b9-a1b1-508403d4de64",
@@ -32,6 +33,9 @@ const state = vi.hoisted(() => ({
 			dispatch: vi.fn(async (_request: Request) => Response.json({ ok: true })),
 			readSession: vi.fn(),
 			readDirectory: vi.fn(async () => Response.json({ users: [] })),
+			manageOrganization: vi.fn(async (_body: unknown, _credential: string) =>
+				Response.json({ ok: true }),
+			),
 		},
 		consumeAdmission: vi.fn(async () => ({ allowed: true, retryAfter: 0 })),
 	},
@@ -78,7 +82,10 @@ vi.mock("@/lib/projects/proxy", async (importOriginal) => {
 	};
 });
 vi.mock("@/lib/projects/backend-credentials", () => ({
-	backendCredentialRepository: () => ({ authorize: state.authorizeDirectory }),
+	backendCredentialRepository: () => ({
+		authorize: state.authorizeDirectory,
+		authorizeManaged: state.authorizeManaged,
+	}),
 }));
 vi.mock("@/lib/notifications/repository", () => ({
 	recordSdkVersionObservation: state.record,
@@ -91,6 +98,59 @@ afterEach(() => {
 
 const auth = "https://allauth.co/api/projects/fixture/auth";
 const context = { params: Promise.resolve({ slug: "fixture" }) };
+
+describe("managed organization transport", () => {
+	const url = `${auth}/managed-organizations`;
+	const keyHeaders = {
+		"content-type": "application/json",
+		"allauth-backend-key": "fixture-key",
+	};
+
+	it("dispatches only the separately credentialed project write", async () => {
+		const data = { action: "get", organizationId: "test-org" };
+		const response = await POST(
+			new Request(url, {
+				method: "POST",
+				headers: keyHeaders,
+				body: JSON.stringify(data),
+			}),
+			context,
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("Cache-Control")).toBe("no-store");
+		expect(state.authorizeManaged).toHaveBeenCalledWith(
+			state.project.id,
+			expect.any(Headers),
+		);
+		expect(state.scope.engine.manageOrganization).toHaveBeenCalledWith(
+			data,
+			"managed-credential-id",
+		);
+		expect(state.scope.engine.readDirectory).not.toHaveBeenCalled();
+		expect(state.verify).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"origin",
+		"cookie",
+		"authorization",
+		"sec-fetch-site",
+		"allauth-proxy-signature",
+	])("rejects transport carrying a %s header before opening the realm", async (header) => {
+		const response = await POST(
+			new Request(url, {
+				method: "POST",
+				headers: { ...keyHeaders, [header]: "untrusted" },
+				body: "{}",
+			}),
+			context,
+		);
+		expect(response.status).toBe(401);
+		expect(state.authorizeManaged).not.toHaveBeenCalled();
+		expect(state.open).not.toHaveBeenCalled();
+	});
+});
+
 function signedHeaders(url: string, method = "GET", body = "") {
 	const { pathname, search } = new URL(url);
 	const timestamp = String(Math.floor(Date.now() / 1000));

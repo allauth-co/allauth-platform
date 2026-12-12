@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import type { AuthPolicy } from "./auth-policy/policy";
 import type { AuthEnvironment } from "./configuration";
 import { hostedSocialSignInRequests } from "./domains/hosted-oauth-requests";
+import { providerOptions, readOAuth } from "./managed/oauth-storage";
 import type { createPlatformIssuerStore } from "./platform-issuer-store";
 import {
 	createPlatformSessionIssuer,
@@ -71,7 +72,10 @@ export function createPlatformProviderSignIn(options: {
 }) {
 	const { issuer, signingSecret, sessions, store, mfa } = options;
 	const providers = platformSocialProviders(options.env, issuer);
-	function configured(value: unknown): value is keyof typeof providers {
+	type Provider = keyof typeof providers | "allauth_oidc";
+	function configured(value: unknown): value is Provider {
+		// Presence of a managed connection is checked from the current policy before use.
+		if (value === "allauth_oidc") return true;
 		return (
 			(value === "google" || value === "github" || value === "microsoft") &&
 			Boolean(providers[value])
@@ -253,7 +257,8 @@ export function createPlatformProviderSignIn(options: {
 		return new Response(null, { status: 302, headers });
 	}
 
-	function provider(
+	async function provider(
+		id: string,
 		policy: AuthPolicy,
 		onAuthenticated?: (signedIn: Authenticated) => void,
 	) {
@@ -275,6 +280,14 @@ export function createPlatformProviderSignIn(options: {
 			},
 			defaultErrorURL: `${issuer}/auth-error`,
 			...providers,
+			...(id === "allauth_oidc"
+				? providerOptions(
+						await readOAuth(options.database, "platform"),
+						"platform",
+						options.env,
+						issuer + "/api/auth",
+					)
+				: {}),
 			denyProviderProfile: (client, request, email) =>
 				security.denyProvisioning(client, request, email),
 			prepareProviderSignup: (client, request, email) =>
@@ -327,7 +340,7 @@ export function createPlatformProviderSignIn(options: {
 	async function stateProvider(
 		state: string | undefined,
 		protocol: "social" | "oidc" | "saml",
-		legacyProvider?: keyof typeof providers,
+		legacyProvider?: Provider,
 	): Promise<string | null> {
 		if (!state || !/^(?:[A-Za-z0-9_-]{32}|[A-Za-z0-9_-]{43})$/.test(state))
 			return null;
@@ -504,7 +517,10 @@ export function createPlatformProviderSignIn(options: {
 							request,
 							providerId,
 						)
-					: await provider(policy, onAuthenticated).callback(request, social!);
+					: await (await provider(social!, policy, onAuthenticated)).callback(
+							request,
+							social!,
+						);
 			if (!signedIn) return response;
 			const { session, user, destination } = signedIn;
 			await notifyDevice(signedIn, request);
@@ -660,9 +676,14 @@ export function createPlatformProviderSignIn(options: {
 		});
 		if (limited) return limited;
 		let signedIn: Authenticated | undefined;
-		const response = await provider(await options.readPolicy(), (value) => {
-			signedIn = value;
-		}).start(request, parsed.data);
+		const handler = await provider(
+			body.provider,
+			await options.readPolicy(),
+			(value) => {
+				signedIn = value;
+			},
+		);
+		const response = await handler.start(request, parsed.data);
 		await notifyDevice(signedIn, request);
 		return response;
 	};

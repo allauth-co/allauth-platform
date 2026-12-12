@@ -23,6 +23,32 @@ function admissionAddress(value: string | null) {
 		.join(":");
 }
 
+const consoleReads = new Set([
+	"/control/overview",
+	"/control/analytics",
+	"/control/analytics/entities",
+	"/control/events",
+	"/control/logs",
+	"/control/logs/detail",
+	"/control/logs/delivery",
+	"/control/sessions",
+	"/control/security",
+	"/control/webhooks",
+	"/control/webhooks/deliveries",
+]);
+
+/** Opening the console can create throttle counters before an application is used. */
+export function isConsoleReadCounter(key: string) {
+	const [address, route, extra] = key.split("|");
+	return Boolean(
+		address &&
+			route &&
+			extra === undefined &&
+			consoleReads.has(route) &&
+			admissionAddress(address) === address,
+	);
+}
+
 /** Consume a realm-local native per-path rate-limit bucket using a trusted address. */
 export async function admitOwnedProjectNativeRoute(
 	client: PoolClient,

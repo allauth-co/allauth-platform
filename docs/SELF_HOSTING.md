@@ -6,10 +6,11 @@ Run the complete AllAuth platform with Node.js, PostgreSQL and your own domain. 
 
 Use a server with Docker Engine, Docker Compose v2 and OpenSSL. Point a domain you control, such as `auth.example.com`, at that server. Allow inbound TCP ports 80 and 443 for Caddy’s certificates and HTTPS; UDP 443 is optional for HTTP/3. Keep PostgreSQL private.
 
-From the repository root:
+For a fresh installation, start in the repository root. Preserve any existing configuration.
 
 ```sh
-cp deploy/self-host/.env.example .env.self-host
+umask 077
+cp -n deploy/self-host/.env.example .env.self-host
 openssl rand -hex 32
 openssl rand -hex 32
 openssl rand -hex 32
@@ -19,11 +20,11 @@ For a new installation, put the three generated values in `POSTGRES_PASSWORD`, `
 
 ```sh
 docker compose --env-file .env.self-host -f compose.self-host.yml config --quiet
-docker compose --env-file .env.self-host -f compose.self-host.yml --profile https up --build -d
+docker compose --env-file .env.self-host -f compose.self-host.yml up --build --wait auth
 docker compose --env-file .env.self-host -f compose.self-host.yml ps
 ```
 
-The app waits for PostgreSQL, runs versioned migrations and starts the service. Caddy obtains a certificate and forwards the verified client address using `X-Real-IP`. The app’s direct listener binds to loopback on port 3002 by default; the database has no public host port. Check `https://auth.example.com/api/health` using your hostname. For startup failures, inspect `docker compose --env-file .env.self-host -f compose.self-host.yml logs --tail 100 auth proxy`.
+The app waits for PostgreSQL, runs versioned migrations and starts on loopback port 3002 by default. The database has no public host port. Keep any public proxy offline until you create the first administrator. Check `http://127.0.0.1:3002/api/health` from the server. For startup failures, inspect `docker compose --env-file .env.self-host -f compose.self-host.yml logs --tail 100 auth`.
 
 An existing reverse proxy can replace the optional Caddy profile. It must terminate HTTPS for the exact hostname and supply a verified client IP rather than trusting client-supplied forwarding headers. Keep `ALLAUTH_AUTH_URL`, trusted origins and the passkey RP ID consistent. Do not expose the loopback app port directly as an HTTP production login endpoint.
 
@@ -47,15 +48,27 @@ docker compose --env-file .env.self-host -f compose.self-host.yml run --rm --no-
 unset ALLAUTH_INITIAL_ADMIN_PASSWORD
 ```
 
-Sign in at your auth domain, enable MFA and configure email. Initialisation refuses to run if users exist. For an existing directory, use `db:bootstrap-admin` from an installed source checkout to promote an existing verified, active account; do not remove accounts to repeat initialisation.
+After successful initialisation, start Caddy if you are using the included HTTPS profile.
+
+```sh
+docker compose --env-file .env.self-host -f compose.self-host.yml --profile https up -d
+```
+
+Caddy obtains a certificate and forwards the verified client address using `X-Real-IP`. Check `https://auth.example.com/api/health` using your hostname. Sign in at your auth domain, enable MFA and configure email. Initialisation refuses to run if users exist. For an existing directory, use `db:bootstrap-admin` from an installed source checkout to promote an existing verified, active account.
 
 ## Email, OAuth and optional services
 
 Set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY` and a verified-domain `EMAIL_FROM` to enable the included Resend transport. `EMAIL_FROM_NAME` is optional. This shared configuration serves platform email and projects without their own transport. Existing per-project overrides stay separate. Cloudflare email is also supported with its own credentials.
 
-Without a sender, first-administrator creation works, but verification, recovery, magic-link, OTP and invitation email delivery does not. Verify an actual test message before relying on those flows. SMS delivery is not configured by this stack.
+Without a sender, first-administrator creation works, but verification, recovery, magic-link, OTP and invitation email delivery does not. Verify an actual test message before relying on those flows.
+
+SMS verification and bot challenges are off by default. Follow the [managed services setup](content/docs/integrations/allauth-managed-services.mdx) to configure your own Twilio Verify service and Cloudflare Turnstile keys in `.env.self-host`. Register every browser hostname with Turnstile and confirm that your sign-up and SMS forms can complete the challenge before enabling it. Recreate the `auth` container after changing these settings. Enable each service separately for the environments that need it.
+
+For [optional sign-in location monitoring](content/docs/integrations/allauth-self-hosting.mdx#optional-sign-in-location-monitoring), mount a directory containing your GeoLite2-City or GeoIP2-City database read-only on the `auth` service. For example, add `/srv/allauth/geoip:/geoip:ro` to `services.auth.volumes` in your Compose configuration. Give the container's `node` user read access and set `ALLAUTH_GEOIP_DATABASE=/geoip/GeoLite2-City.mmdb` in `.env.self-host` using the actual filename. Recreate the container and enable alerts for each desired environment. The monitor uses local lookups and never blocks sign-in.
 
 OAuth is optional. Register providers using your domains and keep credentials server-side. Platform Google uses `https://auth.example.com/api/auth/callback/google` with your hostname. Each application environment’s console setup guide supplies its own exact callbacks. Follow the [Apple](content/docs/integrations/allauth-tenant-apple.mdx) and [Microsoft](content/docs/integrations/allauth-tenant-microsoft.mdx) guides for environment-specific settings. Never reuse hosted AllAuth’s credentials or callbacks.
+
+Without `ALLAUTH_HOSTING_BASE_DOMAIN`, new self-hosted application brokers use the registered application proxies. The Domains page shows direct access. Set a base domain you control only when you operate the matching account and frontend API gateway. An upgrade leaves existing client registrations unchanged. Review and [reconcile each existing environment’s callback list](content/docs/integrations/allauth-project-origins.mdx) before relying on the new defaults.
 
 Branding uploads, owned avatars and customer custom-domain routing require their separately configured storage and gateways. They are optional and are not provisioned by Compose. Use your own resources; do not point a self-hosted instance at AllAuth’s hosted buckets or gateways. SSO and SCIM need the organization’s verified domain and configured identity provider.
 
@@ -82,26 +95,36 @@ Changing the auth origin requires reviewing callbacks, cookies and passkey RP ID
 
 ## Backups and recovery
 
-Back up the entire PostgreSQL database, including `public` and every application schema. Save `.env.self-host`, separately managed keys and asset storage separately; a database dump does not include them.
+Back up the entire PostgreSQL database, including `public` and every application schema. Save `.env.self-host`, separately managed keys and asset storage alongside the backup in secure storage. Keep an encrypted off-host copy. Record the source revision, running image digest, UTC time and recovery point. A running database can accept writes after the dump snapshot, so plan how to preserve later changes before restoring.
 
 ```sh
+umask 077
 mkdir -p output/self-host-backups
-backupFile="output/self-host-backups/allauth-$(date -u +%Y%m%dT%H%M%SZ).dump"
+backupFile="$(mktemp "output/self-host-backups/allauth-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")"
 docker compose --env-file .env.self-host -f compose.self-host.yml exec -T postgres \
-  pg_dump -U allauth -d allauth -Fc > "$backupFile"
-chmod 600 "$backupFile"
+  pg_dump -U allauth -d allauth -Fc > "$backupFile" &&
+docker compose --env-file .env.self-host -f compose.self-host.yml exec -T postgres \
+  pg_restore --list < "$backupFile" > /dev/null &&
+printf 'Archive written to %s\n' "$backupFile"
 ```
 
-Restore into a separate recovery-check database, leaving the running database intact:
+Only use an archive after the dump and listing both complete successfully. Restore a trusted archive into a fresh recovery-check database. The example uses a distinct name and stops if database creation fails.
 
 ```sh
 docker compose --env-file .env.self-host -f compose.self-host.yml exec -T postgres \
-  createdb -U allauth allauth_restorecheck
+  createdb -U allauth -T template0 allauth_restorecheck &&
 docker compose --env-file .env.self-host -f compose.self-host.yml exec -T postgres \
-  pg_restore -U allauth -d allauth_restorecheck --exit-on-error < "$backupFile"
+  pg_restore -U allauth -d allauth_restorecheck --exit-on-error --single-transaction < "$backupFile"
 ```
 
-Use a fresh name for later checks. Successful restore validates the dump, not every authentication flow. For a recovery drill, run an isolated app against the restored database with a separate test domain and no live outbound providers; check sign-in, memberships, sessions and migrations. Delete only recovery-check resources after verification. Keep backups encrypted and access-controlled because they contain authentication and personal data.
+Use a fresh name for later checks. Before connecting a rehearsal service, isolate it from external networks, including customer webhook destinations. Restoring an outbox can replay pending deliveries. Use an isolated test origin and the matching signing keys. Check migrations and writer selection, sign-in with a synthetic account, workspace ownership, existing sessions and both application environments. Keep the running database untouched. Remove only recovery-check resources once verified.
+
+For a disposable drill without customer data, build a local image from the repository root and run the packaged checks. The script creates its own PostgreSQL container, restores the generated archive into a second database, reruns migrations and verifies a signed session against the recovered service.
+
+```sh
+docker build -f apps/auth/Dockerfile -t allauth-auth:recovery .
+node apps/auth/scripts/container-check.mjs allauth-auth:recovery
+```
 
 ## Upgrades and rollback
 

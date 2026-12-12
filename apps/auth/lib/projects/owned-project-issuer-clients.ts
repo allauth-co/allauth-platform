@@ -311,7 +311,7 @@ export function createOwnedProjectIssuerClients(options: {
 					const {
 						rows: [row],
 					} = await client.query(
-						`SELECT ${publicSelect} FROM "oauthClient" WHERE "clientId"=$1 AND "clientDiscoveryId" IS NULL AND disabled IS DISTINCT FROM TRUE`,
+						`SELECT ${publicSelect} FROM "oauthClient" WHERE "clientId"=$1 AND ("clientDiscoveryId" IS NULL OR ("clientDiscoveryId"="clientId" AND "referenceId"='allauth:cimd')) AND disabled IS DISTINCT FROM TRUE`,
 						[id],
 					);
 					return row

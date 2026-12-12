@@ -1,3 +1,4 @@
+import { apiResponse } from "@/lib/api";
 import { authOrigin } from "@/lib/configuration";
 import { edgeHeaders } from "@/lib/domains/edge";
 import { hostedSdkMagicLinkRequests } from "@/lib/domains/hosted-magic-link-requests";
@@ -14,6 +15,7 @@ import {
 import { withPortalAuthEngine } from "@/lib/domains/hosting";
 import { isProjectWriterUnavailable } from "@/lib/projects/project-engine-unavailable";
 import { scimConsoleRoute } from "@/lib/scim-management";
+import { tenantCustomerRequest } from "@/lib/tenant-billing/routes";
 
 async function handle(request: Request) {
 	const endpoint = hostedSdkEndpoint(
@@ -70,6 +72,21 @@ async function handle(request: Request) {
 			return hostedSdkFailure(403, "A browser session is required.");
 		if (endpoint.startsWith("sso/") && request.headers.has("authorization"))
 			return hostedSdkFailure(403, "A browser session is required.");
+		if (endpoint === "sdk/tenant-billing") {
+			if (binding.kind !== "accounts" || request.headers.has("authorization"))
+				return hostedSdkFailure(
+					403,
+					"An accounts browser session is required.",
+				);
+			return hostedSdkResponse(
+				await apiResponse(() =>
+					tenantCustomerRequest(bound, engine, env, binding.project),
+				),
+				endpoint,
+				url.origin,
+				binding.project.slug,
+			);
+		}
 		if (endpoint.startsWith("scim/")) {
 			if (binding.kind !== "accounts")
 				return hostedSdkFailure(

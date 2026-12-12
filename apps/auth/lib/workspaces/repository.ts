@@ -117,7 +117,7 @@ export async function listWorkspaces(
 	const authority = await storedWorkspacePrincipal(principal, env, database);
 	const workspaces = (
 		await database.query<WorkspaceSummary>(
-			`SELECT w.*,CASE WHEN $2 THEN 'platform-admin' ELSE membership.role END AS role,${counts} FROM public."allauthWorkspace" w LEFT JOIN public."allauthWorkspaceMember" membership ON membership."workspaceId"=w.id AND membership."userId"=$1 WHERE $2 OR membership.id IS NOT NULL ORDER BY w."createdAt",w.id LIMIT 100`,
+			`SELECT w.*,CASE WHEN $2 THEN 'platform-admin' ELSE membership.role END AS role,COALESCE(membership.role='owner',false) AS "ownsWorkspace",${counts} FROM public."allauthWorkspace" w LEFT JOIN public."allauthWorkspaceMember" membership ON membership."workspaceId"=w.id AND membership."userId"=$1 WHERE $2 OR membership.id IS NOT NULL ORDER BY w."createdAt",w.id LIMIT 100`,
 			[principal.user.id, authority.platformAdmin],
 		)
 	).rows;
@@ -233,8 +233,8 @@ export async function getWorkspace(
 	const database = projectRegistryPool(env);
 	const workspace = (
 		await database.query<WorkspaceSummary>(
-			`SELECT w.*,${counts} FROM public."allauthWorkspace" w WHERE w.id=$1`,
-			[workspaceId],
+			`SELECT w.*,${counts},EXISTS (SELECT 1 FROM public."allauthWorkspaceMember" m WHERE m."workspaceId"=w.id AND m."userId"=$2 AND m.role='owner') AS "ownsWorkspace" FROM public."allauthWorkspace" w WHERE w.id=$1`,
+			[workspaceId, principal.user.id],
 		)
 	).rows[0]!;
 	workspace.role = actor.role;

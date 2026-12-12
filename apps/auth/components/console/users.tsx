@@ -1,22 +1,24 @@
 "use client";
 
-import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, Columns3, Plus, ShieldCheck } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 import { Button } from "@/components/ui/button";
+import {
+	defaultPasswordPolicy,
+	passwordPolicyDescription,
+	passwordPolicyError,
+} from "@/lib/auth-policy/password";
+import type { AuthPolicy } from "@/lib/auth-policy/policy";
+import { supportSessionHref } from "@/lib/console/support-session";
+import type { ControlEvent } from "@/lib/control/types";
 import {
 	getManagementClient,
 	projectManagementPath,
 } from "@/lib/management-client";
-import { UserOrganizationMembership } from "./user-organization-membership";
-import { PlatformWorkspaceDirectory } from "./platform-workspace-directory";
-import { supportSessionHref } from "@/lib/console/support-session";
-import type { AuthPolicy } from "@/lib/auth-policy/policy";
-import { defaultPasswordPolicy, passwordPolicyDescription, passwordPolicyError } from "@/lib/auth-policy/password";
-import type { ControlEvent } from "@/lib/control/types";
 import {
 	Badge,
 	CopyValue,
@@ -29,6 +31,8 @@ import {
 	SearchField,
 	StateMessage,
 } from "./common";
+import { PlatformWorkspaceDirectory } from "./platform-workspace-directory";
+import { UserOrganizationMembership } from "./user-organization-membership";
 export interface ConsoleUser {
 	id: string;
 	name: string;
@@ -55,7 +59,25 @@ interface UserList {
 	offset: number;
 	lastSignInHistory: string;
 }
+const detailCollections = {
+	Profile: "accounts",
+	Organizations: "memberships",
+	Sessions: "sessions",
+	Activity: "recentEvents",
+} as const;
+type DetailCollection =
+	(typeof detailCollections)[keyof typeof detailCollections];
+const detailSearch: Record<DetailCollection, string> = {
+	accounts: "Search linked methods…",
+	memberships: "Search organizations or roles…",
+	sessions: "Search sessions…",
+	recentEvents: "Search event type or outcome…",
+};
 interface UserDetail {
+	pagination?: Record<
+		DetailCollection,
+		{ total: number; limit: number; offset: number }
+	>;
 	user: ConsoleUser;
 	accounts: { id: string; providerId: string; createdAt: string }[];
 	sessions: {
@@ -89,6 +111,16 @@ export function ConsoleUsers({ project }: { project?: string }) {
 	const [offset, setOffset] = useState(0);
 	const [status, setStatus] = useState("all");
 	const [role, setRole] = useState("all");
+	const requestedMfa = searchParams.get("mfa");
+	const initialMfa =
+		requestedMfa === "enrolled" || requestedMfa === "unenrolled"
+			? requestedMfa
+			: "all";
+	const [mfa, setMfa] = useState<string>(initialMfa);
+	useEffect(() => {
+		setMfa(initialMfa);
+		setOffset(0);
+	}, [initialMfa]);
 	const [sort, setSort] = useState("createdAt");
 	const [direction, setDirection] = useState("desc");
 	const [selected, setSelected] = useState<string | undefined>(
@@ -111,6 +143,7 @@ export function ConsoleUsers({ project }: { project?: string }) {
 		search,
 		status,
 		role,
+		...(mfa === "all" ? {} : { mfa }),
 		sort,
 		direction,
 		offset: String(offset),
@@ -126,10 +159,15 @@ export function ConsoleUsers({ project }: { project?: string }) {
 	});
 	const configuration = useQuery({
 		queryKey: ["console-configuration", project ?? null],
-		queryFn: ({ signal }) => managementRequest<{ policy: AuthPolicy }>(projectManagementPath("/api/admin/configuration", project), { signal }),
+		queryFn: ({ signal }) =>
+			managementRequest<{ policy: AuthPolicy }>(
+				projectManagementPath("/api/admin/configuration", project),
+				{ signal },
+			),
 		enabled: creating,
 	});
-	const passwordPolicy = configuration.data?.policy.passwordPolicy || defaultPasswordPolicy;
+	const passwordPolicy =
+		configuration.data?.policy.passwordPolicy || defaultPasswordPolicy;
 	const run = async (
 		action: () => Promise<{ error?: { message?: string } | null }>,
 		message: string,
@@ -167,9 +205,11 @@ export function ConsoleUsers({ project }: { project?: string }) {
 		<>
 			<PageHeading
 				title={platform ? "AllAuth accounts" : "Users"}
-				description={platform
-					? "See who has an AllAuth account and which workspaces they can access."
-					: "Explore identities, authentication methods and account access."}
+				description={
+					platform
+						? "See who has an AllAuth account and which workspaces they can access."
+						: "Explore identities, authentication methods and account access."
+				}
 			>
 				<Button
 					type="button"
@@ -231,6 +271,21 @@ export function ConsoleUsers({ project }: { project?: string }) {
 							{project ? "Project administrators" : "Platform administrators"}
 						</AppSelectOption>
 						<AppSelectOption value="user">Users</AppSelectOption>
+					</AppSelect>
+					<AppSelect
+						aria-label="Filter MFA enrollment"
+						className="console-select"
+						value={mfa}
+						onValueChange={(selection) => {
+							setMfa(selection);
+							setOffset(0);
+						}}
+					>
+						<AppSelectOption value="all">All MFA states</AppSelectOption>
+						<AppSelectOption value="enrolled">MFA enrolled</AppSelectOption>
+						<AppSelectOption value="unenrolled">
+							MFA not enrolled
+						</AppSelectOption>
 					</AppSelect>
 				</div>
 			</div>
@@ -388,9 +443,17 @@ export function ConsoleUsers({ project }: { project?: string }) {
 						className="console-form"
 						onSubmit={(event) => {
 							event.preventDefault();
-							if (!configuration.data || configuration.isPending || configuration.error) return;
+							if (
+								!configuration.data ||
+								configuration.isPending ||
+								configuration.error
+							)
+								return;
 							const error = passwordPolicyError(draft.password, passwordPolicy);
-							if (error) { toast.error(error); return; }
+							if (error) {
+								toast.error(error);
+								return;
+							}
 							void run(
 								() => client.admin.createUser({ ...draft, role: "user" }),
 								"User created",
@@ -415,7 +478,11 @@ export function ConsoleUsers({ project }: { project?: string }) {
 									required
 									minLength={key === "password" ? passwordPolicy.minLength : 1}
 									maxLength={
-										key === "password" ? passwordPolicy.maxLength : key === "email" ? 320 : 100
+										key === "password"
+											? passwordPolicy.maxLength
+											: key === "email"
+												? 320
+												: 100
 									}
 									autoComplete={key === "password" ? "new-password" : "off"}
 									value={draft[key as keyof typeof draft]}
@@ -426,12 +493,20 @@ export function ConsoleUsers({ project }: { project?: string }) {
 							</div>
 						))}
 						<p>{passwordPolicyDescription(passwordPolicy)}</p>
-						<StateMessage loading={configuration.isPending} error={configuration.error} />
+						<StateMessage
+							loading={configuration.isPending}
+							error={configuration.error}
+						/>
 						<p>
 							New users receive the standard user role. Email verification and
 							account policies still apply.
 						</p>
-						<Button className="console-primary" disabled={busy || configuration.isPending || !!configuration.error}>
+						<Button
+							className="console-primary"
+							disabled={
+								busy || configuration.isPending || !!configuration.error
+							}
+						>
 							{busy ? "Creating…" : "Create user"}
 						</Button>
 					</form>
@@ -505,22 +580,67 @@ function UserDrawer({
 	const searchParams = useSearchParams();
 	const client = getManagementClient(project);
 	const platform = project === undefined;
-	const tabs = platform
-		? ["Profile", "Workspace access", "Organizations", "Sessions", "Activity"]
-		: ["Profile", "Organizations", "Sessions", "Activity"];
-	const [tab, setTab] = useState("Profile");
-	const query = useQuery({
-		queryKey: ["console-user", project ?? null, userId],
+	const tabs = [
+		"Profile",
+		...(platform ? (["Workspace access"] as const) : []),
+		"Organizations",
+		"Sessions",
+		"Activity",
+	] as const;
+	const [tab, setTab] = useState<(typeof tabs)[number]>("Profile");
+	const [search, setSearch] = useState("");
+	const [offset, setOffset] = useState(0);
+	const collection =
+		tab === "Workspace access" ? undefined : detailCollections[tab];
+	const params = collection
+		? "?" +
+			new URLSearchParams({
+				collection,
+				search,
+				offset: String(offset),
+				limit: "25",
+			})
+		: "";
+	const query = useQuery<UserDetail>({
+		queryKey: ["console-user", project ?? null, userId, params],
+		placeholderData: (previous, priorQuery) =>
+			priorQuery?.queryKey[1] === (project ?? null) &&
+			priorQuery.queryKey[2] === userId
+				? previous
+				: undefined,
 		queryFn: ({ signal }) =>
 			managementRequest<UserDetail>(
 				projectManagementPath(
-					`/api/admin/users/${encodeURIComponent(userId)}`,
+					`/api/admin/users/${encodeURIComponent(userId)}${params}`,
 					project,
 				),
 				{ signal },
 			),
 	});
-	const data = query.data;
+	const data = query.isError ? undefined : query.data;
+	const page =
+		collection && !query.isPlaceholderData
+			? data?.pagination?.[collection]
+			: undefined;
+	useEffect(() => {
+		if (page && offset > 0 && offset >= page.total)
+			setOffset(
+				Math.max(0, Math.ceil(page.total / page.limit) - 1) * page.limit,
+			);
+	}, [page, offset]);
+	const pagination = page &&
+		collection &&
+		data &&
+		(page.total > page.limit || offset > 0) && (
+			<Pagination
+				total={page.total}
+				offset={page.offset}
+				limit={page.limit}
+				count={data[collection].length}
+				onOffset={setOffset}
+				busy={query.isFetching}
+			/>
+		);
 	const [publicMetadata, setPublicMetadata] = useState("");
 	const [privateMetadata, setPrivateMetadata] = useState("");
 	return (
@@ -561,13 +681,29 @@ function UserDrawer({
 								data-active={tab === value}
 								aria-pressed={tab === value}
 								key={value}
-								onClick={() => setTab(value)}
+								onClick={() => {
+									if (value === tab) return;
+									setTab(value);
+									setSearch("");
+									setOffset(0);
+								}}
 							>
 								{value}
 							</button>
 						))}
 					</div>
-					{tab === "Profile" && (
+					{collection && (
+						<SearchField
+							value={search}
+							onChange={(value) => {
+								setSearch(value);
+								setOffset(0);
+							}}
+							placeholder={detailSearch[collection]}
+						/>
+					)}
+					<StateMessage loading={query.isPlaceholderData} />
+					{!query.isPlaceholderData && tab === "Profile" && (
 						<>
 							<dl className="console-definition">
 								<dt>Username</dt>
@@ -586,7 +722,9 @@ function UserDrawer({
 								<dd>
 									{data.accounts
 										.map((account) => account.providerId)
-										.join(", ") || "No linked methods"}
+										.join(", ") ||
+										(search ? "No matching methods" : "No linked methods")}
+									{pagination}
 								</dd>
 								<dt>MFA</dt>
 								<dd>
@@ -627,7 +765,8 @@ function UserDrawer({
 								<h3>Metadata</h3>
 								<p className="text-xs text-muted-foreground mb-3">
 									Public metadata is visible to the user. A populated field
-									replaces its object; leave blank to preserve it.
+									replaces the app’s fields in that object. Leave it blank to
+									preserve them. AllAuth keeps import records automatically.
 								</p>
 								<form
 									className="console-form"
@@ -732,7 +871,9 @@ function UserDrawer({
 										type="button"
 										variant="outline"
 										size="sm"
-										disabled={busy || hasAdmin(data.user.role) || data.user.banned}
+										disabled={
+											busy || hasAdmin(data.user.role) || data.user.banned
+										}
 										onClick={() => {
 											if (
 												window.confirm(
@@ -745,7 +886,11 @@ function UserDrawer({
 												).then((ok) => {
 													if (ok)
 														window.location.assign(
-															supportSessionHref(project, searchParams.get("workspace") || undefined, userId),
+															supportSessionHref(
+																project,
+																searchParams.get("workspace") || undefined,
+																userId,
+															),
 														);
 												});
 										}}
@@ -810,21 +955,31 @@ function UserDrawer({
 					{platform && tab === "Workspace access" && (
 						<PlatformWorkspaceDirectory accountId={userId} />
 					)}
-					{tab === "Organizations" && (
+					{!query.isPlaceholderData && tab === "Organizations" && (
 						<>
 							<StateMessage empty={!data.memberships.length}>
-								This user has no organization memberships.
+								{search
+									? "No matching memberships."
+									: "This user has no organization memberships."}
 							</StateMessage>
 							{data.memberships.map((member) => (
-								<UserOrganizationMembership key={member.id} project={project} member={member} busy={busy} run={run} />
+								<UserOrganizationMembership
+									key={member.id}
+									project={project}
+									member={member}
+									busy={busy}
+									run={run}
+								/>
 							))}
+							{pagination}
 						</>
 					)}
-					{tab === "Sessions" && (
+					{!query.isPlaceholderData && tab === "Sessions" && (
 						<>
 							<p className="text-xs text-muted-foreground mb-4">
-								{data.sessions.length} active sessions. Session credentials are
-								never displayed.
+								{data.user.activeSessionCount} active sessions.{" "}
+								{search && page ? `${page.total} matching. ` : ""}Session
+								credentials are never displayed.
 							</p>
 							{data.sessions.map((session) => (
 								<div key={session.id} className="border-b py-4 space-y-2">
@@ -841,10 +996,11 @@ function UserDrawer({
 									</p>
 								</div>
 							))}
+							{pagination}
 							<Button
 								type="button"
 								variant="outline"
-								disabled={busy || !data.sessions.length}
+								disabled={busy || !data.user.activeSessionCount}
 								className="mt-5"
 								onClick={() => {
 									if (window.confirm("Revoke all of this user's sessions?"))
@@ -858,10 +1014,12 @@ function UserDrawer({
 							</Button>
 						</>
 					)}
-					{tab === "Activity" && (
+					{!query.isPlaceholderData && tab === "Activity" && (
 						<>
 							<StateMessage empty={!data.recentEvents.length}>
-								No recent events for this user.
+								{search
+									? "No matching events."
+									: "No recent events for this user."}
 							</StateMessage>
 							{data.recentEvents.map((event) => (
 								<div key={event.id} className="border-b py-4">
@@ -879,6 +1037,7 @@ function UserDrawer({
 									</p>
 								</div>
 							))}
+							{pagination}
 						</>
 					)}
 				</>

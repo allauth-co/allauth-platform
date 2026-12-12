@@ -37,6 +37,7 @@ export const ssoStateSchema = z.object({
 	requestSignUp: z.boolean().optional(),
 	serverContext: z.object({
 		ssoProviderReference: ssoReferenceSchema,
+		sdkOrigin: z.string().url().optional(),
 		allauthSamlRequestId: z.string().optional(),
 	}),
 });

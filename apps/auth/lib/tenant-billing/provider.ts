@@ -1,0 +1,635 @@
+import { httpError } from "../http-error";
+import type { ActiveIntegration } from "./configuration";
+import { digest } from "./configuration";
+
+export interface Customer {
+	reference: string;
+	customerId: string | null;
+	subscriptionId: string | null;
+	checkoutId: string | null;
+	checkoutUntil: Date | null;
+	product: string | null;
+	periodEnd: Date | null;
+	status: string;
+	checkedAt: Date | null;
+}
+type Fields = Record<string, unknown>;
+export const fields = (value: unknown): Fields =>
+	value && typeof value === "object" && !Array.isArray(value)
+		? (value as Fields)
+		: {};
+const list = (value: unknown) =>
+	Array.isArray(value) ? value.map(fields) : [];
+export const identifier = (value: unknown): string | null => {
+	const id = typeof value === "string" ? value : fields(value).id;
+	return typeof id === "string" && /^[\w:-][\w.:-]{0,199}$/.test(id)
+		? id
+		: null;
+};
+function unavailable(): never {
+	throw httpError("BAD_GATEWAY", {
+		message:
+			"The billing provider did not confirm this request. Check the provider settings and try again.",
+	});
+}
+function required(value: unknown) {
+	return identifier(value) ?? unavailable();
+}
+function timestamp(value: unknown) {
+	if (typeof value !== "number" && typeof value !== "string") return null;
+	const date = new Date(
+		typeof value === "number" && value < 1e12 ? value * 1000 : value,
+	);
+	return Number.isFinite(date.valueOf()) ? date : null;
+}
+
+/** Only provider-hosted checkout and portal pages can be returned to browsers. */
+export function destination(config: ActiveIntegration, value: unknown) {
+	if (typeof value !== "string") return unavailable();
+	const hosts = {
+		stripe: ["checkout.stripe.com", "billing.stripe.com"],
+		polar: ["polar.sh"],
+		autumn: ["checkout.stripe.com", "billing.stripe.com", "useautumn.com"],
+		creem: ["creem.io"],
+		commet: ["commet.co", "checkout.stripe.com"],
+		chargebee: [config.settings.site + ".chargebee.com"],
+	};
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return unavailable();
+	}
+	if (
+		url.protocol !== "https:" ||
+		url.username ||
+		url.password ||
+		url.port ||
+		!hosts[config.provider].some(
+			(host) => url.hostname === host || url.hostname.endsWith("." + host),
+		)
+	)
+		return unavailable();
+	return url.href;
+}
+
+type RequestOptions = {
+	method?: "GET" | "POST" | "PUT";
+	body?: Fields;
+	key?: string;
+	missing?: boolean;
+};
+function transport(config: ActiveIntegration) {
+	const { provider, apiKey, settings, live } = config;
+	const base = {
+		stripe: "https://api.stripe.com/v1",
+		polar: live ? "https://api.polar.sh/v1" : "https://sandbox-api.polar.sh/v1",
+		creem: live ? "https://api.creem.io/v1" : "https://test-api.creem.io/v1",
+		chargebee: `https://${settings.site}.chargebee.com/api/v2`,
+		commet: "https://commet.co/api/v1",
+		autumn: "https://api.useautumn.com/v1",
+	};
+	return async function call(path: string, options: RequestOptions = {}) {
+		const headers = new Headers({ accept: "application/json" });
+		if (provider === "creem" || provider === "commet")
+			headers.set("x-api-key", apiKey);
+		else
+			headers.set(
+				"authorization",
+				provider === "chargebee"
+					? `Basic ${btoa(apiKey + ":")}`
+					: `Bearer ${apiKey}`,
+			);
+		if (provider === "commet") headers.set("commet-version", "2026-08-27");
+		if (provider === "autumn") headers.set("x-api-version", "2.6.0");
+		if (
+			options.key &&
+			["stripe", "commet", "autumn", "chargebee"].includes(provider)
+		)
+			headers.set(
+				provider === "chargebee"
+					? "chargebee-idempotency-key"
+					: "Idempotency-Key",
+				options.key,
+			);
+		let body: string | undefined;
+		if (options.body) {
+			const form = provider === "stripe" || provider === "chargebee";
+			headers.set(
+				"content-type",
+				form ? "application/x-www-form-urlencoded" : "application/json",
+			);
+			body = form
+				? new URLSearchParams(
+						Object.entries(options.body).map(([k, v]) => [k, String(v)]),
+					).toString()
+				: JSON.stringify(options.body);
+		}
+		const response = await fetch(base[provider] + path, {
+			method: options.method ?? (body ? "POST" : "GET"),
+			headers,
+			body,
+			redirect: "error",
+			cache: "no-store",
+			signal: AbortSignal.timeout(5000),
+		}).catch(unavailable);
+		if (options.missing && response.status === 404) return null;
+		const parsed = fields(await response.json().catch(() => null));
+		if (
+			provider === "autumn" &&
+			response.status === 409 &&
+			path === "/balances.track" &&
+			parsed.code === "duplicate_idempotency_key"
+		)
+			return {};
+		if (!response.ok || !Object.keys(parsed).length || parsed.success === false)
+			return unavailable();
+		const result =
+			provider === "commet" && "data" in parsed ? fields(parsed.data) : parsed;
+		if (typeof result.livemode === "boolean" && result.livemode !== live)
+			return unavailable();
+		return result;
+	};
+}
+
+/** Create one checkout for an administrator-mapped plan and the selected, locally authorized customer. */
+export async function startCheckout(
+	config: ActiveIntegration,
+	account: Customer,
+	product: string,
+	email: string,
+	returnUrl: string,
+	key: string,
+) {
+	const call = transport(config);
+	const ref = account.reference;
+	let customerId = account.customerId;
+	let checkoutId: string | null = null;
+	let subscriptionId: string | null = null;
+	let url: unknown;
+	switch (config.provider) {
+		case "stripe": {
+			customerId ??= required(
+				(
+					await call("/customers", {
+						key: "customer-" + ref,
+						body: { email, "metadata[allauth_reference]": ref },
+					})
+				)?.id,
+			);
+			const result = await call("/checkout/sessions", {
+				key,
+				body: {
+					mode: "subscription",
+					customer: customerId,
+					"line_items[0][price]": product,
+					"line_items[0][quantity]": 1,
+					success_url: returnUrl,
+					cancel_url: returnUrl,
+					client_reference_id: ref,
+					"subscription_data[metadata][allauth_reference]": ref,
+				},
+			});
+			checkoutId = required(result?.id);
+			url = result?.url;
+			break;
+		}
+		case "polar": {
+			const result = await call("/checkouts/", {
+				body: {
+					products: [product],
+					external_customer_id: ref,
+					customer_email: email,
+					success_url: returnUrl,
+					return_url: returnUrl,
+				},
+			});
+			checkoutId = required(result?.id);
+			url = result?.url;
+			break;
+		}
+		case "chargebee": {
+			const result = fields(
+				(
+					await call("/hosted_pages/checkout_new_for_items", {
+						key,
+						body: {
+							"customer[id]": ref,
+							"customer[email]": email,
+							"subscription_items[item_price_id][0]": product,
+							"subscription_items[quantity][0]": 1,
+							redirect_url: returnUrl,
+							cancel_url: returnUrl,
+						},
+					})
+				)?.hosted_page,
+			);
+			customerId = ref;
+			checkoutId = required(result.id);
+			url = result.url;
+			break;
+		}
+		case "creem": {
+			const result = await call("/checkouts", {
+				body: {
+					product_id: product,
+					request_id: key,
+					metadata: { allauth_reference: ref },
+					customer: customerId ? { id: customerId } : { email },
+					success_url: returnUrl,
+				},
+			});
+			checkoutId = required(result?.id);
+			url = result?.checkout_url;
+			break;
+		}
+		case "autumn": {
+			const result = await call("/billing.attach", {
+				key,
+				body: {
+					customer_id: ref,
+					customer_data: { email },
+					plan_id: product,
+					redirect_mode: "always",
+					success_url: returnUrl,
+				},
+			});
+			if (result?.customer_id !== ref && result?.customerId !== ref)
+				return unavailable();
+			customerId = ref;
+			url = result?.payment_url ?? result?.paymentUrl ?? null;
+			break;
+		}
+		case "commet": {
+			if (!customerId) {
+				const existing = await call("/customers/" + ref, { missing: true });
+				const customer =
+					existing ??
+					(await call("/customers", {
+						key: "customer-" + ref,
+						body: { id: ref, email },
+					}));
+				if (customer?.id !== ref && customer?.externalId !== ref)
+					return unavailable();
+				customerId = required(customer.id);
+			}
+			const result = await call("/subscriptions", {
+				key,
+				body: {
+					customerId,
+					planId: product,
+					successUrl: returnUrl,
+					skipTrial: true,
+				},
+			});
+			subscriptionId = required(result?.id);
+			url = result?.checkoutUrl ?? null;
+			break;
+		}
+	}
+	return {
+		customerId,
+		checkoutId,
+		subscriptionId,
+		url: url === null ? null : destination(config, url),
+	};
+}
+
+export async function openPortal(
+	config: ActiveIntegration,
+	account: Customer,
+	returnUrl: string,
+) {
+	const call = transport(config);
+	const customer = required(account.customerId);
+	let url: unknown;
+	switch (config.provider) {
+		case "stripe":
+			url = (
+				await call("/billing_portal/sessions", {
+					body: { customer, return_url: returnUrl },
+				})
+			)?.url;
+			break;
+		case "polar":
+			url = (
+				await call("/customer-sessions/", {
+					body: { customer_id: customer, return_url: returnUrl },
+				})
+			)?.customer_portal_url;
+			break;
+		case "creem":
+			url = (
+				await call("/customers/billing", { body: { customer_id: customer } })
+			)?.customer_portal_link;
+			break;
+		case "autumn":
+			url = (
+				await call("/billing.open_customer_portal", {
+					body: { customer_id: customer, return_url: returnUrl },
+				})
+			)?.url;
+			break;
+		case "commet":
+			url = (
+				await call("/portal/sessions", {
+					body: { customerId: customer, returnUrl },
+				})
+			)?.portalUrl;
+			break;
+		case "chargebee":
+			url = fields(
+				(
+					await call("/portal_sessions", {
+						body: { "customer[id]": customer, redirect_url: returnUrl },
+					})
+				)?.portal_session,
+			).access_url;
+			break;
+	}
+	return destination(config, url);
+}
+
+export interface Snapshot {
+	customerId: string | null;
+	subscriptionId: string | null;
+	product: string | null;
+	status: string;
+	periodEnd: Date | null;
+}
+/** Resolve entitlement from current provider data. Event payloads and browser returns grant nothing. */
+export async function reconcile(
+	config: ActiveIntegration,
+	account: Customer,
+): Promise<Snapshot> {
+	const call = transport(config);
+	const ref = account.reference;
+	let customerId = account.customerId;
+	const catalog = new Set(config.settings.plans.map((item) => item.product));
+	let subscriptions: Fields[] = [];
+	switch (config.provider) {
+		case "stripe": {
+			const result = await call(
+				`/subscriptions?customer=${required(customerId)}&status=all&limit=100`,
+			);
+			if (!Array.isArray(result?.data)) return unavailable();
+			subscriptions = list(result.data).map((s) => {
+				if (identifier(s.customer) !== customerId || s.livemode !== config.live)
+					return unavailable();
+				const item = list(fields(s.items).data)[0];
+				return {
+					id: s.id,
+					status: s.status,
+					product: item?.price,
+					end: item?.current_period_end ?? s.current_period_end,
+				};
+			});
+			break;
+		}
+		case "chargebee": {
+			const result = await call(
+				`/subscriptions?customer_id[is]=${ref}&limit=100`,
+				{ missing: true },
+			);
+			if (result && !Array.isArray(result.list)) return unavailable();
+			subscriptions = list(result?.list).map((row) => {
+				const s = fields(row.subscription);
+				if (s.customer_id !== ref) return unavailable();
+				return {
+					id: s.id,
+					status: s.status,
+					product: list(s.subscription_items)[0]?.item_price_id,
+					end: s.current_term_end,
+				};
+			});
+			break;
+		}
+		case "polar": {
+			const result = await call(`/customers/external/${ref}/state`, {
+				missing: true,
+			});
+			if (result) {
+				if (
+					result.external_id !== ref ||
+					!Array.isArray(result.active_subscriptions)
+				)
+					return unavailable();
+				customerId = required(result.id);
+				subscriptions = list(result.active_subscriptions).map((s) => ({
+					id: s.id,
+					status: s.status,
+					product: s.product_id,
+					end: s.current_period_end,
+				}));
+			}
+			break;
+		}
+		case "creem": {
+			let id = account.subscriptionId;
+			if (!id) {
+				const checkout = await call(
+					`/checkouts?checkout_id=${required(account.checkoutId)}`,
+				);
+				if (
+					checkout?.id !== account.checkoutId ||
+					fields(checkout?.metadata).allauth_reference !== ref
+				)
+					return unavailable();
+				if (checkout?.status !== "completed") break;
+				customerId = required(checkout.customer);
+				id = required(checkout.subscription);
+			}
+			const s = await call(`/subscriptions?subscription_id=${required(id)}`);
+			if (s?.id !== id || identifier(s.customer) !== customerId)
+				return unavailable();
+			subscriptions = [
+				{
+					id,
+					status: s.status,
+					product: s.product,
+					end: s.current_period_end_date,
+				},
+			];
+			break;
+		}
+		case "commet": {
+			const s = account.subscriptionId
+				? await call("/subscriptions/" + required(account.subscriptionId))
+				: await call(
+						"/subscriptions/active?customerId=" + required(customerId),
+					);
+			if (s && Object.keys(s).length) {
+				if (s.customerId !== customerId && s.customerId !== ref)
+					return unavailable();
+				subscriptions = [
+					{
+						id: s.id,
+						status: s.status,
+						product: s.plan,
+						end: fields(s.currentPeriod).end,
+					},
+				];
+			}
+			break;
+		}
+		case "autumn": {
+			const result = await call("/customers.get", {
+				body: { customer_id: ref },
+				missing: true,
+			});
+			if (result) {
+				if (result.id !== ref || !Array.isArray(result.subscriptions))
+					return unavailable();
+				subscriptions = list(result.subscriptions).map((s) => ({
+					id: s.id ?? s.plan_id ?? s.planId,
+					status: s.past_due || s.pastDue ? "past_due" : s.status,
+					product: s.plan_id ?? s.planId,
+					end: s.current_period_end ?? s.currentPeriodEnd,
+				}));
+			}
+			break;
+		}
+	}
+	const active = (row: Fields) =>
+		[
+			"active",
+			"trialing",
+			"in_trial",
+			"non_renewing",
+			"scheduled_cancel",
+		].includes(String(row.status));
+	const recognized = subscriptions.filter((item) =>
+		catalog.has(identifier(item.product) ?? ""),
+	);
+	const selected = recognized.find(active) ?? recognized[0] ?? subscriptions[0];
+	if (!selected)
+		return {
+			customerId,
+			subscriptionId: null,
+			product: null,
+			status: "none",
+			periodEnd: null,
+		};
+	const product = required(selected.product);
+	const periodEnd = timestamp(selected.end);
+	let status = required(selected.status);
+	if (active(selected)) status = catalog.has(product) ? "active" : "unmapped";
+	if (status === "cancelled") status = "canceled";
+	if (periodEnd && periodEnd.valueOf() <= Date.now() && status === "active")
+		status = "expired";
+	return {
+		customerId,
+		subscriptionId: required(selected.id),
+		product,
+		status,
+		periodEnd,
+	};
+}
+
+/** Events come only from the authenticated application backend. */
+export async function sendMeter(
+	config: ActiveIntegration,
+	account: Customer,
+	meter: { feature: string; value: number; seats?: boolean },
+	key: string,
+) {
+	const call = transport(config);
+	const customer = required(account.customerId);
+	if (!config.settings.features.includes(meter.feature))
+		throw httpError("BAD_REQUEST");
+	if (config.provider === "commet") {
+		if (meter.seats)
+			await call("/seats", {
+				method: "PUT",
+				key,
+				body: {
+					customerId: customer,
+					featureCode: meter.feature,
+					count: meter.value,
+				},
+			});
+		else
+			await call("/usage/events", {
+				key,
+				body: {
+					customerId: customer,
+					featureCode: meter.feature,
+					value: meter.value,
+					eventId: key,
+				},
+			});
+	} else if (meter.seats) throw httpError("BAD_REQUEST");
+	else if (config.provider === "polar")
+		await call("/events/ingest", {
+			body: {
+				events: [
+					{
+						name: meter.feature,
+						customer_id: customer,
+						external_id: key,
+						metadata: { value: meter.value },
+					},
+				],
+			},
+		});
+	else if (config.provider === "autumn")
+		await call("/balances.track", {
+			key,
+			body: {
+				customer_id: customer,
+				feature_id: meter.feature,
+				value: meter.value,
+				idempotency_key: key,
+				async: false,
+			},
+		});
+	else throw httpError("BAD_REQUEST");
+}
+
+export async function checkFeature(
+	config: ActiveIntegration,
+	account: Customer,
+	feature: string,
+) {
+	if (!config.settings.features.includes(feature))
+		throw httpError("BAD_REQUEST");
+	const call = transport(config);
+	const customer = required(account.customerId);
+	if (config.provider === "autumn") {
+		const response = await call("/balances.check", {
+			body: { customer_id: customer, feature_id: feature },
+		});
+		return { allowed: response?.allowed === true };
+	}
+	if (config.provider === "commet") {
+		const response = await call(
+			`/feature-access/${encodeURIComponent(feature)}?customerId=${customer}`,
+		);
+		return {
+			allowed: response?.allowed === true && response.enabled !== false,
+		};
+	}
+	throw httpError("BAD_REQUEST");
+}
+
+/** The only Dub payload is a consenting, attributed sign-up and a project-bound opaque identifier. */
+export async function trackLead(
+	token: string,
+	reference: string,
+	eventName: string,
+	clickId: string,
+) {
+	const response = await fetch("https://api.dub.co/track/lead", {
+		method: "POST",
+		redirect: "error",
+		cache: "no-store",
+		signal: AbortSignal.timeout(5000),
+		headers: {
+			"Content-Type": "application/json",
+			authorization: "Bearer " + token,
+			"Idempotency-Key": digest(reference),
+		},
+		body: JSON.stringify({ clickId, eventName, customerExternalId: reference }),
+	}).catch(unavailable);
+	if (!response.ok) return unavailable();
+}

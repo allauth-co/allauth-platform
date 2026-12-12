@@ -21,6 +21,10 @@ const changed = "fixture-password-replaced";
 const messages: { to: string; html: string }[] = [];
 const env = {
 	AUTH_RUNTIME: "node",
+	ALLAUTH_DEPLOYMENT_MODE: "self-hosted",
+	ALLAUTH_TWILIO_ACCOUNT_SID: "AC" + "a".repeat(32),
+	ALLAUTH_TWILIO_VERIFY_SERVICE_SID: "VA" + "a".repeat(32),
+	ALLAUTH_TWILIO_AUTH_TOKEN: "fixture",
 	GITHUB_CLIENT_ID: "github-fixture",
 	GITHUB_CLIENT_SECRET: "github-test-secret",
 	MICROSOFT_CLIENT_ID: "microsoft-fixture",
@@ -66,6 +70,10 @@ describe.skipIf(!existsSync(fixture))(
 				"007-auth-configuration.sql",
 				"008-application-environments.sql",
 				"009-workspaces.sql",
+				"029-managed-services.sql",
+				"030-auth-methods.sql",
+				"031-travel.sql",
+				"032-oauth-integrations.sql",
 			]) {
 				await db.query(
 					readFileSync(
@@ -705,6 +713,93 @@ describe.skipIf(!existsSync(fixture))(
 					})
 				).status,
 			).toBe(403);
+		});
+		it("preserves the platform MFA challenge on SMS sign-in and never returns session tokens", async () => {
+			const owner = await browser("user");
+			await db.query(
+				`INSERT INTO public."allauthServicePolicy" ("realmId",version,policy)
+				VALUES ('platform',1,$1)`,
+				[{ sms: true, challenge: false, travel: false }],
+			);
+			const phone = "+61411111111";
+			const send = async (purpose: string, cookie?: string) => {
+				const response = await route(
+					"/api/auth/phone-number/send-otp",
+					{ purpose, phone },
+					cookie,
+				);
+				expect(response.status).toBe(200);
+				return (await response.json()) as { id: string };
+			};
+			let counter = 0;
+			vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+				expect(url).toMatch(/^https:\/\/verify\.twilio\.com\//);
+				const sid = (init.body as URLSearchParams).get("VerificationSid");
+				return Response.json({
+					service_sid: env.ALLAUTH_TWILIO_VERIFY_SERVICE_SID,
+					sid: sid ?? "VE" + (++counter).toString().padStart(32, "0"),
+					status: sid ? "approved" : "pending",
+				});
+			});
+			try {
+				const enrol = await send("enroll", owner.cookie);
+				const registered = await route(
+					"/api/auth/phone-number/verify",
+					{ ...enrol, code: "123456" },
+					owner.cookie,
+				);
+				expect(registered.status).toBe(200);
+				const login = () =>
+					send("sign-in").then((proof) =>
+						route("/api/auth/sign-in/phone-number", {
+							...proof,
+							code: "123456",
+						}),
+					);
+				const response = await login();
+				expect(response.status).toBe(200);
+				expect(await response.json()).not.toHaveProperty("token");
+				expect(
+					response.headers
+						.getSetCookie()
+						.some((value) =>
+							value.startsWith("__Secure-better-auth.session_token="),
+						),
+				).toBe(true);
+				await db.query(
+					`UPDATE "user" SET "twoFactorEnabled"=true WHERE id=$1`,
+					[owner.id],
+				);
+				await db.query(
+					`INSERT INTO "twoFactor" (id, "userId", secret, "backupCodes", verified)
+					VALUES ($1,$2,'fixture','fixture',true)`,
+					[randomUUID(), owner.id],
+				);
+				await db.query('DELETE FROM "session" WHERE "userId"=$1', [owner.id]);
+				const pending = await login();
+				expect(await pending.json()).toMatchObject({
+					twoFactorRedirect: true,
+					twoFactorMethods: ["totp"],
+				});
+				expect(
+					pending.headers
+						.getSetCookie()
+						.some((value) => value.includes(".two_factor=")),
+				).toBe(true);
+				expect(
+					(
+						await db.query('SELECT id FROM "session" WHERE "userId"=$1', [
+							owner.id,
+						])
+					).rowCount,
+				).toBe(0);
+			} finally {
+				vi.unstubAllGlobals();
+				await db.query(
+					'DELETE FROM public."allauthServicePolicy" WHERE "realmId"=$1',
+					["platform"],
+				);
+			}
 		});
 	},
 );

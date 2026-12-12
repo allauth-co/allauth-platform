@@ -12,6 +12,7 @@ import {
 	ForgotPassword,
 	ResetPassword,
 	SignUp,
+	signInWithPopup,
 	useAllAuth,
 	withAuthReturnTo,
 } from "@/sdk/react";
@@ -66,12 +67,16 @@ function HostedProjectProviderButtons({
 		setPending: (pending: boolean) => void;
 	};
 }) {
-	const { capabilities, client } = useAllAuth();
+	const { capabilities, client, basePath } = useAllAuth();
+	const [popup, setPopup] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	if (!capabilities || (signUp && capabilities.signUpEnabled === false))
 		return null;
 	const providers = [
+		...(includeNative && capabilities.oidcLabel
+			? (["allauth_oidc"] as const)
+			: []),
 		...(["apple", "google", "microsoft"] as const).filter(
 			(provider) => includeNative && capabilities[provider],
 		),
@@ -80,6 +85,7 @@ function HostedProjectProviderButtons({
 	];
 	if (!providers.length) return null;
 	const labels = {
+		allauth_oidc: capabilities.oidcLabel,
 		apple: "Apple",
 		github: "GitHub",
 		google: "Google",
@@ -93,6 +99,20 @@ function HostedProjectProviderButtons({
 		setError("");
 		try {
 			const callbackURL = new URL(destination, window.location.origin).href;
+			if (popup && capabilities?.oauthPopup) {
+				await signInWithPopup(
+					client,
+					{
+						provider:
+							provider === "google"
+								? capabilities.googleProvider || "allauth"
+								: provider,
+						callbackURL,
+					},
+					basePath,
+				);
+				return;
+			}
 			const result = await client.signIn.social({
 				provider:
 					provider === "google"
@@ -117,6 +137,17 @@ function HostedProjectProviderButtons({
 	}
 	return (
 		<>
+			{capabilities.oauthPopup && (
+				<label>
+					<input
+						type="checkbox"
+						checked={popup}
+						disabled={busy || controls?.disabled}
+						onChange={(event) => setPopup(event.target.checked)}
+					/>{" "}
+					Open provider sign-in in a new window
+				</label>
+			)}
 			{providers.map((provider) => (
 				<button
 					key={provider}
@@ -262,7 +293,8 @@ function HostedProjectSignUp({
 		!capabilities.emailPassword &&
 		!capabilities.google &&
 		!capabilities.apple &&
-		!capabilities.microsoft
+		!capabilities.microsoft &&
+		!capabilities.oidcLabel
 	) {
 		return (
 			<HostedProjectCard showBrandName={false} title={title} footer={footer}>

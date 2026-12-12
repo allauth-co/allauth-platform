@@ -8,7 +8,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AllAuthClient, AllAuthOrganization } from "@/sdk/client";
 import { authError } from "@/sdk/helpers";
-import { useHostedOrganizationClient } from "./hosted-organization-client";
+import { TenantBillingPanel } from "@/sdk/tenant-billing-panel";
+import {
+	useAccountBasePath,
+	useHostedOrganizationClient,
+} from "./hosted-organization-client";
 import { useHostedOrganizationPermission } from "./hosted-organization-management";
 import { HostedOrganizationPeople } from "./hosted-organization-people";
 import { HostedOrganizationRoles } from "./hosted-organization-roles";
@@ -61,6 +65,7 @@ function OrganizationDetail({
 	const session = client.useSession();
 	const organizationId =
 		session.data?.session.activeOrganizationId || undefined;
+	const basePath = useAccountBasePath();
 	const userId = session.data?.user.id;
 	const organization = useQuery({
 		queryKey: ["hosted-organization", "detail", userId, organizationId],
@@ -186,6 +191,12 @@ function OrganizationDetail({
 					userId={userId}
 					canReadRoles={roles.data === true}
 					departed={() => router.replace(organizationListPath)}
+				/>
+			)}
+			{selectedView === "settings" && basePath !== "/api/auth" && (
+				<TenantBillingPanel
+					basePath={basePath}
+					organizationId={organization.data.id}
 				/>
 			)}
 			{selectedView === "settings" && (

@@ -14,6 +14,8 @@ import {
 	errorMessage,
 } from "@/lib/shared";
 import { createAllAuthClient } from "@/sdk/client";
+import { signInWithPopup } from "@/sdk/oauth-popup";
+import { PhoneSignIn } from "@/sdk/phone";
 import { LogoIcon } from "./logo";
 import { Button } from "./ui/button";
 import {
@@ -73,6 +75,7 @@ export function PlatformSignIn() {
 			"https://allauth.invalid",
 			new URLSearchParams(params.toString()),
 		) ?? path;
+	const [popup, setPopup] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [email, setEmail] = useState("");
 	const [password, setPassword] = useState("");
@@ -113,9 +116,13 @@ export function PlatformSignIn() {
 			await finish(data);
 		});
 	};
-	const social = (provider: "google" | "github" | "microsoft" | "apple") =>
+	const social = (
+		provider: "google" | "github" | "microsoft" | "apple" | "allauth_oidc",
+	) =>
 		run(async () => {
 			const callbackURL = await authenticationCallback(params);
+			if (popup && configuration?.oauthPopup && !oauthQuery)
+				return signInWithPopup(client, { provider, callbackURL }, "/api/auth");
 			const { error } = await client.signIn.social({
 				provider,
 				callbackURL,
@@ -213,10 +220,31 @@ export function PlatformSignIn() {
 							</div>
 						)}
 					{configuration &&
-						(["google", "apple", "microsoft", "github"] as const).some(
-							(provider) => configuration[provider],
-						) && (
+						(configuration.oidcLabel ||
+							(["google", "apple", "microsoft", "github"] as const).some(
+								(provider) => configuration[provider],
+							)) && (
 							<div className="grid gap-2">
+								{configuration.oauthPopup && !oauthQuery && (
+									<label>
+										<input
+											type="checkbox"
+											disabled={busy}
+											checked={popup}
+											onChange={(event) => setPopup(event.target.checked)}
+										/>{" "}
+										Open provider sign-in in a new window
+									</label>
+								)}
+								{configuration.oidcLabel && (
+									<Button
+										variant="outline"
+										disabled={busy}
+										onClick={() => void social("allauth_oidc")}
+									>
+										Continue with {configuration.oidcLabel}
+									</Button>
+								)}
 								{(["google", "apple", "microsoft", "github"] as const)
 									.filter((provider) => configuration[provider])
 									.map((provider) => (
@@ -227,7 +255,9 @@ export function PlatformSignIn() {
 											onClick={() => void social(provider)}
 										>
 											Continue with{" "}
-											{provider.charAt(0).toUpperCase() + provider.slice(1)}
+											{provider === "github"
+												? "GitHub"
+												: provider.charAt(0).toUpperCase() + provider.slice(1)}
 										</Button>
 									))}
 							</div>
@@ -353,6 +383,20 @@ export function PlatformSignIn() {
 							</Button>
 						</details>
 					)}
+					<div className="allauth">
+						{configuration?.sms && (
+							<PhoneSignIn
+								basePath="/api/auth"
+								complete={async (result) => {
+									if (result.twoFactorRedirect)
+										window.location.assign(
+											"/two-factor" + window.location.search,
+										);
+									else await finish(result);
+								}}
+							/>
+						)}
+					</div>
 					{configuration?.signUpEnabled !== false && (
 						<p className="text-sm text-center text-muted-foreground">
 							New to AllAuth?{" "}

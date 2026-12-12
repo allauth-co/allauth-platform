@@ -18,6 +18,44 @@ or find organization members available for that team. The users list accepts
 `excludeOrganizationId` to find prospective organization members. These tools
 require the matching organization collection routes on the deployed service.
 
+## Update user metadata
+
+`allauth_user_metadata_update` accepts an exact project and user ID. Supply
+`publicMetadata`, `privateMetadata` or both. Each supplied object replaces the
+application’s fields in that object. Omitted objects remain unchanged. The request
+allows up to 64,000 serialized characters. AllAuth retains its own Clerk import
+record and rejects attempts to set `privateMetadata.allauthClerkMigration`. Reads
+omit private metadata. Keep sensitive inputs out of chat and logs.
+
+## Inspect user details
+
+`allauth_users_list` accepts `mfa` with `enrolled`, `unenrolled` or `all`. The
+server applies this filter together with the existing status, role and search
+filters before counting and paging. The MFA enrolled total on Overview opens
+the same filtered list.
+
+`allauth_user_get` and `GET /api/admin/users/{userId}` return the selected
+user’s linked accounts, active sessions, organization memberships and retained
+activity. Keep the exact `project` on every request. Each collection includes
+its own `total`, `limit` and `offset` under `pagination`. By default, the first
+three lists return up to 100 rows each and `recentEvents` returns up to 20.
+
+To inspect a single list, choose `collection` and optionally supply `search`
+(up to 128 characters), `limit` (1–100) and `offset` (starting at zero). Only
+that collection changes. Advance the offset by the limit until the next
+offset reaches the total. For example, `collection=sessions&search=Firefox&limit=25&offset=25`
+returns the second page of active sessions matching Firefox.
+
+| Collection     | Search fields                                                     |
+| -------------- | ----------------------------------------------------------------- |
+| `accounts`     | Provider or exact linked account ID                               |
+| `sessions`     | User agent, IP address or exact session ID                        |
+| `memberships`  | Organization name, slug, membership role or exact organization ID |
+| `recentEvents` | Event type, outcome or exact event ID                             |
+
+Activity follows the selected environment’s audit retention. The response
+omits credentials and private metadata.
+
 ## Build and authenticate
 
 From the AllAuth repository:

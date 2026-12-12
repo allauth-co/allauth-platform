@@ -66,7 +66,8 @@ export async function listNotifications(
 	const readById = new Map(
 		reads.rows.map((read) => [read.notificationId, read.readAt.toISOString()]),
 	);
-	const latestVersion = activeSdkAnnouncements()[0]?.version ?? null;
+	const latestVersion =
+		activeSdkAnnouncements(new Date(), "@allauth/react")[0]?.version ?? null;
 	return {
 		notifications: releases
 			.slice(page.offset, page.offset + page.limit)

@@ -24,6 +24,7 @@ import { canonicalIP } from "../control/security-policy";
 import { webhookEventTypes } from "../control/webhook-contract";
 import { authenticationEmail } from "../email/authentication";
 import { emailConfigured, sendAuthEmail } from "../email/send";
+import { providerOptions, readOAuth } from "../managed/oauth-storage";
 import {
 	parseProjectEmailAliases,
 	projectEmailAliasVariable,
@@ -285,6 +286,7 @@ async function readSupportedProviders(
 		);
 	const microsoft = readProjectMicrosoftProvider(env, registered.slug);
 	const apple = readProjectAppleProvider(env, registered.slug);
+	const oauthSettings = await readOAuth(database, registered.id);
 	const storedGoogle = await googleProviderRepository(database, env).read(
 		registered.id,
 	);
@@ -339,6 +341,7 @@ async function readSupportedProviders(
 		"allauth",
 		"siwe",
 		...(google ? ["google"] : []),
+		...(oauthSettings.policy.provider ? ["allauth_oidc"] : []),
 		...(microsoft ? ["microsoft"] : []),
 		...(apple ? ["apple"] : []),
 		...enterpriseProviderIds,
@@ -402,7 +405,7 @@ async function readSupportedProviders(
 	await assertProjectOAuthGrantAdmission(database, schema);
 	if (agentHosts) await assertOwnedProjectAgentAdmission(database, schema);
 	await assertOwnedProjectWebhookAdmission(database, schema);
-	return { google, microsoft, apple, agentHosts };
+	return { google, microsoft, apple, agentHosts, oauthSettings };
 }
 
 function projectSupport(options: Options, platformOrigin: string) {
@@ -494,11 +497,12 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 	const linkBase = hosted ? `${origin}${basePath}` : `${app}/api/allauth`;
 	const mailEnvironment = projectEmailEnvironment(env, project.slug);
 	const hasEmail = emailConfigured(mailEnvironment);
-	const { google, microsoft, apple, agentHosts } = await readSupportedProviders(
-		options,
-		`${origin}${basePath}`,
-		customSamlTransport,
-	);
+	const { google, microsoft, apple, agentHosts, oauthSettings } =
+		await readSupportedProviders(
+			options,
+			`${origin}${basePath}`,
+			customSamlTransport,
+		);
 	const callbacks = {
 		primaryOrigin: app,
 		publicOrigin: hosted ? origin : undefined,
@@ -623,7 +627,7 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 				ownershipAndDeletion: () =>
 					ownedAvatarReady(database, avatarScope, env),
 			}
-		: brandingStorage(env).available
+		: brandingStorage(env).available === true
 			? { upload: (asset) => storeBrandingAsset(asset, avatarScope, env) }
 			: undefined;
 	const revokeAppleGrants = createOwnedProjectAppleDeletion({
@@ -661,6 +665,10 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 		readProjectPrincipal: (headers) => engine.readPrincipal(headers),
 	});
 	const engine: AuthEngine = createOwnedProjectEngine({
+		managedServices: {
+			env,
+			scope: { realmId: project.id, workspaceId: project.workspaceId },
+		},
 		database,
 		project,
 		policy,
@@ -694,6 +702,7 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 		},
 		issuer: { platformOrigin: platform, errorURL: `${platform}/auth-error` },
 		sso: {
+			...(hosted ? {} : { sdkOrigin: app }),
 			defaultErrorURL: `${platform}/auth-error`,
 			tokenKeys: encryptionKeys,
 			saml: "generated-sp",
@@ -709,6 +718,13 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 		support: projectSupport(options, platform),
 		walletOrigin: browserOrigin,
 		oauth: {
+			...providerOptions(
+				oauthSettings,
+				project.id,
+				env,
+				linkBase,
+				hosted ? undefined : project,
+			),
 			tokenKeys: encryptionKeys,
 			defaultErrorURL: `${platform}/auth-error`,
 			...(google
@@ -753,6 +769,7 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 			};
 		},
 		security: {
+			services: { env, realmId: project.id },
 			// Control cookies and counters use the derived realm key across session-key rotations.
 			secret: options.signingSecret,
 			requireTrustedIP: true,

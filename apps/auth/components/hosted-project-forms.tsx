@@ -16,6 +16,7 @@ import {
 	passwordPolicyDescription,
 	passwordPolicyError,
 } from "@/sdk/password-policy";
+import { PhoneSignIn, useRegistrationChallenge } from "@/sdk/phone";
 import { useAllAuth, withAuthReturnTo } from "@/sdk/react";
 import { ApplicationBrandFooter } from "./application-brand";
 import { useHostedPasskeySignIn } from "./hosted-project-passkey";
@@ -437,6 +438,7 @@ export function HostedProjectSignIn({
 	>;
 }) {
 	const {
+		basePath,
 		branding,
 		capabilities,
 		challenge,
@@ -463,17 +465,30 @@ export function HostedProjectSignIn({
 			}
 		>
 			{capabilities ? (
-				<PasswordForm
-					identifier="combined"
-					destination={destination}
-					showRecovery={showRecovery}
-					showPassword={capabilities.emailPassword}
-					renderProviders={renderProviders}
-					onChallenge={(methods) => {
-						setMethods(methods);
-						setChallenge(true);
-					}}
-				/>
+				<>
+					{capabilities.sms && (
+						<PhoneSignIn
+							basePath={basePath}
+							complete={(result) => {
+								if (result.twoFactorRedirect) {
+									setMethods(result.twoFactorMethods);
+									setChallenge(true, result.twoFactorMethods);
+								} else window.location.assign(destination);
+							}}
+						/>
+					)}
+					<PasswordForm
+						identifier="combined"
+						destination={destination}
+						showRecovery={showRecovery}
+						showPassword={capabilities.emailPassword}
+						renderProviders={renderProviders}
+						onChallenge={(methods) => {
+							setMethods(methods);
+							setChallenge(true);
+						}}
+					/>
+				</>
 			) : configError ? (
 				<>
 					<FormError message={configError} />
@@ -527,7 +542,11 @@ export function HostedProjectPasswordSignup({
 	destination: string;
 	showEmail: boolean;
 }) {
-	const { capabilities, client } = useAllAuth();
+	const { capabilities, client, basePath } = useAllAuth();
+	const bot = useRegistrationChallenge(
+		basePath,
+		capabilities?.botChallenge === true,
+	);
 	const policy = capabilities?.passwordPolicy ?? defaultPasswordPolicy;
 	const id = useId();
 	const submitting = useRef(false);
@@ -564,6 +583,7 @@ export function HostedProjectPasswordSignup({
 		const form = event.currentTarget;
 		if (submitting.current || !form.reportValidity()) return;
 		const fields = new FormData(form);
+		if (bot.blocked) return;
 		const firstName = formValue(fields, "firstName").trim();
 		const name = [firstName, formValue(fields, "lastName").trim()]
 			.filter(Boolean)
@@ -583,6 +603,7 @@ export function HostedProjectPasswordSignup({
 		setBusy(true);
 		try {
 			const result = await client.signUp.email({
+				...(bot.fetchOptions && { fetchOptions: bot.fetchOptions }),
 				name,
 				email,
 				password,
@@ -607,6 +628,7 @@ export function HostedProjectPasswordSignup({
 					);
 			}
 		} catch (cause) {
+			bot.reset();
 			setError(authError(cause));
 		} finally {
 			submitting.current = false;
@@ -689,7 +711,12 @@ export function HostedProjectPasswordSignup({
 				/>
 			</fieldset>
 			<p className="allauth-muted">{passwordPolicyDescription(policy)}</p>
-			<button type="submit" className="allauth-primary" disabled={busy}>
+			{bot.field}
+			<button
+				type="submit"
+				className="allauth-primary"
+				disabled={busy || bot.blocked}
+			>
 				{busy ? "Creating account…" : "Continue"}
 			</button>
 		</form>
@@ -769,6 +796,7 @@ export function HostedProjectEmail({
 							<label htmlFor={`${id}-otp`}>Email code</label>
 							<input
 								id={`${id}-otp`}
+								key="otp"
 								name="otp"
 								autoComplete="one-time-code"
 								inputMode="numeric"

@@ -6,14 +6,14 @@ See [INSTALL.md](./INSTALL.md) for build, Google/device login, optional password
 
 ## Coverage
 
-The catalog defines **88 tools**: **79 are available by default**, **30 in read-only mode**, and all 88 when sensitive tools are enabled with writes permitted. Availability is a local connection policy; every call still passes the service's authorization and tenant checks.
+The catalog defines **93 tools**. Local connection policy exposes **82 by default**, **32 in read-only mode** and all 93 when sensitive tools and writes are enabled. Every call still passes the service’s authorization and tenant checks.
 
 | Operation family | Supported controls |
 | --- | --- |
 | Workspaces | List, create, rename, delete empty workspaces; inspect members and invitations; change member roles; remove members; send, resend, cancel, and accept invitations. |
-| Application environments | List authorized environments; provision Development or Production in an explicit workspace; rotate proxy credentials. Provisioning and rotation require sensitive tools. |
+| Application environments | List authorized environments; provision Development or Production in an explicit workspace; rotate proxy credentials. Provisioning, rotation and backend credential creation require sensitive tools. |
 | Domains | List and add custom authentication domains; obtain DNS requirements; check verification; remove domains. DNS-provider changes remain outside these tools. |
-| Users | Search, inspect, create, ban/unban, change roles, replace supplied metadata, revoke sessions, and delete users in one exact application environment. |
+| Users | Search, inspect, create, ban/unban, change roles, replace supplied application metadata, revoke sessions, and delete users in one exact application environment. |
 | Organizations | Search and inspect organizations; page and search all members, team rosters, teams, roles and invitations; create, update, delete; manage membership and access. Existing ownership and directory-management rules apply. |
 | Authentication and branding | Read and update versioned authentication policy; read and update complete application branding; upload inline image assets. Branding is shared by the application's environments. |
 | Activity and sessions | Read overview counts, UTC analytics and cohorts, retained events and detailed logs; list safe session attributes and revoke a session by ID. |
@@ -49,7 +49,9 @@ Device login requires the matching app-local server integration that returns a s
 
 Both methods save sessions in a private, origin-specific local store. `doctor` checks the configured session. `logout` forgets the saved local session; it does not revoke it remotely. When invoking a source-package script use `pnpm run login`; `pnpm login` is the separate package-registry command.
 
-The server cannot administer root-platform users, impersonate users, reset arbitrary passwords, or write tenant-native OAuth clients through workspace authority. SSO provider mutations require a separate tenant-session workflow and are not exposed here. It does not install or configure an identity provider, change provider secrets or infrastructure environment variables, edit DNS at the provider, deploy AllAuth, or migrate application users. Managed SCIM setup uses an already verified SSO provider.
+Workspace authority does not grant access to administer platform users, impersonate users, reset arbitrary passwords or write native OAuth clients through MCP. The sensitive Google settings tool can save direct provider credentials for a selected project. Enterprise SSO provider changes require a separate tenant session. Managed SCIM setup uses an existing verified SSO provider. Import tools support bounded Clerk user and pending invitation batches. DNS-provider changes, infrastructure variables and deployment stay outside these tools.
+
+`allauth_user_metadata_update` replaces only supplied application-owned metadata objects. Omit an object to retain it. AllAuth reserves `privateMetadata.allauthClerkMigration` for import provenance, including when clearing application private fields with an empty object. User detail reads omit private metadata. Never place passwords, private metadata or credential values in chat. The local sensitive-tools switch controls tool availability. It does not redact ordinary tool arguments or public metadata.
 
 This package exposes **stdio only**. It does not host an HTTP/SSE MCP endpoint, OAuth authorization server, public connector, or Claude Desktop extension bundle. AllAuth's service origin is an ordinary HTTP API origin and is not a remote MCP endpoint. Better Auth's separate `@better-auth/mcp` authentication plugin does not install this management server.
 

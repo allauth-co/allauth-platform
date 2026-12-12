@@ -84,7 +84,11 @@ export async function readWorkspaceBillingSummary(
 				commerciallyManaged &&
 				canManageBilling &&
 				configuration.configured &&
-				configuration.enabled,
+				configuration.enabled &&
+				(!row ||
+					["free", "canceled", "incomplete_expired"].includes(
+						row.stripeStatus,
+					)),
 			portalAvailable:
 				commerciallyManaged &&
 				canManageBilling &&

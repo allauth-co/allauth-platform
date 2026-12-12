@@ -45,3 +45,17 @@ Migration `006-analytics.sql` establishes the collection timestamp and imports s
 Chart `values` are `null` for unknown or incomplete history, rather than fake zero. `observed` holds actual collected values for a distinct partial-data rendering. Hide unknown points; identify partial points clearly. Organization `traffic` and per-point sign-in fields are `null`: user sign-in attempts are not automatically attributed to an organization. User sign-in/failure traffic comes from canonical completion events and survives audit deletion. Pending MFA does not count as completed sign-in.
 
 The public TypeScript contract is in `lib/control/analytics-types.ts`. Analytics facts have no automatic age-based pruning; audit retention is controlled separately.
+
+## Overview links
+
+Selecting **MFA enrolled** opens the directory with `mfa=enrolled`. The
+directory counts all accounts with MFA enabled, including accounts outside the
+selected activity period. **OAuth applications** in an application environment
+opens a read-only list of that environment’s registered clients. Client changes
+require the project’s own verified administrator session.
+
+On the platform, `totals.managedApplications` counts the clients managed by the
+platform OAuth applications screen. Internal broker registrations remain in
+`totals.applications`, which still counts every registered client. Project
+overviews use `totals.applications` directly. Selecting a user or organization
+in a cohort retains the application environment and workspace selection.

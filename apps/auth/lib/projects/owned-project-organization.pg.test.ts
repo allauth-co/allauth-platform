@@ -27,6 +27,7 @@ import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import { createProjectEngineStore } from "./owned-project-engine-store";
+import { createManagedOrganizationService } from "./owned-project-managed-organizations";
 import type { OwnedProjectOrganizationOptions } from "./owned-project-organization";
 import { createOwnedProjectOrganizationHttp } from "./owned-project-organization";
 import { createOwnedProjectInvitationEmail } from "./owned-project-organization-email";
@@ -146,6 +147,7 @@ describe.skipIf(!existsSync(fixturePath))(
 						"002-control-plane.sql",
 						"004-webhooks.sql",
 						"005-free-plugins.sql",
+						"026-managed-organizations.sql",
 					])
 						await client.query(
 							readFileSync(
@@ -264,6 +266,234 @@ describe.skipIf(!existsSync(fixturePath))(
 				cookie: `${cookieName}=${encodeURIComponent(`${token}.${signature}`)}`,
 			};
 		}
+
+		it("provisions one managed realm, keeps private rosters, and uses native membership lifecycle", async () => {
+			const owner = await account();
+			const applicant = await account();
+			const unverified = await account({ verified: false });
+			const foreign = await account({ namespace: other });
+			const operator = await account();
+			const notifications: string[] = [];
+			const manage = createManagedOrganizationService({
+				database,
+				project: { schemaName: schema },
+				invitationEmail: {
+					async send(notification) {
+						expect(notification.useApplicationOrigin).toBe(true);
+						notifications.push(notification.invitation.id);
+					},
+				},
+			});
+			const organizationSeed = {
+				action: "create",
+				externalId: randomUUID(),
+				name: "Managed organization",
+				slug: `managed-${randomUUID()}`,
+				ownerId: owner.id,
+				joinPolicy: "restricted",
+			};
+			const run = (input: object) => manage(input, "fixture-writer");
+			expect(
+				(await run({ ...organizationSeed, ownerId: unverified.id })).status,
+			).toBe(403);
+			expect(
+				(await run({ ...organizationSeed, ownerId: foreign.id })).status,
+			).toBe(403);
+			const provisioned = await Promise.all([
+				run(organizationSeed),
+				run(organizationSeed),
+			]);
+			expect(provisioned.map((response) => response.status).sort()).toEqual([
+				200, 201,
+			]);
+			const [{ organization }, replay] = (await Promise.all(
+				provisioned.map((response) => response.json()),
+			)) as [{ organization: { id: string; slug: string } }, unknown];
+			expect(replay).toEqual({ organization });
+			const target = { organizationId: organization.id };
+			const browser = owned();
+			expect(
+				(await browser("join-managed", applicant.cookie, target)).status,
+			).toBe(403);
+			expect((await browser("join-managed", "", target)).status).toBe(401);
+			expect(
+				(
+					await browser(
+						"join-managed",
+						applicant.cookie,
+						target,
+						"https://foreign.example",
+					)
+				).status,
+			).toBe(403);
+			expect(
+				(
+					await browser(
+						`list-members?organizationSlug=${organization.slug}`,
+						owner.cookie,
+					)
+				).status,
+			).toBe(403);
+			expect(
+				await (
+					await browser(
+						`get-full-organization?organizationId=${organization.id}`,
+						owner.cookie,
+					)
+				).json(),
+			).toMatchObject({ members: [], invitations: [], teams: [] });
+			expect(
+				(
+					await browser("invite-member", owner.cookie, {
+						...target,
+						email: applicant.email,
+						role: "member",
+					})
+				).status,
+			).toBe(403);
+			expect((await browser("delete", owner.cookie, target)).status).toBe(403);
+			await expect(
+				database.query(`DELETE FROM "${schema}"."organization" WHERE id = $1`, [
+					organization.id,
+				]),
+			).rejects.toMatchObject({ code: "PAA02" });
+			await expect(
+				member(organization.id, operator.id, "owner"),
+			).rejects.toMatchObject({ code: "PAA02" });
+			expect(
+				(
+					await run({
+						...target,
+						action: "list-invitations",
+						actorId: applicant.id,
+					})
+				).status,
+			).toBe(403);
+
+			const operatorRequest = {
+				...target,
+				actorId: operator.id,
+				operator: true,
+			};
+			const invite = await run({
+				...operatorRequest,
+				action: "invite",
+				email: applicant.email,
+				role: "member",
+			});
+			expect(invite.status).toBe(200);
+			const { invitation } = (await invite.json()) as {
+				invitation: { id: string };
+			};
+			expect(notifications).toEqual([invitation.id]);
+			expect(
+				await (
+					await run({ ...operatorRequest, action: "list-invitations" })
+				).json(),
+			).toMatchObject({ total: 1, invitations: [{ id: invitation.id }] });
+			expect(
+				(
+					await browser("accept-invitation", unverified.cookie, {
+						invitationId: invitation.id,
+					})
+				).status,
+			).toBe(403);
+			expect(
+				(
+					await browser("accept-invitation", applicant.cookie, {
+						invitationId: invitation.id,
+					})
+				).status,
+			).toBe(200);
+			const members = await database.query<{
+				id: string;
+				userId: string;
+				role: string;
+			}>(
+				`SELECT id, "userId", role FROM "${schema}"."member" WHERE "organizationId" = $1`,
+				[organization.id],
+			);
+			const nextOwner = members.rows.find(
+				(item) => item.userId === applicant.id,
+			)!;
+			const formerOwner = members.rows.find(
+				(item) => item.userId === owner.id,
+			)!;
+			expect(
+				await (
+					await run({
+						...operatorRequest,
+						action: "transfer-owner",
+						memberId: nextOwner.id,
+					})
+				).json(),
+			).toMatchObject({
+				member: { id: nextOwner.id, role: "owner" },
+				formerOwner: { id: formerOwner.id, role: "admin" },
+			});
+			expect(
+				(
+					await run({
+						...target,
+						action: "set-member-role",
+						actorId: owner.id,
+						memberId: nextOwner.id,
+						role: "member",
+					})
+				).status,
+			).toBe(403);
+			expect(
+				(await run({ ...target, action: "update", joinPolicy: "open" })).status,
+			).toBe(200);
+			expect(
+				(await browser("join-managed", unverified.cookie, target)).status,
+			).toBe(403);
+			const join = await browser("join-managed", operator.cookie, target);
+			expect(join.status).toBe(200);
+			const { member: joined } = (await join.json()) as {
+				member: { id: string; role: string };
+			};
+			expect(joined.role).toBe("member");
+			expect(
+				await (await browser("join-managed", operator.cookie, target)).json(),
+			).toMatchObject({ member: { id: joined.id } });
+			expect(
+				(
+					await run({
+						...target,
+						action: "remove-member",
+						actorId: applicant.id,
+						memberId: joined.id,
+					})
+				).status,
+			).toBe(200);
+			expect(
+				(await browser("join-managed", operator.cookie, target)).status,
+			).toBe(403);
+			expect(
+				(
+					await run({
+						...operatorRequest,
+						action: "remove-member",
+						memberId: nextOwner.id,
+					})
+				).status,
+			).toBe(403);
+			const events = await database.query<{ type: string }>(
+				`SELECT type FROM "${schema}"."allauthEvent" WHERE "organizationId" = $1 AND outcome = 'success'`,
+				[organization.id],
+			);
+			expect(events.rows.map((event) => event.type)).toEqual(
+				expect.arrayContaining([
+					"organization.created",
+					"organization.invitation.created",
+					"organization.invitation.accepted",
+					"organization.member.role-updated",
+					"organization.member.added",
+					"organization.member.removed",
+				]),
+			);
+		});
 
 		async function organizationFixture(
 			owner: Account,

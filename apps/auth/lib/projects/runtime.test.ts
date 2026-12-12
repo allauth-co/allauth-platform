@@ -17,6 +17,7 @@ import {
 const fixture = vi.hoisted(() => {
 	return {
 		getProject: vi.fn(),
+		readOAuth: vi.fn(async () => ({ version: 0 })),
 		readAuthPolicy: vi.fn(),
 		resolveHostedBinding: vi.fn(),
 		admitted: { writer: "legacy" as "legacy" | "allauth", revision: 0 },
@@ -47,6 +48,7 @@ vi.mock("../project-providers/repository", () => ({
 			? { clientId: stored.clientId, clientSecret: "fixture-direct-secret" }
 			: undefined,
 }));
+vi.mock("../managed/oauth-storage", () => ({ readOAuth: fixture.readOAuth }));
 vi.mock("../auth-policy/storage", () => ({
 	readAuthPolicy: fixture.readAuthPolicy,
 }));
@@ -70,6 +72,7 @@ vi.mock("./owned-project-runtime-factory", () => ({
 }));
 vi.mock("./registry", () => ({
 	getProject: fixture.getProject,
+	projectRegistryPool: () => ({}),
 	projectBrokerSecret: async () => "fixture-broker-secret",
 }));
 vi.mock("../auth-environment", () => ({
@@ -121,6 +124,29 @@ function createdProject(): Project {
 describe("project runtime transport rotation", () => {
 	beforeEach(() => {
 		fixture.admitted = { writer: "allauth", revision: 1 };
+	});
+	it("rebuilds after a managed OAuth policy change and reuses a stable version", async () => {
+		const current = createdProject();
+		fixture.getProject.mockResolvedValue(current);
+		fixture.readAuthPolicy.mockResolvedValue(defaultStoredAuthPolicy());
+		fixture.readOAuth
+			.mockResolvedValueOnce({ version: 0 })
+			.mockResolvedValueOnce({ version: 1 })
+			.mockResolvedValueOnce({ version: 1 });
+		const resolve = () =>
+			withProjectAuthEngine(
+				current.slug,
+				async ({ engine }) => engine,
+				environment,
+			);
+		const first = await resolve();
+		const rebuilt = await resolve();
+		expect(rebuilt).not.toBe(first);
+		expect(await resolve()).toBe(rebuilt);
+		expect(fixture.readOAuth).toHaveBeenCalledWith(
+			expect.anything(),
+			current.id,
+		);
 	});
 	it("rebuilds origin trust and RP options when registry origins change without policy or credential rotation", async () => {
 		fixture.readAuthPolicy.mockResolvedValue(defaultStoredAuthPolicy());

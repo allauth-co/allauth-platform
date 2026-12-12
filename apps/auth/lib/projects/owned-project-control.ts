@@ -2,6 +2,7 @@ import { CompiledQuery, Kysely, PostgresDialect, sql } from "kysely";
 import type { Pool } from "pg";
 import * as z from "zod";
 import { rolesInclude } from "../configuration";
+import { deliveryQuery, queryDeliveries } from "../control/delivery-queries";
 import { controlEventAttributes } from "../control/event-metadata";
 import {
 	controlLogDetailQuery,
@@ -48,6 +49,7 @@ const queries = {
 	"/control/sessions": controlSessionsQuery,
 	"/control/logs": controlLogsQuery,
 	"/control/logs/detail": controlLogDetailQuery,
+	"/control/logs/delivery": deliveryQuery,
 };
 type ControlPath = keyof typeof queries;
 const revokePath = "/control/revoke-session";
@@ -334,9 +336,21 @@ export function createOwnedProjectControl(options: {
 				const retention = policy
 					? securityPolicySchema.parse(policy.policy).logRetentionDays
 					: defaultSecurityPolicy.logRetentionDays;
+				if (path === "/control/logs/delivery") {
+					if (!workspacePrincipal || !parsed || !("channel" in parsed.data))
+						return forbidden();
+					return accountLinkJson(
+						await queryDeliveries(transaction, parsed.data, retention),
+					);
+				}
 				if (path === "/control/overview")
 					return accountLinkJson(
-						await queryControlOverview(undefined, transaction, retention),
+						await queryControlOverview(
+							undefined,
+							transaction,
+							retention,
+							project === platformCredentialRealm,
+						),
 					);
 				if (path === "/control/events")
 					return accountLinkJson(

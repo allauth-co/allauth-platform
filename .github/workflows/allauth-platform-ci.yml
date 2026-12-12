@@ -16,7 +16,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18-alpine
@@ -24,7 +24,10 @@ jobs:
           POSTGRES_USER: allauth
           POSTGRES_DB: allauth
           POSTGRES_PASSWORD: allauth-ci-only
-        ports: ["55445:5432", "55447:5432"]
+        ports:
+          - "127.0.0.1:55445:5432"
+          - "127.0.0.1:55447:5432"
+          - "127.0.0.1:55583:5432"
         # cspell:ignore isready
         options: >-
           --health-cmd "pg_isready -U allauth -d allauth"
@@ -66,7 +69,7 @@ jobs:
         run: |
           pnpm --dir apps/auth/mcp install --frozen-lockfile
           pnpm --dir apps/auth/mcp typecheck
-          pnpm --dir apps/auth/mcp exec vitest run
+          pnpm --dir apps/auth/mcp exec vitest run src/ --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/mcp.json"
           pnpm --dir apps/auth/mcp build
       - name: Configure isolated test database
         run: |
@@ -79,105 +82,29 @@ jobs:
           await database.connect();
           try {
             await database.query('CREATE DATABASE security_fixture');
+            await database.query('CREATE DATABASE allauth_test');
           } finally {
             await database.end();
           }
-          mkdirSync('.secrets', { recursive: true });
+          mkdirSync('.secrets', { mode: 0o700 });
           // These historical markers require the disposable CI databases and their exact ports.
-          writeFileSync('.secrets/local-postgres.json', JSON.stringify({ container: 'allauth-production-test-20261007', DATABASE_URL: databaseURL }), { mode: 0o600 });
-          writeFileSync('.secrets/security-test-database.json', JSON.stringify({ fixture: 'allauth-security-test-20261007', url: 'postgresql://allauth:allauth-ci-only@127.0.0.1:55447/security_fixture' }), { mode: 0o600 });
+          writeFileSync('.secrets/local-postgres.json', JSON.stringify({ container: 'allauth-production-test-20261007', DATABASE_URL: databaseURL }), { flag: 'wx', mode: 0o600 });
+          writeFileSync('.secrets/security-test-database.json', JSON.stringify({ fixture: 'allauth-security-test-20261007', url: 'postgresql://allauth:allauth-ci-only@127.0.0.1:55447/security_fixture' }), { flag: 'wx', mode: 0o600 });
           JS
       - name: Verify native authentication journeys against isolated PostgreSQL
         run: pnpm --dir apps/auth check:auth --isolated
       - name: Verify project and SDK sign-in against isolated PostgreSQL
         run: pnpm --dir apps/auth exec tsx scripts/project-check.ts
-      - name: Test authentication and existing SDK compatibility
-        run: >-
-          pnpm exec vitest run --root apps/auth --config vitest.config.ts
-          lib/configuration-aliases.test.ts lib/project-email-aliases.test.ts lib/clerk-password.test.ts lib/mfa.test.ts sdk/next.test.ts
-          lib/broker-login.test.ts lib/projects/broker-two-factor.test.ts
-          lib/domains/hosting.pg.test.ts lib/domains/domains.pg.test.ts lib/domains/edge.test.ts lib/domains/gateway.test.ts lib/projects/runtime.test.ts
-          lib/platform-auth-dispatch.test.ts lib/platform-api-route.test.ts lib/http-error.test.ts
-          lib/platform-credentials.test.ts lib/platform-credentials.pg.test.ts lib/platform-account-pages.test.ts lib/platform-session-issuance.test.ts
-          lib/platform-issuer-jwks.pg.test.ts lib/platform-issuer-signing.pg.test.ts lib/platform-issuer-store.pg.test.ts
-          lib/platform-issuer-claims.pg.test.ts lib/platform-issuer-device-routing.pg.test.ts lib/platform-issuer-logout.pg.test.ts lib/platform-issuer-writer-lease.pg.test.ts
-          lib/projects/session-introspection.test.ts lib/projects/session-introspection.legacy.test.ts
-          lib/projects/service-directory-transport.test.ts lib/projects/sdk-version-observation.test.ts
-          lib/projects/proxy-boundary.test.ts lib/projects/owned-project-runtime-factory.test.ts
-          lib/projects/project-platform-authority.test.ts
-          lib/projects/project-engine-rollout-selection.test.ts
-      - name: Test first-party project engine compatibility
-        run: >-
-          pnpm exec vitest run --root apps/auth --config vitest.config.ts
-          lib/auth-engine-health.test.ts lib/domains/hosted-sdk.test.ts lib/hosted-sdk-page.test.ts lib/hosted-sdk-ui-render.test.ts
-          lib/hosted-project-passkey-render.test.ts
-          lib/domains/hosted-organization-preview.test.ts lib/hosted-organization-ui-render.test.ts
-          lib/domains/hosted-header-render.test.ts lib/domains/hosted-account-profile-render.test.ts
-          lib/domains/hosted-account-security-render.test.ts
-          lib/features/device-render.test.ts lib/features/project-device-page.test.ts
-          lib/domains/hosted-auth-error.test.ts lib/hosted-provider-render.test.ts lib/projects/oauth-return-window.test.ts lib/hosted-reset-continuation.test.ts lib/hosted-invitation-route-render.test.ts
-          lib/projects/owned-project-agent-hosts.pg.test.ts lib/projects/engine-metrics.test.ts
-          lib/projects/engine-metrics-comparison.test.ts
-          lib/console/organization-members-route.test.ts lib/projects/project-error-localization.test.ts
-          lib/branding/portal.test.ts lib/shared.test.ts lib/oauth-consent-render.test.ts
-          lib/domains/portal-session.test.ts lib/app-entry.test.ts lib/console-entry.test.ts
-          lib/oauth-picker-portal.test.ts lib/oauth-picker-render.test.ts
-          lib/projects/legacy-mfa-record.test.ts lib/projects/session-shadow.test.ts
-          lib/projects/legacy-project-keyring.test.ts
-          lib/projects/owned-project-engine.pg.test.ts lib/projects/owned-project-rollback.pg.test.ts
-          lib/projects/owned-project-openapi.test.ts
-          lib/projects/owned-project-password-safety.test.ts
-          lib/projects/owned-project-bulk-session.pg.test.ts lib/projects/owned-project-email-callback.test.ts
-          lib/projects/owned-project-personal-keys.pg.test.ts
-          lib/project-providers/apple.test.ts lib/project-providers/apple-flow.test.ts lib/project-providers/apple-deletion.test.ts
-          lib/project-providers/google.test.ts lib/project-providers/microsoft.test.ts
-          lib/projects/owned-project-issuer-authorization.pg.test.ts lib/projects/owned-project-issuer-introspection.pg.test.ts
-          lib/projects/owned-project-issuer-device.pg.test.ts
-          lib/projects/owned-project-account-links.pg.test.ts lib/projects/owned-project-broker-mfa.test.ts
-          lib/projects/owned-project-admin-deletion.pg.test.ts lib/projects/owned-project-clerk-import.pg.test.ts
-          lib/projects/owned-project-invitation-import.pg.test.ts lib/projects/owned-project-webhook-management.pg.test.ts
-          lib/projects/owned-password-reset.pg.test.ts
-          lib/projects/owned-project-password-change.pg.test.ts lib/auth-policy/password.test.ts
-          lib/auth-policy/api.test.ts lib/auth-policy/storage.pg.test.ts lib/auth-policy/serialization.test.ts
-          lib/projects/owned-mfa.pg.test.ts lib/projects/owned-mfa-enrollment.pg.test.ts
-          lib/projects/owned-recovery-http.pg.test.ts lib/projects/owned-sign-up.pg.test.ts
-          lib/projects/owned-project-email-sign-in.pg.test.ts lib/projects/owned-project-oauth.pg.test.ts
-          lib/projects/owned-project-email-otp-recovery.pg.test.ts lib/projects/owned-project-wallet.pg.test.ts
-          lib/projects/owned-project-callback-security.pg.test.ts
-          lib/projects/owned-project-organization.pg.test.ts lib/projects/owned-project-organization-roles.pg.test.ts
-          lib/control/security.test.ts lib/control/webhooks.test.ts lib/control/jobs.test.ts
-          lib/projects/owned-project-enterprise-catalog.pg.test.ts
-          lib/projects/owned-project-scim.pg.test.ts lib/projects/owned-project-scim-resources.pg.test.ts
-          lib/projects/owned-project-scim-user-writes.pg.test.ts lib/projects/owned-project-scim-group-writes.pg.test.ts
-          lib/projects/owned-project-scim-management.pg.test.ts lib/projects/owned-project-scim-decommission.pg.test.ts
-          lib/projects/owned-project-scim-console.pg.test.ts
-          lib/projects/owned-project-sso.pg.test.ts lib/projects/owned-project-sso-saml.pg.test.ts
-          lib/projects/owned-project-sso-management.pg.test.ts
-          lib/projects/owned-project-https.test.ts lib/avatars/profile.test.ts
-          lib/avatars/lifecycle.pg.test.ts lib/branding/validation.test.ts
-          lib/projects/owned-project-support.pg.test.ts lib/projects/support-plugin.test.ts
-          lib/projects/management-plugin.test.ts lib/projects/service-directory.test.ts
-          lib/projects/passkey-store.pg.test.ts
-      - name: Rehearse project writer restarts and rollback
-        run: >-
-          pnpm exec vitest run --root apps/auth --config vitest.config.ts
-          lib/projects/owned-project-runtime.pg.test.ts
-          lib/projects/project-engine-writer-lease.pg.test.ts
-          lib/projects/project-engine-production-fence.pg.test.ts
-          lib/projects/project-engine-production-operator.pg.test.ts lib/projects/registry-audit.pg.test.ts
-      - name: Test billing, platform administration, self-hosting and public pages
-        run: >-
-          pnpm exec vitest run --root apps/auth --config vitest.config.ts
-          lib/billing/state.test.ts lib/billing/webhook.test.ts
-          lib/testing/postgres-fixture.test.ts
-          lib/billing/billing.pg.test.ts lib/billing/entitlements.test.ts lib/billing/entitlements.pg.test.ts
-          lib/ops/initialize-admin.pg.test.ts lib/self-host-email.test.ts
-          lib/commercial/public-pages.test.ts lib/console/workspace-billing-render.test.ts
-          lib/console/workspace-navigation.test.ts lib/console/user-menu-navigation.test.ts
-          lib/workspaces/workspaces.pg.test.ts lib/console/platform-accounts-render.test.ts
-          lib/console/platform-workspace-directory-page.test.ts lib/console/platform-workspace-directory-render.test.ts
-          lib/console/workspace-deep-links-render.test.ts
-          lib/console/compact-shell.test.ts lib/homepage.test.ts lib/public-sdk.test.ts
+      - name: Test the service, admin console, workers, SDK and cross-release rollback
+        env:
+          ALLAUTH_BACKEND_TEST_DATABASE_URL: postgresql://allauth:allauth-ci-only@127.0.0.1:55583/allauth_test
+          ALLAUTH_SESSION_LOAD: "1"
+        run: |
+          pnpm exec vitest run --root apps/auth --config vitest.config.ts \
+            --maxWorkers=2 --testTimeout=30000 --hookTimeout=30000 \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/service.json" \
+            lib/ components/ workers/ sdk/ sdk-js/ sdk-server/
+          node apps/auth/scripts/verify-ci-tests.mjs "$RUNNER_TEMP/service.json" "$RUNNER_TEMP/mcp.json"
       - name: Build and verify the published AllAuth documentation
         env:
           NEXT_PUBLIC_URL: https://docs.example.test
@@ -186,10 +113,24 @@ jobs:
         run: pnpm exec vitest run --root docs --config vitest.config.ts components/landing/staggered-nav-files.test.tsx
       - name: Verify SDK and build service
         run: |
-          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs apps/auth/scripts/auth-engine-inventory.test.mjs apps/auth/scripts/deployment-auth-receipt.test.mjs
+          pnpm exec node --test apps/auth/scripts/public-source-policy.test.mjs apps/auth/scripts/auth-engine-inventory.test.mjs apps/auth/scripts/deployment-auth-receipt.test.mjs apps/auth/scripts/verify-ci-tests.test.mjs apps/auth/scripts/verify-public-sdk-releases.test.mjs
           pnpm --dir apps/auth check:sdk
-          pnpm --dir apps/auth verify:sdk-artifact
+          pnpm --dir apps/auth verify:sdk-artifact --served
+          candidate_dir="$(mktemp -d "$RUNNER_TEMP/allauth-sdk.XXXXXXXX")"
+          pnpm --dir apps/auth/sdk pack --pack-destination "$candidate_dir"
+          pnpm --dir apps/auth verify:sdk-artifact --candidate "$candidate_dir"/*.tgz
+          pnpm --dir apps/auth run sdk:pack-portable "$candidate_dir"
+          printf '%s\n' '{"name":"allauth-consumer","packageManager":"pnpm@11.1.1","private":true,"type":"module"}' > "$candidate_dir/package.json"
+          pnpm --dir "$candidate_dir" add --ignore-scripts "$candidate_dir"/allauth-js-*.tgz "$candidate_dir"/allauth-server-*.tgz
+          cp apps/auth/scripts/portable-consumer.mjs apps/auth/scripts/portable-types.mts "$candidate_dir/"
+          node "$candidate_dir/portable-consumer.mjs"
+          pnpm --dir apps/auth exec tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable "$candidate_dir/portable-types.mts"
           pnpm --dir apps/auth build
+      - name: Check hosted and self-hosted admin flows against the production build
+        run: |
+          pnpm --dir e2e/integration exec playwright install --with-deps chromium
+          pnpm --dir apps/auth exec node scripts/admin-browser-check.mjs
+          pnpm --dir apps/auth exec node scripts/admin-browser-check.mjs --self-hosted
 
   standalone:
     runs-on: ubuntu-24.04

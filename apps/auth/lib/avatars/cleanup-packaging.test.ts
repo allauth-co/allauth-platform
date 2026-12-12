@@ -68,7 +68,7 @@ describe("compiled production owned-avatar cleanup entry", () => {
 			const result = spawnSync(process.execPath, ["avatar-cleanup.mjs"], {
 				cwd: launcherOnly,
 				encoding: "utf8",
-					env: { ...childEnvironment, ALLAUTH_AVATAR_CLEANUP_ENABLED: enabled },
+				env: { ...childEnvironment, ALLAUTH_AVATAR_CLEANUP_ENABLED: enabled },
 				timeout: 3000,
 			});
 			expect(result.status).toBe(1);
@@ -92,7 +92,12 @@ describe("compiled production owned-avatar cleanup entry", () => {
 				"--eval",
 				"await import('./avatar-cleanup-runner.mjs'); console.log('cleanup_module_loaded')",
 			],
-			{ cwd: temporary, encoding: "utf8", env: childEnvironment, timeout: 10000 },
+			{
+				cwd: temporary,
+				encoding: "utf8",
+				env: childEnvironment,
+				timeout: 10000,
+			},
 		);
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout).toBe("cleanup_module_loaded\n");
@@ -111,9 +116,16 @@ describe("compiled production owned-avatar cleanup entry", () => {
 			join(temporary, "THIRD_PARTY_NOTICES.txt"),
 			"utf8",
 		);
-		expect(notices).toContain("pg@8.23.1");
-		expect(notices).toContain("zod@4.5.4");
-		expect(notices).toContain("@better-auth/core@");
+		for (const dependency of ["pg", "zod"]) {
+			const manifest = JSON.parse(
+				readFileSync(
+					join(app, "node_modules", dependency, "package.json"),
+					"utf8",
+				),
+			);
+			expect(notices).toContain(`${dependency}@${manifest.version}`);
+		}
+		expect(notices).not.toMatch(/^(?:better-auth@|@better-auth(?:-ui)?\/)/m);
 		expect(notices).toContain("Permission is hereby granted");
 	});
 });

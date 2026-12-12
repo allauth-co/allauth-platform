@@ -1,0 +1,97 @@
+---
+title: AllAuth server SDK
+description: Check project sessions and organization permissions, verify webhooks and use scoped backend credentials from TypeScript.
+---
+
+Use `@allauth/server` in a trusted Fetch-compatible runtime with Web Crypto. The package has no Next.js or React dependency. Install the verified server SDK archive with `pnpm add ./allauth-server-1.0.0.tgz`. Keep credentials in private server settings.
+
+## Mount the application proxy
+
+```ts
+import { createAllAuthProxy } from "@allauth/server"
+
+const authProxy = createAllAuthProxy({
+  project: "example-development",
+  appOrigin: "https://app.example.com",
+  proxySecret: secrets.proxySecret,
+})
+
+export async function handleAuthRequest(request: Request) {
+  return authProxy(request)
+}
+```
+
+Route `/api/allauth/*` to this handler on the registered application origin. Pass the original Fetch request before parsing its body and return the proxy response with each `Set-Cookie` header intact. If you customize `basePath`, set the browser client to the same path. In-app broker MFA uses the default callback path. Existing Next.js integrations can continue using `@allauth/react/next`.
+
+## Protect a server route
+
+Use the exact application environment slug, its registered app origin and its server-only proxy secret. Set `allauthURL` to your AllAuth origin when self-hosting. HTTP is limited to loopback development. Browser sign-in still uses your application proxy.
+
+```ts
+import { createAllAuthServer, isAllAuthServerError } from "@allauth/server"
+
+const auth = createAllAuthServer({
+  project: "example-development",
+  appOrigin: "https://app.example.com",
+  proxySecret: secrets.proxySecret,
+})
+
+export async function checkAccess(request: Request, organizationId: string) {
+  const headers = new Headers({ "cache-control": "no-store" })
+  try {
+    const { user } = await auth.requireSession(request, {
+      responseHeaders: headers,
+      requireVerifiedEmail: true,
+    })
+    await auth.requirePermission(request, {
+      organizationId,
+      permissions: { member: ["create"] },
+    })
+    return Response.json({ userId: user.id }, { headers })
+  } catch (error) {
+    if (!isAllAuthServerError(error)) throw error
+    if (error.retryAfter) headers.set("retry-after", error.retryAfter)
+    return Response.json({ code: error.code }, { status: error.status, headers })
+  }
+}
+```
+
+Derive the organization ID from the resource being protected. Check access again whenever protected data is served or changed. Apply the application's own CSRF protections to incoming writes.
+
+The [signed session check](./allauth-signed-session-introspection) returns a live projection. `getSession` returns `null` for a signed-out user. `requireSession` throws for absent, guest or impersonated sessions by default. Guest and support access require explicit `allowAnonymous` and `allowImpersonation` options respectively. Requiring verified email is optional. The SDK never returns session tokens or private metadata in this projection.
+
+Pass a fresh outgoing `Headers` object as `responseHeaders` to propagate refresh or deletion cookies. Return those headers even for signed-out responses. Without this option the SDK requests a read without session refresh.
+
+`hasPermission` returns a boolean for a successful service decision. `requirePermission` throws if access is denied. Both methods propagate service failures. Missing memberships can return HTTP 401. Managed organizations leave product permissions to the application. Treat HTTP 429 or 503 as temporary service failures and honor `retryAfter`. The SDK performs no automatic retries.
+
+## Read memberships and invite users
+
+Issue separate, project-specific credentials for [directory reads](./allauth-service-directory) and [managed organizations](./allauth-managed-organizations). Configure only the scopes the worker needs.
+
+```ts
+const worker = createAllAuthServer({
+  project: "example-development",
+  directoryKey: secrets.directoryKey,
+  organizationsKey: secrets.organizationsKey,
+})
+
+const page = await worker.directory.members({ userId, limit: 50, offset: 0 })
+const invitation = await worker.managedOrganizations.invite({
+  organizationId,
+  actorId: authenticatedActor.id,
+  email: inviteeEmail,
+  role: "member",
+})
+```
+
+Directory calls return one page with project identity, environment, total, limit and offset. Read the full collection before reconciling memberships. Treat incomplete or failed reads as unknown state. The managed organization API requires an independently authorized caller. Never take the actor ID or operator flag from a form. After a trusted operator check, actor-bearing methods accept a separate second argument `{ operator: true }`. Inspect current state after an ambiguous write before retrying.
+
+## Receive signed events
+
+```ts
+import { verifyWebhook } from "@allauth/server"
+
+const delivery = await verifyWebhook(request, secrets.webhookSecret)
+```
+
+Verify the original POST request before parsing its JSON. The SDK checks the endpoint signature over the original bytes and allows five minutes of signing clock skew. Invalid signatures throw `INVALID_WEBHOOK`. An event's creation time may be earlier than the signing timestamp. Deduplicate retries by `delivery.deliveryId` in the same transaction as your application effect. The event identifier is `delivery.id`. Read live authority before granting access.

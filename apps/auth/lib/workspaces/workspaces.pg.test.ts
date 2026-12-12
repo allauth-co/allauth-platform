@@ -18,10 +18,15 @@ import {
 	POST as createConsoleApplication,
 } from "../../app/api/admin/applications/route";
 import { GET as platformWorkspacesGET } from "../../app/api/admin/platform/workspaces/route";
+import { POST as issueBackendCredential } from "../../app/api/admin/projects/[slug]/backend-credentials/route";
 import { POST as projectPOST } from "../../app/api/admin/projects/route";
 import { GET as consoleUser } from "../../app/api/admin/users/[userId]/route";
 import { GET as consoleUsers } from "../../app/api/admin/users/route";
 import { GET as tenantHTTP } from "../../app/api/projects/[slug]/auth/[...all]/route";
+import {
+	GET as previewApplication,
+	DELETE as removeApplication,
+} from "../../app/api/workspaces/[workspaceId]/applications/[applicationId]/route";
 import { POST as workspacePOST } from "../../app/api/workspaces/route";
 import { GET as workspaceSlugGET } from "../../app/api/workspaces/slug/route";
 import { createAllAuthProxy } from "../../sdk/next";
@@ -31,6 +36,7 @@ import { clerkCompatiblePasswords } from "../clerk-password";
 import type { AuthEnvironment } from "../configuration";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
 import { closePlatformIssuerRuntime } from "../platform-issuer-runtime";
+import { backendCredentialRepository } from "../projects/backend-credentials";
 import { projectEngineWriterConnectionOptions } from "../projects/project-engine-writer-lease";
 import { projectProxySecret } from "../projects/proxy";
 import type { Project } from "../projects/registry";
@@ -46,6 +52,10 @@ import {
 } from "../projects/runtime";
 import { checkedProjectSchema } from "../projects/validation";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import {
+	previewApplicationRemoval,
+	removeUnusedApplication,
+} from "./application-removal";
 import {
 	assertWorkspaceAccountDeletion,
 	projectAdministrator,
@@ -2299,6 +2309,532 @@ describe.skipIf(!existsSync(fixturePath))(
 					).toBe(400);
 				}
 			});
+		});
+
+		describe("owner removal of unused applications", () => {
+			/** @see ../../../../docs/SELF_HOSTING.md */
+			it("registers only owned callbacks on a direct self-host and recognizes untouched legacy broker pairs", async () => {
+				const selfHosted = {
+					...env,
+					ALLAUTH_DEPLOYMENT_MODE: "self-hosted",
+					ALLAUTH_HOSTING_BASE_DOMAIN: "",
+				};
+				const owner = await actor("own-callbacks@fixture.example");
+				const workspaceId = (
+					await createWorkspace(
+						owner.principal,
+						{ name: "Own callbacks", slug: "own-callbacks" },
+						selfHosted,
+					)
+				).workspace.id;
+				const create = (
+					environment: Project["environment"],
+					applicationId?: string,
+				) =>
+					provisionProject(
+						{
+							name: "Self hosted",
+							slug: `owned-callbacks-${environment}`,
+							primaryOrigin: `https://${environment}.fixture.example`,
+							origins: [],
+							environment,
+							applicationId,
+						},
+						undefined,
+						owner.principal.user.id,
+						selfHosted,
+						{ workspaceId, principal: owner.principal },
+					);
+				const production = await create("production");
+				const development = await create(
+					"development",
+					production.applicationId,
+				);
+				const target = { workspaceId, applicationId: production.applicationId };
+				const check = () =>
+					previewApplicationRemoval(owner.principal, target, selfHosted);
+				const database = projectRegistryPool(selfHosted);
+				expect((await check()).blocked).toBeNull();
+				for (const project of [production, development]) {
+					const direct = `${project.primaryOrigin}/api/allauth/callback/allauth`;
+					const row = await database.query(
+						'SELECT "redirectUris" FROM public."oauthClient" WHERE "clientId"=$1',
+						[project.brokerClientId],
+					);
+					expect(row.rows[0]?.redirectUris).toEqual([direct]);
+					const replace = (uris: string[]) =>
+						database.query(
+							'UPDATE public."oauthClient" SET "redirectUris"=$1 WHERE "clientId"=$2',
+							[JSON.stringify(uris), project.brokerClientId],
+						);
+					await replace([direct, "https://unrelated.fixture.example/callback"]);
+					expect((await check()).blocked).toContain("identity connection");
+					await replace([
+						direct,
+						...["accounts", "api"].map(
+							(kind) =>
+								`https://${project.slug}-${kind}.allauth.co/api/auth/callback/allauth`,
+						),
+					]);
+					expect((await check()).blocked).toBeNull();
+				}
+				await removeUnusedApplication(
+					owner.principal,
+					target,
+					{ confirmation: "Self hosted", revision: (await check()).revision },
+					selfHosted,
+				);
+				await expect(check()).rejects.toMatchObject({ statusCode: 404 });
+			}, 30000);
+			async function removalData(response: Response) {
+				expect(response.status).toBe(200);
+				return (await response.json()) as {
+					revision: string;
+					blocked: string | null;
+					environments: unknown[];
+				};
+			}
+			async function setup(label: string) {
+				const owner = await actor(`${label}@fixture.example`);
+				const workspaceId = (
+					await createWorkspace(
+						owner.principal,
+						{ name: label, slug: label },
+						env,
+					)
+				).workspace.id;
+				const provision = (
+					environment: Project["environment"],
+					applicationId?: string,
+				) =>
+					provisionProject(
+						{
+							name: "Example",
+							slug: `${label}-${environment}`,
+							primaryOrigin: "https://empty.fixture.example",
+							origins: [],
+							environment,
+							applicationId,
+						},
+						undefined,
+						owner.principal.user.id,
+						env,
+						{ workspaceId, principal: owner.principal },
+					);
+				const first = await provision("production");
+				const applicationId = first.applicationId;
+				const params = Promise.resolve({ workspaceId, applicationId });
+				const url = `http://localhost:3000/api/workspaces/${workspaceId}/applications/${applicationId}`;
+				const preview = (headers = owner.headers) =>
+					previewApplication(new Request(url, { headers }), { params });
+				const remove = (
+					revision: string,
+					confirmation = "Example",
+					headers = owner.headers,
+				) =>
+					removeApplication(
+						new Request(url, {
+							method: "DELETE",
+							headers: {
+								...Object.fromEntries(headers),
+								"content-type": "application/json",
+							},
+							body: JSON.stringify({ confirmation, revision }),
+						}),
+						{ params },
+					);
+				return {
+					owner,
+					workspaceId,
+					first,
+					applicationId,
+					provision,
+					preview,
+					remove,
+					pool: projectRegistryPool(env),
+				};
+			}
+
+			/** @see ../../../../docs/content/docs/integrations/allauth-managed-organizations.mdx */
+			it("requires a dedicated live credential for managed writes and protects the provisioned realm from removal", async () => {
+				const {
+					owner,
+					first,
+					applicationId,
+					provision,
+					preview,
+					remove,
+					pool,
+				} = await setup("managed-scope");
+				const second = await provision("development", applicationId);
+				const initial = await removalData(await preview());
+				expect(initial.blocked).toBeNull();
+				const issue = async (scope?: "organizations:manage") => {
+					const headers = new Headers(owner.headers);
+					headers.set("content-type", "application/json");
+					const response = await issueBackendCredential(
+						new Request(
+							`${env.BETTER_AUTH_URL}/api/admin/projects/${first.slug}/backend-credentials`,
+							{
+								method: "POST",
+								headers,
+								body: JSON.stringify({ name: "Test worker", scope }),
+							},
+						),
+						{ params: Promise.resolve({ slug: first.slug }) },
+					);
+					expect(response.status).toBe(201);
+					const result = (await response.json()) as {
+						credential: { id: string; scope: string };
+						key: string;
+					};
+					expect(result.credential.scope).toBe(scope ?? "directory:read");
+					return result;
+				};
+				const reader = await issue();
+				const writer = await issue("organizations:manage");
+				const credentials = backendCredentialRepository(pool);
+				await expect(
+					credentials.authorize(
+						first.id,
+						new Headers({ "allauth-backend-key": writer.key }),
+					),
+				).rejects.toMatchObject({ statusCode: 401 });
+				const user = await seedTenantUser(
+					first,
+					"managed@fixture.example",
+					"user",
+				);
+				const create = (project: Project, key: string) =>
+					fetch(
+						`${env.BETTER_AUTH_URL}/api/projects/${project.slug}/auth/managed-organizations`,
+						{
+							method: "POST",
+							headers: {
+								"content-type": "application/json",
+								"allauth-backend-key": key,
+							},
+							body: JSON.stringify({
+								action: "create",
+								externalId: "managed-space",
+								name: "Managed space",
+								slug: "managed-space",
+								ownerId: user.id,
+								joinPolicy: "restricted",
+							}),
+						},
+					);
+				expect((await create(first, reader.key)).status).toBe(401);
+				expect((await create(second, writer.key)).status).toBe(401);
+				const created = await create(first, writer.key);
+				expect(created.status).toBe(201);
+				expect(await created.json()).toMatchObject({
+					organization: { externalId: "managed-space" },
+				});
+				expect((await create(first, writer.key)).status).toBe(200);
+				await credentials.revoke(first.id, writer.credential.id);
+				expect((await create(first, writer.key)).status).toBe(401);
+				expect((await remove(initial.revision)).status).toBe(409);
+			}, 30000);
+
+			/** @see ../../../../docs/content/docs/integrations/allauth-managed-organizations.mdx */
+			it("recognizes the managed organization tables and guard functions on an unused application", async () => {
+				const { first, preview, remove, pool } =
+					await setup("remove-org-ready");
+				const schema = checkedProjectSchema(first.schemaName);
+				const installed = await pool.query(
+					`SELECT to_regclass($1) IS NOT NULL AS managed,
+						to_regclass($2) IS NOT NULL AS exclusions,
+						to_regprocedure($3) IS NOT NULL AS protected,
+						to_regprocedure($4) IS NOT NULL AS enterprise`,
+					[
+						`"${schema}"."allauthManagedOrganization"`,
+						`"${schema}"."allauthManagedOrganizationExclusion"`,
+						`"${schema}".allauth_guard_managed_organization_write()`,
+						`"${schema}".allauth_guard_managed_organization_enterprise()`,
+					],
+				);
+				expect(installed.rows[0]).toEqual({
+					managed: true,
+					exclusions: true,
+					protected: true,
+					enterprise: true,
+				});
+				const initial = await removalData(await preview());
+				expect(initial.blocked).toBeNull();
+				expect((await remove(initial.revision)).status).toBe(200);
+				expect(
+					(
+						await pool.query("SELECT 1 FROM pg_namespace WHERE nspname=$1", [
+							schema,
+						])
+					).rowCount,
+				).toBe(0);
+			}, 30000);
+
+			it("requires actual current ownership, same-origin confirmation and the exact environment set", async () => {
+				const {
+					owner,
+					workspaceId,
+					applicationId,
+					first,
+					provision,
+					preview,
+					remove,
+					pool,
+				} = await setup("remove-empty");
+				expect((await preview(new Headers())).status).toBe(401);
+				expect((await preview(global.headers)).status).toBe(403);
+				await pool.query(
+					`INSERT INTO public."allauthWorkspaceMember" (id, "workspaceId", "userId", role) VALUES ($1,$2,$3,'admin')`,
+					[randomUUID(), workspaceId, bob.principal.user.id],
+				);
+				expect((await preview(bob.headers)).status).toBe(403);
+				const initial = await removalData(await preview());
+				expect(initial).toMatchObject({
+					name: "Example",
+					blocked: null,
+					environments: [{ slug: first.slug }],
+				});
+				const foreign = new Headers(owner.headers);
+				foreign.set("origin", "https://other.fixture.example");
+				expect(
+					(await remove(initial.revision, "Example", foreign)).status,
+				).toBe(403);
+				expect(
+					(await remove(initial.revision, "Example", global.headers)).status,
+				).toBe(403);
+				expect((await remove(initial.revision, "example")).status).toBe(409);
+				const second = await provision("development", applicationId);
+				expect((await remove(initial.revision)).status).toBe(409);
+				const pair = await removalData(await preview());
+				expect(pair.blocked).toBeNull();
+				expect(pair.environments).toHaveLength(2);
+				expect((await remove(pair.revision)).status).toBe(200);
+				expect((await preview()).status).toBe(404);
+				for (const project of [first, second]) {
+					expect(
+						(
+							await pool.query("SELECT 1 FROM pg_namespace WHERE nspname=$1", [
+								project.schemaName,
+							])
+						).rowCount,
+					).toBe(0);
+					expect(
+						(
+							await pool.query(
+								'SELECT 1 FROM public."oauthClient" WHERE "clientId"=$1',
+								[project.brokerClientId],
+							)
+						).rowCount,
+					).toBe(0);
+				}
+				expect(
+					(
+						await pool.query(
+							`SELECT 1 FROM public."allauthEvent" WHERE type='application.removed' AND "targetId"=$1`,
+							[applicationId],
+						)
+					).rowCount,
+				).toBe(1);
+				expect(
+					(await getWorkspace(owner.principal, workspaceId, env)).workspace
+						.applicationCount,
+				).toBe(0);
+				await expect(provision("production")).rejects.toMatchObject({
+					statusCode: 409,
+				});
+				await deleteWorkspace(owner.principal, workspaceId, env);
+			}, 30000);
+
+			it("keeps both environments when either has data or a setting, even after a clear preview", async () => {
+				const { applicationId, first, provision, preview, remove, pool } =
+					await setup("remove-used");
+				const dev = await provision("development", applicationId);
+				const initial = await removalData(await preview());
+				await pool.query(
+					`INSERT INTO public."allauthAuthConfiguration" (id,policy,version,"updatedBy") VALUES ($1,'{}',1,'fixture')`,
+					[dev.id],
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+				await pool.query(
+					'DELETE FROM public."allauthAuthConfiguration" WHERE id=$1',
+					[dev.id],
+				);
+				await seedTenantUser(first, "kept@fixture.example", "user");
+				expect((await removalData(await preview())).blocked).toContain(
+					"Production",
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+				expect(
+					(
+						await pool.query(
+							`SELECT 1 FROM "${checkedProjectSchema(first.schemaName)}"."user"`,
+						)
+					).rowCount,
+				).toBe(1);
+				expect(
+					(
+						await pool.query(
+							'SELECT 1 FROM public."allauthProject" WHERE "applicationId"=$1',
+							[applicationId],
+						)
+					).rowCount,
+				).toBe(2);
+			}, 30000);
+
+			it("keeps busy, integrated and unknown realms intact", async () => {
+				const { first, pool, preview, remove } = await setup("remove-busy");
+				const initial = await removalData(await preview());
+				const other = new Pool({
+					connectionString: String(env.DATABASE_URL),
+					max: 1,
+				});
+				const connection = await other.connect();
+				try {
+					await connection.query("BEGIN");
+					await connection.query(
+						`LOCK TABLE "${checkedProjectSchema(first.schemaName)}"."allauthEvent" IN ROW EXCLUSIVE MODE`,
+					);
+					expect((await remove(initial.revision)).status).toBe(409);
+				} finally {
+					await connection.query("ROLLBACK");
+					connection.release();
+					await other.end();
+				}
+				await pool.query(
+					`INSERT INTO public."allauthTenantIntegration" ("projectId",version,settings,credentials,"updatedBy") VALUES ($1,1,'{}','fixture','fixture')`,
+					[first.id],
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+				await pool.query(
+					'DELETE FROM public."allauthTenantIntegration" WHERE "projectId"=$1',
+					[first.id],
+				);
+				for (const table of ['"allauthServicePolicy"', "oauth_integration"]) {
+					await pool.query(
+						`INSERT INTO public.${table} ("realmId",version,policy) VALUES ($1,1,'{}')`,
+						[first.id],
+					);
+					expect((await remove(initial.revision)).status).toBe(409);
+					await pool.query(`DELETE FROM public.${table} WHERE "realmId"=$1`, [
+						first.id,
+					]);
+				}
+				const schema = checkedProjectSchema(first.schemaName);
+				await pool.query(
+					`INSERT INTO "${schema}"."allauthDelivery" (id,channel,provider,recipient,status) VALUES ('event','sms','twilio','***1234','failed')`,
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+				await pool.query(`DELETE FROM "${schema}"."allauthDelivery"`);
+				await pool.query(
+					`CREATE TABLE "${checkedProjectSchema(first.schemaName)}"."futureData" (id int)`,
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+				expect((await getProject(first.slug, env)).id).toBe(first.id);
+			}, 30000);
+
+			it("ignores only console read counters while protecting sign-in attempts, writes and unknown traffic", async ({
+				onTestFinished,
+			}) => {
+				const { first, preview, remove } = await setup("remove-browsed");
+				const pool = new Pool({
+					connectionString: String(env.DATABASE_URL),
+					max: 1,
+					options: projectEngineWriterConnectionOptions(first.id, {
+						writer: "allauth",
+						revision: 1,
+					}),
+				});
+				onTestFinished(() => pool.end());
+				const table = `"${checkedProjectSchema(first.schemaName)}"."rateLimit"`;
+				const counter = (value: string) =>
+					pool.query(
+						`INSERT INTO ${table} (id,"key",count,"lastRequest") VALUES ($1,$2,1,12345)`,
+						[randomUUID(), value],
+					);
+				await counter("192.0.2.2|/control/overview");
+				await counter("no-trusted-ip|/control/logs/delivery");
+				await counter(
+					"2001:0db8:0000:0000:0000:0000:0000:0000|/control/analytics",
+				);
+				const clear = await removalData(await preview());
+				expect(clear.blocked).toBeNull();
+				for (const key of [
+					"192.0.2.2|/sign-in/email",
+					"192.0.2.2|/control/security/update",
+					"192.0.2.2|/control/logs/future",
+					"custom|/control/overview",
+					"192.0.2.2|/sign-up/email|/control/logs",
+				]) {
+					await counter(key);
+					expect((await remove(clear.revision)).status).toBe(409);
+					await pool.query(`DELETE FROM ${table} WHERE "key"=$1`, [key]);
+				}
+				expect((await remove(clear.revision)).status).toBe(200);
+			}, 30000);
+
+			it("keeps unrecognized migration history and externally dependent data", async () => {
+				const { first, pool, preview, remove } =
+					await setup("remove-extension");
+				const initial = await removalData(await preview());
+				const schema = checkedProjectSchema(first.schemaName);
+				await pool.query(
+					`INSERT INTO "${schema}"."allauthMigrations" (name,checksum) VALUES ('extra','fixture')`,
+				);
+				expect((await removalData(await preview())).blocked).toBeTruthy();
+				await pool.query(
+					`DELETE FROM "${schema}"."allauthMigrations" WHERE name='extra'`,
+				);
+				await pool.query(
+					'CREATE TABLE public.fixture_external ("projectId" TEXT REFERENCES public."allauthProject"(id) ON DELETE CASCADE)',
+				);
+				try {
+					await pool.query("INSERT INTO public.fixture_external VALUES ($1)", [
+						first.id,
+					]);
+					expect((await remove(initial.revision)).status).toBe(409);
+					expect(
+						(await pool.query("SELECT * FROM public.fixture_external"))
+							.rowCount,
+					).toBe(1);
+				} finally {
+					await pool.query("DROP TABLE public.fixture_external");
+				}
+			}, 30000);
+
+			it("rolls back schema, client and slug retirement on audit failure and accepts untouched migration branding", async () => {
+				const { first, applicationId, workspaceId, preview, remove, pool } =
+					await setup("remove-rollback");
+				const { defaultApplicationBranding } = await import(
+					"../branding/validation"
+				);
+				await pool.query(
+					'INSERT INTO public."allauthApplicationBranding" ("applicationId","workspaceId",branding) VALUES ($1,$2,$3)',
+					[applicationId, workspaceId, defaultApplicationBranding(first.name)],
+				);
+				const initial = await removalData(await preview());
+				expect(initial.blocked).toBeNull();
+				await pool.query(`CREATE FUNCTION public.reject_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END $$;
+					CREATE TRIGGER reject_removal BEFORE INSERT ON public."allauthEvent" FOR EACH ROW WHEN (NEW.type='application.removed') EXECUTE FUNCTION public.reject_removal()`);
+				try {
+					expect((await remove(initial.revision)).status).toBe(500);
+				} finally {
+					await pool.query(
+						'DROP TRIGGER reject_removal ON public."allauthEvent"; DROP FUNCTION public.reject_removal()',
+					);
+				}
+				expect((await removalData(await preview())).blocked).toBeNull();
+				expect((await remove(initial.revision)).status).toBe(200);
+				expect(
+					(
+						await pool.query(
+							'SELECT 1 FROM public."allauthApplicationBranding" WHERE "applicationId"=$1',
+							[applicationId],
+						)
+					).rowCount,
+				).toBe(0);
+			}, 30000);
 		});
 	},
 );

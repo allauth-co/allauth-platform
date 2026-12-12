@@ -1,5 +1,20 @@
 "use client";
 
+import { PhoneSettings, PhoneSignIn, useRegistrationChallenge } from "./phone";
+
+export { PhoneSettings, PhoneSignIn, useRegistrationChallenge };
+
+import {
+	ArrowRight,
+	Check,
+	ChevronLeft,
+	Eye,
+	EyeOff,
+	KeyRound,
+	LockKeyhole,
+	UserRound,
+} from "lucide-react";
+import type { CSSProperties, FormEvent, ReactNode } from "react";
 import {
 	createContext,
 	useCallback,
@@ -10,33 +25,82 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { CSSProperties, FormEvent, ReactNode } from "react";
-import { ArrowRight, Check, ChevronLeft, Eye, EyeOff, KeyRound, LockKeyhole, UserRound } from "lucide-react";
-import { googleIcon } from "./google-icon";
+import { signInWithPopup } from "./oauth-popup";
+import { TenantBillingPanel } from "./tenant-billing-panel";
+
+export { signInWithPopup } from "./oauth-popup";
+
 import { AllAuthWordmark } from "./allauth-wordmark";
-import { brandForeground, brandLinkColor, publicSDKConfiguration } from "./branding";
 import type { AllAuthPublicBranding } from "./branding";
-import { defaultPasswordPolicy, passwordPolicyDescription, passwordPolicyError } from "./password-policy";
+import {
+	brandForeground,
+	brandLinkColor,
+	publicSDKConfiguration,
+} from "./branding";
+import { googleIcon } from "./google-icon";
 import type { AllAuthPasswordPolicy } from "./password-policy";
-export type { AllAuthPasswordPolicy } from "./password-policy";
+import {
+	defaultPasswordPolicy,
+	passwordPolicyDescription,
+	passwordPolicyError,
+} from "./password-policy";
+
 export type { AllAuthPublicBranding } from "./branding";
-import { createAllAuthClient } from "./client";
-import { Avatar, AvatarUserButton, CompactOrganizationSwitcher, safeAvatar } from "./header";
-import type { OrganizationHeaderProps } from "./header";
-import { Dialog } from "./dialog";
-import { SupportBanner } from "./support-banner";
-import { AvatarUpload } from "./avatar-upload";
-import { addNativePasskey } from "./passkey";
+export type { AllAuthPasswordPolicy } from "./password-policy";
+
 import { useAuthReturnTo, withAuthReturnTo } from "./auth-return";
-export { safeAuthReturnTo, resolveAuthReturnTo, withAuthReturnTo, useAuthReturnTo } from "./auth-return";
-import { acceptInvitationAndEnter } from "./invitations";
+import { AvatarUpload } from "./avatar-upload";
+import { createAllAuthClient } from "./client";
+import { Dialog } from "./dialog";
+import type { OrganizationHeaderProps } from "./header";
+import {
+	Avatar,
+	AvatarUserButton,
+	CompactOrganizationSwitcher,
+	safeAvatar,
+} from "./header";
+import { addNativePasskey } from "./passkey";
+import { SupportBanner } from "./support-banner";
+
+export {
+	resolveAuthReturnTo,
+	safeAuthReturnTo,
+	useAuthReturnTo,
+	withAuthReturnTo,
+} from "./auth-return";
+
 import type { InvitationSetup } from "./invitations";
-export { AvatarUpload } from "./avatar-upload";
-export { OrganizationProfile, OrganizationProfileModal } from "./organization-profile";
-export { AccountSettings } from "./account-settings";
+import { acceptInvitationAndEnter } from "./invitations";
+
 export type { AccountSettingsProps } from "./account-settings";
+export { AccountSettings } from "./account-settings";
+export { AvatarUpload } from "./avatar-upload";
 export type { HeaderOrganization, OrganizationHeaderProps } from "./header";
-import type { AllAuthClient } from "./client";
+export {
+	OrganizationProfile,
+	OrganizationProfileModal,
+} from "./organization-profile";
+
+import type {
+	AllAuthClient,
+	AllAuthClientError,
+	AllAuthPermissions,
+} from "./client";
+
+export type {
+	AllAuthClient,
+	AllAuthClientError,
+	AllAuthOrganization,
+	AllAuthOrganizationMember,
+	AllAuthPermissions,
+	AllAuthPublicMetadata,
+	AllAuthSession,
+	AllAuthSessionState,
+	AllAuthUser,
+} from "./client";
+export type { TenantBillingScope, TenantBillingState } from "./tenant-billing";
+
+import type { SafeSession } from "./helpers";
 import {
 	appCallback,
 	appPath,
@@ -44,9 +108,18 @@ import {
 	proxyBasePath,
 	safeSessionResponse,
 } from "./helpers";
-import type { SafeSession } from "./helpers";
 
 export type AllAuthCapabilities = {
+	/** Whether the project engine can start enterprise sign-in. */
+	enterpriseSSO?: boolean;
+	tenantBilling?: boolean;
+	phoneSettings?: boolean;
+	sms?: boolean;
+	botChallenge?: boolean;
+	/** User-facing name of the configured OpenID Connect provider. */
+	oidcLabel?: string;
+	/** Offer an optional sign-in window when enabled by the environment administrator. */
+	oauthPopup?: boolean;
 	emailPassword: boolean;
 	google: boolean;
 	/** True only when this environment has a native Apple provider configured. */
@@ -72,7 +145,8 @@ export type AllAuthCapabilities = {
 /** Optional application branding shared by the embedded authentication forms. */
 export type AllAuthBranding = { name?: string; logo?: ReactNode };
 /** Resolved presentation settings; favicon URLs are exposed without changing the host document. */
-export type AllAuthResolvedBranding = Partial<AllAuthPublicBranding> & AllAuthBranding;
+export type AllAuthResolvedBranding = Partial<AllAuthPublicBranding> &
+	AllAuthBranding;
 export type AllAuthProviderProps = {
 	children: ReactNode;
 	basePath?: string;
@@ -100,7 +174,7 @@ type AllAuthContextValue = {
 	reloadConfig: () => void;
 	challenge: boolean;
 	challengeMethods?: string[];
-	setChallenge: (value: boolean) => void;
+	setChallenge: (value: boolean, methods?: string[]) => void;
 };
 const AllAuthContext = createContext<AllAuthContextValue | null>(null);
 
@@ -124,7 +198,8 @@ export function AllAuthProvider({
 	const [capabilities, setCapabilities] = useState<AllAuthCapabilities | null>(
 		configured ?? null,
 	);
-	const [publicBranding, setPublicBranding] = useState<AllAuthPublicBranding | null>(null);
+	const [publicBranding, setPublicBranding] =
+		useState<AllAuthPublicBranding | null>(null);
 	const [configError, setConfigError] = useState("");
 	const [configVersion, setConfigVersion] = useState(0);
 	const client = useMemo(
@@ -136,9 +211,11 @@ export function AllAuthProvider({
 		[path],
 	);
 	useEffect(() => {
-		setChallenge(["two-factor", "broker-two-factor"].includes(
-			new URLSearchParams(window.location.search).get("challenge") || "",
-		));
+		setChallenge(
+			["two-factor", "broker-two-factor"].includes(
+				new URLSearchParams(window.location.search).get("challenge") || "",
+			),
+		);
 	}, []);
 	useEffect(() => {
 		if (configured) {
@@ -175,11 +252,15 @@ export function AllAuthProvider({
 		return {
 			...publicBranding,
 			name: branding?.name ?? publicBranding?.name,
-			logo: branding?.logo === undefined
-				? (publicBranding && (publicBranding.logoUrl || publicBranding.logoDarkUrl)
-					? <ManagedBrandLogo branding={publicBranding} />
-					: undefined)
-				: branding.logo,
+			logo:
+				branding?.logo === undefined ? (
+					publicBranding &&
+					(publicBranding.logoUrl || publicBranding.logoDarkUrl) ? (
+						<ManagedBrandLogo branding={publicBranding} />
+					) : undefined
+				) : (
+					branding.logo
+				),
 		};
 	}, [publicBranding, branding]);
 	const value = {
@@ -196,10 +277,16 @@ export function AllAuthProvider({
 		reloadConfig: () => setConfigVersion((version) => version + 1),
 		challenge,
 		challengeMethods,
-		setChallenge,
+		setChallenge: (value: boolean, methods?: string[]) => {
+			setChallengeMethods(methods);
+			setChallenge(value);
+		},
 	};
 	return (
-		<AllAuthContext.Provider value={value}>{supportAccess && <SupportBanner basePath={path} />}{children}</AllAuthContext.Provider>
+		<AllAuthContext.Provider value={value}>
+			{supportAccess && <SupportBanner basePath={path} />}
+			{children}
+		</AllAuthContext.Provider>
 	);
 }
 
@@ -211,9 +298,116 @@ export function useAllAuth() {
 	return context;
 }
 
+/** Read the current session. Unknown and failed reads remain distinct from sign-out. */
+export function useSession() {
+	const state = useAllAuth().client.useSession();
+	return {
+		...state,
+		isSignedIn:
+			state.isPending || state.error ? undefined : state.data !== null,
+	};
+}
+
+/** Observe the current public user using the provider's shared session request. */
+export function useUser() {
+	const { data, ...state } = useSession();
+	return { ...state, user: state.isSignedIn ? (data?.user ?? null) : null };
+}
+
+/** Observe the active organization and its bounded summary collections. */
+export function useOrganization() {
+	return useAllAuth().client.useActiveOrganization();
+}
+
+/** Observe the current user's organization list. */
+export function useOrganizationList() {
+	return useAllAuth().client.useListOrganizations();
+}
+
+/** Observe the signed-in user's membership in the active organization. */
+export function useMembership() {
+	return useAllAuth().client.useActiveMember();
+}
+
+/** Check a permission for presentation. Enforce the same permission on the server. */
+export function usePermission(
+	permissions: AllAuthPermissions,
+	organizationId?: string,
+) {
+	const { client } = useAllAuth();
+	const session = useSession();
+	const revision = client.useOrganizationRevision();
+	const scope = organizationId ?? session.data?.session.activeOrganizationId;
+	const serialized = JSON.stringify(permissions);
+	const [version, setVersion] = useState(0);
+	const refetch = useCallback(() => setVersion((value) => value + 1), []);
+	// Replacing the request identity immediately hides the prior decision, even
+	// before an outstanding request can be aborted by the effect cleanup.
+	const request = useMemo(() => {
+		if (!session.isSignedIn || session.isRefetching || !scope) return null;
+		return {
+			organizationId: scope,
+			permissions: JSON.parse(serialized) as AllAuthPermissions,
+		};
+	}, [
+		client,
+		session.data,
+		session.isSignedIn,
+		session.isRefetching,
+		scope,
+		serialized,
+		revision,
+		version,
+	]);
+	const [decision, setDecision] = useState<{
+		request: NonNullable<typeof request>;
+		allowed: boolean;
+		error: AllAuthClientError | null;
+	}>();
+	useEffect(() => {
+		if (!request) return;
+		const controller = new AbortController();
+		void client.organization
+			.hasPermission(request, { signal: controller.signal })
+			.then((result) => {
+				if (!controller.signal.aborted)
+					setDecision({
+						request,
+						allowed: result.data?.success === true,
+						error: result.error,
+					});
+			});
+		return () => controller.abort();
+	}, [client, request]);
+	const current = decision?.request === request ? decision : undefined;
+	return {
+		allowed: current?.allowed === true,
+		error: session.error ?? current?.error ?? null,
+		isPending:
+			session.isPending || session.isRefetching || (!!request && !current),
+		refetch,
+	};
+}
+
 /** Request recovery using the application's own email callback route. */
-export function ForgotPassword({ className = "", style, resetPasswordUrl = "/reset-password", signInUrl, afterSignInUrl: target, title, subtitle, logo }: AuthAppearance & { resetPasswordUrl?: string }) {
-	const { client, signInUrl: configuredSignIn, afterSignInUrl, basePath, branding, publicBranding } = useAllAuth();
+export function ForgotPassword({
+	className = "",
+	style,
+	resetPasswordUrl = "/reset-password",
+	signInUrl,
+	afterSignInUrl: target,
+	title,
+	subtitle,
+	logo,
+}: AuthAppearance & { resetPasswordUrl?: string }) {
+	const {
+		client,
+		signInUrl: configuredSignIn,
+		afterSignInUrl,
+		basePath,
+		branding,
+		publicBranding,
+	} = useAllAuth();
 	const { intent } = useAuthReturnTo(target, afterSignInUrl, basePath);
 	const id = useId();
 	const [email, setEmail] = useState("");
@@ -221,32 +415,97 @@ export function ForgotPassword({ className = "", style, resetPasswordUrl = "/res
 	const [error, setError] = useState("");
 	const [message, setMessage] = useState("");
 	const submit = async (event: FormEvent) => {
-		event.preventDefault(); setBusy(true); setError(""); setMessage("");
+		event.preventDefault();
+		setBusy(true);
+		setError("");
+		setMessage("");
 		try {
-			const result = await client.requestPasswordReset({ email: email.trim(), redirectTo: appCallback(withAuthReturnTo(resetPasswordUrl, intent), window.location.origin) });
+			const result = await client.requestPasswordReset({
+				email: email.trim(),
+				redirectTo: appCallback(
+					withAuthReturnTo(resetPasswordUrl, intent),
+					window.location.origin,
+				),
+			});
 			if (result.error) throw result.error;
-			setMessage("If this account supports password recovery, check your inbox for a reset link.");
-		} catch (cause) { setError(authError(cause)); } finally { setBusy(false); }
+			setMessage(
+				"If this account supports password recovery, check your inbox for a reset link.",
+			);
+		} catch (cause) {
+			setError(authError(cause));
+		} finally {
+			setBusy(false);
+		}
 	};
 	const name = branding?.name?.trim();
 	return (
-		<section className={`allauth allauth-card allauth-auth-card ${className}`} style={authCardStyle(style, publicBranding)} aria-label="Password recovery">
-			<AuthHeader title={title} subtitle={subtitle} logo={logo} defaultTitle={name ? `Reset your ${name} password` : "Reset your password"} defaultSubtitle="Enter your email address and we’ll send you a reset link." />
+		<section
+			className={`allauth allauth-card allauth-auth-card ${className}`}
+			style={authCardStyle(style, publicBranding)}
+			aria-label="Password recovery"
+		>
+			<AuthHeader
+				title={title}
+				subtitle={subtitle}
+				logo={logo}
+				defaultTitle={
+					name ? `Reset your ${name} password` : "Reset your password"
+				}
+				defaultSubtitle="Enter your email address and we’ll send you a reset link."
+			/>
 			<div className="allauth-auth-body">
-				<Notice message={error} error /><Notice message={message} />
+				<Notice message={error} error />
+				<Notice message={message} />
 				<form className="allauth-auth-form" onSubmit={submit}>
-					<Field label="Email address" id={id}><input id={id} type="email" placeholder="Enter your email address" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></Field>
-					<button type="submit" className="allauth-primary" disabled={busy}>{busy ? "Requesting…" : "Send reset link"}<ArrowRight size={16} aria-hidden="true" /></button>
+					<Field label="Email address" id={id}>
+						<input
+							id={id}
+							type="email"
+							placeholder="Enter your email address"
+							autoComplete="email"
+							required
+							value={email}
+							onChange={(event) => setEmail(event.target.value)}
+							disabled={busy}
+						/>
+					</Field>
+					<button type="submit" className="allauth-primary" disabled={busy}>
+						{busy ? "Requesting…" : "Send reset link"}
+						<ArrowRight size={16} aria-hidden="true" />
+					</button>
 				</form>
 			</div>
-			<AuthFooter><p><a href={withAuthReturnTo(signInUrl ?? configuredSignIn, intent)}>Back to sign in</a></p></AuthFooter>
+			<AuthFooter>
+				<p>
+					<a href={withAuthReturnTo(signInUrl ?? configuredSignIn, intent)}>
+						Back to sign in
+					</a>
+				</p>
+			</AuthFooter>
 		</section>
 	);
 }
 
 /** Consume the native reset token supplied by the mailed callback. */
-export function ResetPassword({ className = "", style, token, signInUrl, afterSignInUrl: target, title, subtitle, logo }: AuthAppearance & { token?: string }) {
-	const { client, signInUrl: configuredSignIn, afterSignInUrl, basePath, branding, publicBranding, capabilities } = useAllAuth();
+export function ResetPassword({
+	className = "",
+	style,
+	token,
+	signInUrl,
+	afterSignInUrl: target,
+	title,
+	subtitle,
+	logo,
+}: AuthAppearance & { token?: string }) {
+	const {
+		client,
+		signInUrl: configuredSignIn,
+		afterSignInUrl,
+		basePath,
+		branding,
+		publicBranding,
+		capabilities,
+	} = useAllAuth();
 	const passwordPolicy = capabilities?.passwordPolicy ?? defaultPasswordPolicy;
 	const { intent } = useAuthReturnTo(target, afterSignInUrl, basePath);
 	const id = useId();
@@ -256,49 +515,336 @@ export function ResetPassword({ className = "", style, token, signInUrl, afterSi
 	const [error, setError] = useState("");
 	const [done, setDone] = useState(false);
 	const submit = async (event: FormEvent) => {
-		event.preventDefault(); setError("");
-		if (!capabilities) { setError("Password rules are still loading. Try again shortly."); return; }
-		if (password !== confirmation) { setError("The passwords must match."); return; }
+		event.preventDefault();
+		setError("");
+		if (!capabilities) {
+			setError("Password rules are still loading. Try again shortly.");
+			return;
+		}
+		if (password !== confirmation) {
+			setError("The passwords must match.");
+			return;
+		}
 		const invalidPassword = passwordPolicyError(password, passwordPolicy);
-		if (invalidPassword) { setError(invalidPassword); return; }
-		const resetToken = token || new URLSearchParams(window.location.search).get("token");
-		if (!resetToken) { setError("Open the reset link from your email."); return; }
+		if (invalidPassword) {
+			setError(invalidPassword);
+			return;
+		}
+		const resetToken =
+			token || new URLSearchParams(window.location.search).get("token");
+		if (!resetToken) {
+			setError("Open the reset link from your email.");
+			return;
+		}
 		setBusy(true);
-		try { const result = await client.resetPassword({ token: resetToken, newPassword: password }); if (result.error) throw result.error; setPassword(""); setConfirmation(""); setDone(true); }
-		catch (cause) { setError(authError(cause)); } finally { setBusy(false); }
+		try {
+			const result = await client.resetPassword({
+				token: resetToken,
+				newPassword: password,
+			});
+			if (result.error) throw result.error;
+			setPassword("");
+			setConfirmation("");
+			setDone(true);
+		} catch (cause) {
+			setError(authError(cause));
+		} finally {
+			setBusy(false);
+		}
 	};
 	const name = branding?.name?.trim();
 	return (
-		<section className={`allauth allauth-card allauth-auth-card ${className}`} style={authCardStyle(style, publicBranding)} aria-label="New password">
-			<AuthHeader title={title} subtitle={subtitle} logo={logo} defaultTitle="Choose a new password" defaultSubtitle={name ? `Set a new password for your ${name} account.` : "Set a new password for your account."} />
+		<section
+			className={`allauth allauth-card allauth-auth-card ${className}`}
+			style={authCardStyle(style, publicBranding)}
+			aria-label="New password"
+		>
+			<AuthHeader
+				title={title}
+				subtitle={subtitle}
+				logo={logo}
+				defaultTitle="Choose a new password"
+				defaultSubtitle={
+					name
+						? `Set a new password for your ${name} account.`
+						: "Set a new password for your account."
+				}
+			/>
 			<div className="allauth-auth-body">
 				<Notice message={error} error />
-				{done ? <Notice message="Password changed. Sign in with your new password." /> : <form className="allauth-auth-form" onSubmit={submit}>
-					<PasswordField label="New password" id={`${id}-password`} value={password} onChange={setPassword} autoComplete="new-password" minLength={passwordPolicy.minLength} maxLength={passwordPolicy.maxLength} disabled={busy || !capabilities} />
-					<p className="allauth-muted">{passwordPolicyDescription(passwordPolicy)}</p>
-					<Field label="Confirm password" id={`${id}-confirm`}><input id={`${id}-confirm`} type="password" placeholder="Confirm your new password" minLength={passwordPolicy.minLength} maxLength={passwordPolicy.maxLength} required autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy || !capabilities} /></Field>
-					<button type="submit" className="allauth-primary" disabled={busy || !capabilities}>{busy ? "Saving…" : "Change password"}<ArrowRight size={16} aria-hidden="true" /></button>
-				</form>}
+				{done ? (
+					<Notice message="Password changed. Sign in with your new password." />
+				) : (
+					<form className="allauth-auth-form" onSubmit={submit}>
+						<PasswordField
+							label="New password"
+							id={`${id}-password`}
+							value={password}
+							onChange={setPassword}
+							autoComplete="new-password"
+							minLength={passwordPolicy.minLength}
+							maxLength={passwordPolicy.maxLength}
+							disabled={busy || !capabilities}
+						/>
+						<p className="allauth-muted">
+							{passwordPolicyDescription(passwordPolicy)}
+						</p>
+						<Field label="Confirm password" id={`${id}-confirm`}>
+							<input
+								id={`${id}-confirm`}
+								type="password"
+								placeholder="Confirm your new password"
+								minLength={passwordPolicy.minLength}
+								maxLength={passwordPolicy.maxLength}
+								required
+								autoComplete="new-password"
+								value={confirmation}
+								onChange={(event) => setConfirmation(event.target.value)}
+								disabled={busy || !capabilities}
+							/>
+						</Field>
+						<button
+							type="submit"
+							className="allauth-primary"
+							disabled={busy || !capabilities}
+						>
+							{busy ? "Saving…" : "Change password"}
+							<ArrowRight size={16} aria-hidden="true" />
+						</button>
+					</form>
+				)}
 			</div>
-			<AuthFooter><p><a href={withAuthReturnTo(signInUrl ?? configuredSignIn, intent)}>Back to sign in</a></p></AuthFooter>
+			<AuthFooter>
+				<p>
+					<a href={withAuthReturnTo(signInUrl ?? configuredSignIn, intent)}>
+						Back to sign in
+					</a>
+				</p>
+			</AuthFooter>
 		</section>
 	);
 }
 
-function SecuritySettings({ user }: { user: { id: string; twoFactorEnabled?: boolean | null } }) {
+function SecuritySettings({
+	user,
+}: {
+	user: { id: string; twoFactorEnabled?: boolean | null };
+}) {
 	const { client, capabilities } = useAllAuth();
 	const id = useId();
 	const [password, setPassword] = useState("");
 	const [code, setCode] = useState("");
-	const [setup, setSetup] = useState<{ totpURI: string; backupCodes: string[] }>();
+	const [setup, setSetup] = useState<{
+		totpURI: string;
+		backupCodes: string[];
+	}>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [message, setMessage] = useState("");
 	const passkeys = client.useListPasskeys();
-	const run = async (action: () => Promise<void>) => { setBusy(true); setError(""); setMessage(""); try { await action(); } catch (cause) { setError(authError(cause)); } finally { setPassword(""); setBusy(false); } };
-	const begin = (event: FormEvent) => { event.preventDefault(); void run(async () => { const result = await client.twoFactor.enable(password ? { password } : {}); if (result.error) throw result.error; if (!result.data || result.data.method !== "totp" || !result.data.totpURI || !result.data.backupCodes) throw new Error("Authenticator setup is unavailable."); setSetup(result.data); }); };
-	const verify = (event: FormEvent) => { event.preventDefault(); void run(async () => { const result = await client.twoFactor.verifyTotp({ code: code.trim(), trustDevice: false }); if (result.error) throw result.error; setCode(""); setSetup(undefined); setMessage("Two-factor authentication enabled. Keep your backup codes in a safe place."); await client.getSession(); }); };
-	return <div className="allauth-stack"><Notice message={error} error /><Notice message={message} />{capabilities?.twoFactor && <details className="allauth-security-detail"><summary>Two-factor authentication {user.twoFactorEnabled ? "· Enabled" : "· Not enabled"}</summary><div className="allauth-stack">{setup ? <><p>Add this account to your authenticator before verifying the first code. Save the backup codes before continuing.</p><Field label="Authenticator setup URI" id={`${id}-uri`}><input id={`${id}-uri`} value={setup.totpURI} readOnly /></Field><Field label="Manual setup key" id={`${id}-secret`}><input id={`${id}-secret`} value={new URL(setup.totpURI).searchParams.get("secret") || ""} readOnly /></Field><pre style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{setup.backupCodes.join("\n")}</pre><form className="allauth-stack allauth-security-form" onSubmit={verify}><Field label="Authenticator code" id={`${id}-code`}><input id={`${id}-code`} value={code} onChange={(event) => setCode(event.target.value)} autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" required disabled={busy || !capabilities} /></Field><button type="submit" className="allauth-compact-button" disabled={busy || !capabilities}>Verify and enable</button></form></> : <form className="allauth-stack allauth-security-form" onSubmit={user.twoFactorEnabled ? (event) => { event.preventDefault(); void run(async () => { const result = await client.twoFactor.disable(password ? { password } : {}); if (result.error) throw result.error; setMessage("Two-factor authentication disabled."); await client.getSession(); }); } : begin}><Field label="Current password (if you have one)" id={`${id}-factor-password`}><input id={`${id}-factor-password`} type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy || !capabilities} /></Field><button type="submit" className="allauth-compact-button" disabled={busy || !capabilities}>{user.twoFactorEnabled ? "Disable two-factor authentication" : "Set up authenticator"}</button></form>}</div></details>}<details className="allauth-security-detail"><summary>Passkeys</summary><div className="allauth-stack"><p className="allauth-muted">Use a device or security key supported by your browser.</p><button type="button" className="allauth-compact-button" disabled={busy || !capabilities} onClick={() => void run(async () => { await addNativePasskey(client); setMessage("Passkey added."); await passkeys.refetch(); })}>Add a passkey</button>{passkeys.isPending ? <Loading /> : passkeys.error ? <Notice message={authError(passkeys.error)} error /> : passkeys.data?.map((passkey) => <div key={passkey.id} className="allauth-passkey-row"><span>{passkey.name || "Passkey"}</span><button type="button" className="allauth-secondary allauth-compact-button" disabled={busy || !capabilities} onClick={() => void run(async () => { const result = await client.passkey.deletePasskey({ id: passkey.id }); if (result.error) throw result.error; setMessage("Passkey removed."); await passkeys.refetch(); })}>Remove</button></div>)}</div></details></div>;
+	const run = async (action: () => Promise<void>) => {
+		setBusy(true);
+		setError("");
+		setMessage("");
+		try {
+			await action();
+		} catch (cause) {
+			setError(authError(cause));
+		} finally {
+			setPassword("");
+			setBusy(false);
+		}
+	};
+	const begin = (event: FormEvent) => {
+		event.preventDefault();
+		void run(async () => {
+			const result = await client.twoFactor.enable(
+				password ? { password } : {},
+			);
+			if (result.error) throw result.error;
+			if (
+				!result.data ||
+				result.data.method !== "totp" ||
+				!result.data.totpURI ||
+				!result.data.backupCodes
+			)
+				throw new Error("Authenticator setup is unavailable.");
+			setSetup(result.data);
+		});
+	};
+	const verify = (event: FormEvent) => {
+		event.preventDefault();
+		void run(async () => {
+			const result = await client.twoFactor.verifyTotp({
+				code: code.trim(),
+				trustDevice: false,
+			});
+			if (result.error) throw result.error;
+			setCode("");
+			setSetup(undefined);
+			setMessage(
+				"Two-factor authentication enabled. Keep your backup codes in a safe place.",
+			);
+			await client.getSession();
+		});
+	};
+	return (
+		<div className="allauth-stack">
+			<Notice message={error} error />
+			<Notice message={message} />
+			{capabilities?.twoFactor && (
+				<details className="allauth-security-detail">
+					<summary>
+						Two-factor authentication{" "}
+						{user.twoFactorEnabled ? "· Enabled" : "· Not enabled"}
+					</summary>
+					<div className="allauth-stack">
+						{setup ? (
+							<>
+								<p>
+									Add this account to your authenticator before verifying the
+									first code. Save the backup codes before continuing.
+								</p>
+								<Field label="Authenticator setup URI" id={`${id}-uri`}>
+									<input id={`${id}-uri`} value={setup.totpURI} readOnly />
+								</Field>
+								<Field label="Manual setup key" id={`${id}-secret`}>
+									<input
+										id={`${id}-secret`}
+										value={
+											new URL(setup.totpURI).searchParams.get("secret") || ""
+										}
+										readOnly
+									/>
+								</Field>
+								<pre
+									style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}
+								>
+									{setup.backupCodes.join("\n")}
+								</pre>
+								<form
+									className="allauth-stack allauth-security-form"
+									onSubmit={verify}
+								>
+									<Field label="Authenticator code" id={`${id}-code`}>
+										<input
+											id={`${id}-code`}
+											value={code}
+											onChange={(event) => setCode(event.target.value)}
+											autoComplete="one-time-code"
+											inputMode="numeric"
+											pattern="[0-9]{6}"
+											required
+											disabled={busy || !capabilities}
+										/>
+									</Field>
+									<button
+										type="submit"
+										className="allauth-compact-button"
+										disabled={busy || !capabilities}
+									>
+										Verify and enable
+									</button>
+								</form>
+							</>
+						) : (
+							<form
+								className="allauth-stack allauth-security-form"
+								onSubmit={
+									user.twoFactorEnabled
+										? (event) => {
+												event.preventDefault();
+												void run(async () => {
+													const result = await client.twoFactor.disable(
+														password ? { password } : {},
+													);
+													if (result.error) throw result.error;
+													setMessage("Two-factor authentication disabled.");
+													await client.getSession();
+												});
+											}
+										: begin
+								}
+							>
+								<Field
+									label="Current password (if you have one)"
+									id={`${id}-factor-password`}
+								>
+									<input
+										id={`${id}-factor-password`}
+										type="password"
+										autoComplete="current-password"
+										value={password}
+										onChange={(event) => setPassword(event.target.value)}
+										disabled={busy || !capabilities}
+									/>
+								</Field>
+								<button
+									type="submit"
+									className="allauth-compact-button"
+									disabled={busy || !capabilities}
+								>
+									{user.twoFactorEnabled
+										? "Disable two-factor authentication"
+										: "Set up authenticator"}
+								</button>
+							</form>
+						)}
+					</div>
+				</details>
+			)}
+			<details className="allauth-security-detail">
+				<summary>Passkeys</summary>
+				<div className="allauth-stack">
+					<p className="allauth-muted">
+						Use a device or security key supported by your browser.
+					</p>
+					<button
+						type="button"
+						className="allauth-compact-button"
+						disabled={busy || !capabilities}
+						onClick={() =>
+							void run(async () => {
+								await addNativePasskey(client);
+								setMessage("Passkey added.");
+								await passkeys.refetch();
+							})
+						}
+					>
+						Add a passkey
+					</button>
+					{passkeys.isPending ? (
+						<Loading />
+					) : passkeys.error ? (
+						<Notice message={authError(passkeys.error)} error />
+					) : (
+						passkeys.data?.map((passkey) => (
+							<div key={passkey.id} className="allauth-passkey-row">
+								<span>{passkey.name || "Passkey"}</span>
+								<button
+									type="button"
+									className="allauth-secondary allauth-compact-button"
+									disabled={busy || !capabilities}
+									onClick={() =>
+										void run(async () => {
+											const result = await client.passkey.deletePasskey({
+												id: passkey.id,
+											});
+											if (result.error) throw result.error;
+											setMessage("Passkey removed.");
+											await passkeys.refetch();
+										})
+									}
+								>
+									Remove
+								</button>
+							</div>
+						))
+					)}
+				</div>
+			</details>
+		</div>
+	);
 }
 
 type Appearance = { className?: string; style?: CSSProperties };
@@ -379,11 +925,34 @@ type AuthCardStyle = CSSProperties & {
 	"--allauth-brand-link"?: string;
 	"--allauth-brand-link-dark"?: string;
 };
-function authCardStyle(style: CSSProperties | undefined, branding: AllAuthPublicBranding | null): AuthCardStyle | undefined {
+function authCardStyle(
+	style: CSSProperties | undefined,
+	branding: AllAuthPublicBranding | null,
+): AuthCardStyle | undefined {
 	if (!branding?.primaryColor && !branding?.darkPrimaryColor) return style;
 	return {
-		...(branding.primaryColor ? { "--allauth-brand-primary": branding.primaryColor, "--allauth-brand-foreground": brandForeground(branding.primaryColor), "--allauth-brand-link": brandLinkColor(branding.primaryColor, "light") } : {}),
-		...(branding.darkPrimaryColor ? { "--allauth-brand-primary-dark": branding.darkPrimaryColor, "--allauth-brand-foreground-dark": brandForeground(branding.darkPrimaryColor), "--allauth-brand-link-dark": brandLinkColor(branding.darkPrimaryColor, "dark") } : {}),
+		...(branding.primaryColor
+			? {
+					"--allauth-brand-primary": branding.primaryColor,
+					"--allauth-brand-foreground": brandForeground(branding.primaryColor),
+					"--allauth-brand-link": brandLinkColor(
+						branding.primaryColor,
+						"light",
+					),
+				}
+			: {}),
+		...(branding.darkPrimaryColor
+			? {
+					"--allauth-brand-primary-dark": branding.darkPrimaryColor,
+					"--allauth-brand-foreground-dark": brandForeground(
+						branding.darkPrimaryColor,
+					),
+					"--allauth-brand-link-dark": brandLinkColor(
+						branding.darkPrimaryColor,
+						"dark",
+					),
+				}
+			: {}),
 		...style,
 	};
 }
@@ -391,26 +960,69 @@ function ManagedBrandLogo({ branding }: { branding: AllAuthPublicBranding }) {
 	const light = branding.logoUrl ?? branding.logoDarkUrl;
 	const dark = branding.logoDarkUrl ?? branding.logoUrl;
 	if (!light || !dark) return null;
-	return <>
-		<img className="allauth-logo-light" src={light} alt={`${branding.name} logo`} width={128} height={40} decoding="async" referrerPolicy="no-referrer" />
-		<img className="allauth-logo-dark" src={dark} alt={`${branding.name} logo`} width={128} height={40} decoding="async" referrerPolicy="no-referrer" />
-	</>;
+	return (
+		<>
+			<img
+				className="allauth-logo-light"
+				src={light}
+				alt={`${branding.name} logo`}
+				width={128}
+				height={40}
+				decoding="async"
+				referrerPolicy="no-referrer"
+			/>
+			<img
+				className="allauth-logo-dark"
+				src={dark}
+				alt={`${branding.name} logo`}
+				width={128}
+				height={40}
+				decoding="async"
+				referrerPolicy="no-referrer"
+			/>
+		</>
+	);
 }
 function AuthFooter({ children }: { children?: ReactNode }) {
 	const { publicBranding } = useAllAuth();
 	const supportEmail = publicBranding?.supportEmail;
 	const powered = publicBranding?.showPoweredBy === true;
 	if (!children && !supportEmail && !powered) return null;
-	return <footer className="allauth-auth-footer">
-		{children}
-		{(supportEmail || powered) && <div className="allauth-brand-footer">
-			{supportEmail && <a href={`mailto:${encodeURIComponent(supportEmail)}`}>Contact support</a>}
-			{powered && <a className="allauth-attribution" href="https://allauth.co" target="_blank" rel="noopener noreferrer" aria-label="Secured by AllAuth"><span>Secured by</span><AllAuthWordmark aria-hidden="true" /></a>}
-		</div>}
-	</footer>;
+	return (
+		<footer className="allauth-auth-footer">
+			{children}
+			{(supportEmail || powered) && (
+				<div className="allauth-brand-footer">
+					{supportEmail && (
+						<a href={`mailto:${encodeURIComponent(supportEmail)}`}>
+							Contact support
+						</a>
+					)}
+					{powered && (
+						<a
+							className="allauth-attribution"
+							href="https://allauth.co"
+							target="_blank"
+							rel="noopener noreferrer"
+							aria-label="Secured by AllAuth"
+						>
+							<span>Secured by</span>
+							<AllAuthWordmark aria-hidden="true" />
+						</a>
+					)}
+				</div>
+			)}
+		</footer>
+	);
 }
 
-function AuthHeader({ title, subtitle, logo, defaultTitle, defaultSubtitle }: {
+function AuthHeader({
+	title,
+	subtitle,
+	logo,
+	defaultTitle,
+	defaultSubtitle,
+}: {
 	title?: string;
 	subtitle?: ReactNode;
 	logo?: ReactNode;
@@ -429,7 +1041,17 @@ function AuthHeader({ title, subtitle, logo, defaultTitle, defaultSubtitle }: {
 	);
 }
 
-function PasswordField({ id, label = "Password", value, onChange, autoComplete, disabled, minLength, maxLength, autoFocus = false }: {
+function PasswordField({
+	id,
+	label = "Password",
+	value,
+	onChange,
+	autoComplete,
+	disabled,
+	minLength,
+	maxLength,
+	autoFocus = false,
+}: {
 	id: string;
 	label?: string;
 	value: string;
@@ -444,47 +1066,139 @@ function PasswordField({ id, label = "Password", value, onChange, autoComplete, 
 	return (
 		<Field label={label} id={id}>
 			<div className="allauth-password-field">
-				<input id={id} name="password" type={visible ? "text" : "password"} placeholder={autoComplete === "new-password" ? "Create a password" : "Enter your password"} autoComplete={autoComplete} required minLength={minLength} maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} autoFocus={autoFocus} />
-				<button type="button" className="allauth-password-toggle" aria-label={visible ? "Hide password" : "Show password"} aria-controls={id} aria-pressed={visible} disabled={disabled} onClick={() => setVisible(!visible)}>
-					{visible ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+				<input
+					id={id}
+					name="password"
+					type={visible ? "text" : "password"}
+					placeholder={
+						autoComplete === "new-password"
+							? "Create a password"
+							: "Enter your password"
+					}
+					autoComplete={autoComplete}
+					required
+					minLength={minLength}
+					maxLength={maxLength}
+					value={value}
+					onChange={(event) => onChange(event.target.value)}
+					disabled={disabled}
+					autoFocus={autoFocus}
+				/>
+				<button
+					type="button"
+					className="allauth-password-toggle"
+					aria-label={visible ? "Hide password" : "Show password"}
+					aria-controls={id}
+					aria-pressed={visible}
+					disabled={disabled}
+					onClick={() => setVisible(!visible)}
+				>
+					{visible ? (
+						<EyeOff size={18} aria-hidden="true" />
+					) : (
+						<Eye size={18} aria-hidden="true" />
+					)}
 				</button>
 			</div>
 		</Field>
 	);
 }
 
-const appleIcon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAYAAAA7MK6iAAAAAXNSR0IArs4c6QAAAS9JREFUSIntls1txCAQhd9uCjC+5UgJlOAucqWTcPXRFdglpAOmA3srMFdOzFZALptNZEU2bPwjRfskJCQYvpkBBoBvGQA9gLhR6wG8Y6JhQ+BvDuDlFunb1JMN9QrgBOwb7T3q062zu85HQFcDCyH2BSul0Pc9tNYP2T98SIgoMnOUUmbb/iliZkZVVXDOZdtmgY0xCCEghIC2bTGOI6y1iDHCWgulVBY8KTXGmLgkrXVOutMmMvMslIi22eOiKGbHiSh1KQArFhApZbZNUmqcc7OpDiFEpdT6e9x13eLhCiGsD5ZSLoK7rlsfjIUrxcxRCJG81tdHIElEhLIs4b1HXddomgbX6xXee2itsyrY8z1+gv8n+HIA93IG8HEA+M7c81M/TL0wGzsw4EeV/AQHmzI1JYvVXQAAAABJRU5ErkJggg==';
-function AppleButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
-	return <button type="button" className="allauth-secondary allauth-social-button allauth-apple-button" disabled={busy} onClick={onClick}><img src={appleIcon} alt="" width={18} height={18} aria-hidden="true" /><span>Continue with Apple</span></button>;
+const appleIcon =
+	"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAYAAAA7MK6iAAAAAXNSR0IArs4c6QAAAS9JREFUSIntls1txCAQhd9uCjC+5UgJlOAucqWTcPXRFdglpAOmA3srMFdOzFZALptNZEU2bPwjRfskJCQYvpkBBoBvGQA9gLhR6wG8Y6JhQ+BvDuDlFunb1JMN9QrgBOwb7T3q062zu85HQFcDCyH2BSul0Pc9tNYP2T98SIgoMnOUUmbb/iliZkZVVXDOZdtmgY0xCCEghIC2bTGOI6y1iDHCWgulVBY8KTXGmLgkrXVOutMmMvMslIi22eOiKGbHiSh1KQArFhApZbZNUmqcc7OpDiFEpdT6e9x13eLhCiGsD5ZSLoK7rlsfjIUrxcxRCJG81tdHIElEhLIs4b1HXddomgbX6xXee2itsyrY8z1+gv8n+HIA93IG8HEA+M7c81M/TL0wGzsw4EeV/AQHmzI1JYvVXQAAAABJRU5ErkJggg==";
+function AppleButton({
+	busy,
+	onClick,
+}: {
+	busy: boolean;
+	onClick: () => void;
+}) {
+	return (
+		<button
+			type="button"
+			className="allauth-secondary allauth-social-button allauth-apple-button"
+			disabled={busy}
+			onClick={onClick}
+		>
+			<img src={appleIcon} alt="" width={18} height={18} aria-hidden="true" />
+			<span>Continue with Apple</span>
+		</button>
+	);
 }
 
-function MicrosoftButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
+function MicrosoftButton({
+	busy,
+	onClick,
+}: {
+	busy: boolean;
+	onClick: () => void;
+}) {
 	return (
-		<button type="button" className="allauth-secondary allauth-social-button allauth-microsoft-button" disabled={busy} onClick={onClick}>
-			<svg viewBox="0 0 21 21" width={18} height={18} aria-hidden="true" focusable="false"><path fill="#f25022" d="M0 0h10v10H0z" /><path fill="#7fba00" d="M11 0h10v10H11z" /><path fill="#00a4ef" d="M0 11h10v10H0z" /><path fill="#ffb900" d="M11 11h10v10H11z" /></svg>
+		<button
+			type="button"
+			className="allauth-secondary allauth-social-button allauth-microsoft-button"
+			disabled={busy}
+			onClick={onClick}
+		>
+			<svg
+				viewBox="0 0 21 21"
+				width={18}
+				height={18}
+				aria-hidden="true"
+				focusable="false"
+			>
+				<path fill="#f25022" d="M0 0h10v10H0z" />
+				<path fill="#7fba00" d="M11 0h10v10H11z" />
+				<path fill="#00a4ef" d="M0 11h10v10H0z" />
+				<path fill="#ffb900" d="M11 11h10v10H11z" />
+			</svg>
 			<span>Continue with Microsoft</span>
 		</button>
 	);
 }
 
-function GoogleButton({ busy, connecting, onClick }: { busy: boolean; connecting: boolean; onClick: () => void }) {
+function GoogleButton({
+	busy,
+	connecting,
+	onClick,
+}: {
+	busy: boolean;
+	connecting: boolean;
+	onClick: () => void;
+}) {
 	return (
-		<button type="button" className="allauth-secondary allauth-social-button" disabled={busy} onClick={onClick}>
+		<button
+			type="button"
+			className="allauth-secondary allauth-social-button"
+			disabled={busy}
+			onClick={onClick}
+		>
 			<img src={googleIcon} alt="" width={18} height={18} aria-hidden="true" />
 			<span>{connecting ? "Connecting…" : "Continue with Google"}</span>
 		</button>
 	);
 }
 
-function TwoFactorChallenge({ afterSignInUrl, logo }: { afterSignInUrl: string; logo?: ReactNode }) {
-	const { client, challengeMethods, setChallenge, basePath, signInUrl } = useAllAuth();
-	const broker = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("challenge") === "broker-two-factor";
+function TwoFactorChallenge({
+	afterSignInUrl,
+	logo,
+}: {
+	afterSignInUrl: string;
+	logo?: ReactNode;
+}) {
+	const { client, challengeMethods, setChallenge, basePath, signInUrl } =
+		useAllAuth();
+	const broker =
+		typeof window !== "undefined" &&
+		new URLSearchParams(window.location.search).get("challenge") ===
+			"broker-two-factor";
 	const id = useId();
 	const [backup, setBackup] = useState(false);
 	const [code, setCode] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const totpAvailable = !challengeMethods?.length || challengeMethods.includes("totp");
+	const totpAvailable =
+		!challengeMethods?.length || challengeMethods.includes("totp");
 	async function verify(event: FormEvent) {
 		event.preventDefault();
 		setBusy(true);
@@ -492,18 +1206,34 @@ function TwoFactorChallenge({ afterSignInUrl, logo }: { afterSignInUrl: string; 
 		try {
 			if (broker) {
 				const response = await fetch(`${basePath}/broker-two-factor/verify`, {
-					method: "POST", credentials: "same-origin", cache: "no-store",
+					method: "POST",
+					credentials: "same-origin",
+					cache: "no-store",
 					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ code: code.trim(), method: backup ? "backup" : "totp" }),
+					body: JSON.stringify({
+						code: code.trim(),
+						method: backup ? "backup" : "totp",
+					}),
 				});
 				const result: { url?: string; error?: string } = await response.json();
-				if (!response.ok || !result.url) throw new Error(typeof result.error === "string" ? result.error : "Unable to verify this code. Try again or restart sign-in.");
+				if (!response.ok || !result.url)
+					throw new Error(
+						typeof result.error === "string"
+							? result.error
+							: "Unable to verify this code. Try again or restart sign-in.",
+					);
 				window.location.assign(result.url);
 				return;
 			}
 			const response = backup
-				? await client.twoFactor.verifyBackupCode({ code: code.trim(), trustDevice: false })
-				: await client.twoFactor.verifyTotp({ code: code.trim(), trustDevice: false });
+				? await client.twoFactor.verifyBackupCode({
+						code: code.trim(),
+						trustDevice: false,
+					})
+				: await client.twoFactor.verifyTotp({
+						code: code.trim(),
+						trustDevice: false,
+					});
 			if (response.error) throw response.error;
 			setCode("");
 			setChallenge(false);
@@ -516,38 +1246,341 @@ function TwoFactorChallenge({ afterSignInUrl, logo }: { afterSignInUrl: string; 
 	}
 	return (
 		<>
-			<AuthHeader logo={logo} defaultTitle="Verify your sign-in" defaultSubtitle={backup ? "Enter one unused backup code." : "Enter the code from your authenticator app."} />
+			<AuthHeader
+				logo={logo}
+				defaultTitle="Verify your sign-in"
+				defaultSubtitle={
+					backup
+						? "Enter one unused backup code."
+						: "Enter the code from your authenticator app."
+				}
+			/>
 			<div className="allauth-auth-body">
 				<Notice message={error} error />
 				{totpAvailable || backup ? (
 					<form className="allauth-auth-form" onSubmit={verify}>
-						<Field label={backup ? "Backup code" : "Authentication code"} id={id}>
-							<input id={id} value={code} onChange={(event) => setCode(event.target.value)} required autoComplete="one-time-code" inputMode={backup ? "text" : "numeric"} maxLength={backup ? 128 : 8} pattern={backup ? undefined : "[0-9]{6,8}"} disabled={busy} />
+						<Field
+							label={backup ? "Backup code" : "Authentication code"}
+							id={id}
+						>
+							<input
+								id={id}
+								value={code}
+								onChange={(event) => setCode(event.target.value)}
+								required
+								autoComplete="one-time-code"
+								inputMode={backup ? "text" : "numeric"}
+								maxLength={backup ? 128 : 8}
+								pattern={backup ? undefined : "[0-9]{6,8}"}
+								disabled={busy}
+							/>
 						</Field>
-						<button type="submit" className="allauth-primary" disabled={busy}>{busy ? "Verifying…" : "Verify"}<ArrowRight size={16} aria-hidden="true" /></button>
+						<button type="submit" className="allauth-primary" disabled={busy}>
+							{busy ? "Verifying…" : "Verify"}
+							<ArrowRight size={16} aria-hidden="true" />
+						</button>
 					</form>
-				) : <Notice message="Use a backup code to complete this sign-in." />}
-				<button type="button" className="allauth-back-button" disabled={busy} onClick={() => { setBackup(!backup); setCode(""); setError(""); }}>
+				) : (
+					<Notice message="Use a backup code to complete this sign-in." />
+				)}
+				<button
+					type="button"
+					className="allauth-back-button"
+					disabled={busy}
+					onClick={() => {
+						setBackup(!backup);
+						setCode("");
+						setError("");
+					}}
+				>
 					{backup ? "Use authenticator code" : "Use a backup code"}
 				</button>
-				{broker && <a className="allauth-back-button" href={signInUrl}>Start sign-in again</a>}
+				{broker && (
+					<a className="allauth-back-button" href={signInUrl}>
+						Start sign-in again
+					</a>
+				)}
 			</div>
 			<AuthFooter />
 		</>
 	);
 }
 
-/** Sign-in appearance and optional passkey sign-in. */
-export type SignInProps = AuthAppearance & {
-	/** Offer passkey sign-in for an application that has enabled it. */
-	passkeySignIn?: boolean;
+/** Additional application authentication methods. All are off until explicitly requested. */
+export type AllAuthSignInMethods = {
+	/** Accept usernames alongside email addresses for password sign-in and registration. */
+	username?: boolean;
+	/** Offer a six-digit code sent by the configured project email service. */
+	emailOtp?: boolean;
+	/** Offer an email link returning to the registered home or account page. */
+	magicLink?: boolean;
+	/** Offer enterprise OIDC on the primary application's standard proxy. */
+	enterpriseSSO?: boolean;
 };
 
+const alternativeLabels = {
+	emailOtp: "Continue with email code",
+	magicLink: "Continue with email link",
+	enterpriseSSO: "Continue with enterprise SSO",
+};
+type Alternative = keyof typeof alternativeLabels;
+
+function useSignInAlternatives(
+	options: AllAuthSignInMethods,
+	disabled: boolean,
+) {
+	const { capabilities, basePath } = useAllAuth();
+	const [selected, choose] = useState<Alternative | null>(null);
+	const methods: Alternative[] = [];
+	if (options.emailOtp) methods.push("emailOtp");
+	if (basePath === "/api/allauth") {
+		if (options.magicLink) methods.push("magicLink");
+		if (options.enterpriseSSO && capabilities?.enterpriseSSO)
+			methods.push("enterpriseSSO");
+	}
+	return {
+		active: selected && methods.includes(selected) ? selected : null,
+		clear: () => choose(null),
+		buttons: methods.map((method) => (
+			<button
+				key={method}
+				type="button"
+				className="allauth-secondary"
+				disabled={disabled}
+				onClick={() => choose(method)}
+			>
+				{alternativeLabels[method]}
+			</button>
+		)),
+	};
+}
+
+function AlternativeSignIn({
+	method,
+	targetPath,
+	signUp = false,
+	cancel,
+}: {
+	method: Alternative;
+	targetPath: string;
+	signUp?: boolean;
+	cancel: () => void;
+}) {
+	const { client } = useAllAuth();
+	const id = useId();
+	const [email, setEmail] = useState("");
+	const [otp, setOtp] = useState("");
+	const [sent, setSent] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [cooldown, setCooldown] = useState(false);
+	const pending = useRef<AbortController | null>(null);
+	const link = method === "magicLink";
+	const sso = method === "enterpriseSSO";
+	useEffect(() => () => pending.current?.abort(), [client, targetPath]);
+	useEffect(() => {
+		if (!cooldown) return;
+		const timer = setTimeout(() => setCooldown(false), 60_000);
+		return () => clearTimeout(timer);
+	}, [cooldown]);
+
+	async function submit(resend = false) {
+		if (busy || (resend && cooldown)) return;
+		const controller = new AbortController();
+		pending.current = controller;
+		const fetchOptions = { signal: controller.signal };
+		const address = email.trim();
+		const origin = window.location.origin;
+		setBusy(true);
+		setError("");
+		try {
+			if (sso) {
+				const result = await client.signIn.sso({
+					email: address,
+					callbackURL: appCallback(targetPath, origin),
+					...(signUp && { requestSignUp: true }),
+					fetchOptions,
+				});
+				if (result.error?.code === "PROVIDER_NOT_FOUND")
+					throw new Error(
+						"There is no enterprise sign-in provider for this email address.",
+					);
+				if (result.error) throw result.error;
+				if (!result.data?.redirect || !result.data.url)
+					throw new Error("Enterprise sign-in could not be started.");
+				return;
+			}
+			if (!sent || resend) {
+				if (link) {
+					// Project email links have an exact callback list. Never forward
+					// arbitrary query strings, fragments or invitation parameters.
+					const result = await client.signIn.magicLink({
+						email: address,
+						callbackURL: appCallback(
+							targetPath === "/" ? "/" : "/account",
+							origin,
+						),
+						errorCallbackURL: appCallback("/sign-in", origin),
+						fetchOptions,
+					});
+					if (result.error) throw result.error;
+					if (!result.data?.status)
+						throw new Error("The sign-in link could not be requested.");
+				} else {
+					const result = await client.emailOtp.sendVerificationOtp({
+						email: address,
+						type: "sign-in",
+						fetchOptions,
+					});
+					if (result.error) throw result.error;
+					if (!result.data?.success)
+						throw new Error("The email code could not be requested.");
+				}
+				if (!controller.signal.aborted) {
+					setSent(true);
+					setOtp("");
+					setCooldown(true);
+				}
+				return;
+			}
+			const result = await client.signIn.emailOtp({
+				email: address,
+				otp: otp.trim(),
+				fetchOptions,
+			});
+			if (result.error) throw result.error;
+			if (
+				controller.signal.aborted ||
+				result.data?.twoFactorRedirect ||
+				result.data?.redirect
+			)
+				return;
+			if (!result.data?.user?.id)
+				throw new Error("Sign-in could not be confirmed.");
+			window.location.assign(targetPath);
+		} catch (cause) {
+			if (!controller.signal.aborted) setError(authError(cause));
+		} finally {
+			if (pending.current === controller) {
+				pending.current = null;
+				setBusy(false);
+			}
+		}
+	}
+
+	return (
+		<>
+			<Notice message={error} error />
+			{sent && (
+				<Notice
+					message={
+						link
+							? "Check your inbox for a sign-in link."
+							: "Check your inbox for a six-digit code."
+					}
+				/>
+			)}
+			{(!sent || !link) && (
+				<form
+					className="allauth-auth-form"
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (event.currentTarget.reportValidity()) void submit();
+					}}
+				>
+					{sent ? (
+						<Field label="Email code" id={id}>
+							<input
+								key="code"
+								id={id}
+								autoComplete="one-time-code"
+								inputMode="numeric"
+								pattern="[0-9]{6}"
+								maxLength={6}
+								required
+								value={otp}
+								disabled={busy}
+								onChange={(event) => setOtp(event.target.value)}
+							/>
+						</Field>
+					) : (
+						<Field label={sso ? "Work email address" : "Email address"} id={id}>
+							<input
+								key="email"
+								id={id}
+								type="email"
+								autoComplete="email"
+								maxLength={320}
+								required
+								value={email}
+								disabled={busy}
+								onChange={(event) => setEmail(event.target.value)}
+							/>
+						</Field>
+					)}
+					<button className="allauth-primary" type="submit" disabled={busy}>
+						{busy
+							? "Please wait…"
+							: sent
+								? "Verify code"
+								: sso
+									? "Continue"
+									: link
+										? "Send sign-in link"
+										: "Send code"}
+					</button>
+				</form>
+			)}
+			{sent && (
+				<button
+					type="button"
+					className="allauth-secondary"
+					disabled={busy || cooldown}
+					onClick={() => void submit(true)}
+				>
+					{link ? "Resend link" : "Resend code"}
+				</button>
+			)}
+			<button
+				type="button"
+				className="allauth-back-button"
+				disabled={busy}
+				onClick={cancel}
+			>
+				Use another method
+			</button>
+		</>
+	);
+}
+
+/** Sign-in appearance and optional passkey sign-in. */
+export type SignInProps = AuthAppearance &
+	AllAuthSignInMethods & {
+		/** Offer passkey sign-in for an application that has enabled it. */
+		passkeySignIn?: boolean;
+	};
+
 /** Inline email-first password sign-in, configured social providers, and native MFA challenges. */
-export function SignIn({ className = "", style, afterSignInUrl: target, signUpUrl, forgotPasswordUrl, title, subtitle, logo, passkeySignIn = false }: SignInProps) {
+export function SignIn({
+	className = "",
+	style,
+	afterSignInUrl: target,
+	signUpUrl,
+	forgotPasswordUrl,
+	title,
+	subtitle,
+	logo,
+	passkeySignIn = false,
+	username = false,
+	...methods
+}: SignInProps) {
 	const context = useAllAuth();
 	const { client, capabilities, challenge, branding, publicBranding } = context;
-	const { targetPath, intent } = useAuthReturnTo(target, context.afterSignInUrl, context.basePath);
+	const { targetPath, intent } = useAuthReturnTo(
+		target,
+		context.afterSignInUrl,
+		context.basePath,
+	);
 	const id = useId();
 	const [email, setEmail] = useState("");
 	const [password, setPassword] = useState("");
@@ -556,10 +1589,20 @@ export function SignIn({ className = "", style, afterSignInUrl: target, signUpUr
 	const [connecting, setConnecting] = useState(false);
 	const [error, setError] = useState("");
 	const passkeyAttempt = useRef<AbortController | null>(null);
+	const alternatives = useSignInAlternatives(methods, busy);
 	const name = branding?.name?.trim();
 	useEffect(() => () => passkeyAttempt.current?.abort(), [client, targetPath]);
 	function finishSignIn(data: unknown) {
-		if (data && typeof data === "object" && "twoFactorRedirect" in data && data.twoFactorRedirect) return;
+		if (
+			data &&
+			typeof data === "object" &&
+			(("twoFactorRedirect" in data && data.twoFactorRedirect) ||
+				("redirect" in data &&
+					data.redirect === true &&
+					"url" in data &&
+					data.url))
+		)
+			return;
 		window.location.assign(targetPath);
 	}
 	async function signIn(event: FormEvent<HTMLFormElement>) {
@@ -573,7 +1616,19 @@ export function SignIn({ className = "", style, afterSignInUrl: target, signUpUr
 		}
 		setBusy(true);
 		try {
-			const response = await client.signIn.email({ email: email.trim(), password, callbackURL: appCallback(targetPath, window.location.origin) });
+			const callbackURL = appCallback(targetPath, window.location.origin);
+			const response =
+				username && !email.includes("@")
+					? await client.signIn.username({
+							username: email.trim(),
+							password,
+							callbackURL,
+						})
+					: await client.signIn.email({
+							email: email.trim(),
+							password,
+							callbackURL,
+						});
 			if (response.error) throw response.error;
 			setPassword("");
 			finishSignIn(response.data);
@@ -584,16 +1639,22 @@ export function SignIn({ className = "", style, afterSignInUrl: target, signUpUr
 		}
 	}
 	async function signInWithPasskey() {
-		if (passkeyAttempt.current && !passkeyAttempt.current.signal.aborted) return;
+		if (passkeyAttempt.current && !passkeyAttempt.current.signal.aborted)
+			return;
 		const controller = new AbortController();
 		passkeyAttempt.current = controller;
 		setBusy(true);
 		setError("");
 		try {
-			const response = await client.signIn.passkey({ fetchOptions: { signal: controller.signal } });
+			const response = await client.signIn.passkey({
+				fetchOptions: { signal: controller.signal },
+			});
 			if (controller.signal.aborted) return;
 			if (response.error) throw response.error;
-			if (!response.data) throw new Error("Passkey sign-in could not be confirmed. Please try again.");
+			if (!response.data)
+				throw new Error(
+					"Passkey sign-in could not be confirmed. Please try again.",
+				);
 			finishSignIn(response.data);
 		} catch (error) {
 			if (!controller.signal.aborted) setError(authError(error));
@@ -604,12 +1665,35 @@ export function SignIn({ className = "", style, afterSignInUrl: target, signUpUr
 			}
 		}
 	}
-	async function social(provider: "google" | "apple" | "microsoft") {
+	const [popup, setPopup] = useState(false);
+	async function social(
+		provider: "google" | "apple" | "microsoft" | "allauth_oidc",
+	) {
 		setBusy(true);
 		setConnecting(true);
 		setError("");
 		try {
-			const response = await client.signIn.social({ provider: provider === "google" ? capabilities?.googleProvider || "allauth" : provider, callbackURL: appCallback(targetPath, window.location.origin) });
+			if (popup && capabilities?.oauthPopup) {
+				await signInWithPopup(
+					client,
+					{
+						provider:
+							provider === "google"
+								? capabilities.googleProvider || "allauth"
+								: provider,
+						callbackURL: appCallback(targetPath, window.location.origin),
+					},
+					context.basePath,
+				);
+				return;
+			}
+			const response = await client.signIn.social({
+				provider:
+					provider === "google"
+						? capabilities?.googleProvider || "allauth"
+						: provider,
+				callbackURL: appCallback(targetPath, window.location.origin),
+			});
 			if (response.error) throw response.error;
 		} catch (error) {
 			setError(authError(error));
@@ -618,95 +1702,365 @@ export function SignIn({ className = "", style, afterSignInUrl: target, signUpUr
 		}
 	}
 	return (
-		<section className={`allauth allauth-card allauth-auth-card ${className}`} style={authCardStyle(style, publicBranding)} aria-label="Sign in">
-			{challenge ? <TwoFactorChallenge afterSignInUrl={targetPath} logo={logo} /> : <>
-				<AuthHeader title={title} subtitle={subtitle} logo={logo} defaultTitle={name ? `Sign in to ${name}` : "Sign in"} defaultSubtitle={passwordStep ? "Enter your password to continue." : "Welcome back! Please sign in to continue."} />
-				<div className="allauth-auth-body">
-					<Notice message={error} error />
-					{!capabilities ? <ConfigState /> : <>
-						{capabilities.apple && !passwordStep && <AppleButton busy={busy} onClick={() => void social("apple")} />}
-						{capabilities.google && !passwordStep && <GoogleButton busy={busy} connecting={connecting} onClick={() => void social("google")} />}
-						{capabilities.microsoft && !passwordStep && <MicrosoftButton busy={busy} onClick={() => void social("microsoft")} />}
-						{passkeySignIn && !passwordStep && <button type="button" className="allauth-secondary" disabled={busy} onClick={() => void signInWithPasskey()}><KeyRound size={16} aria-hidden="true" />Sign in with a passkey</button>}
-						{(capabilities.google || capabilities.apple || capabilities.microsoft || passkeySignIn) && capabilities.emailPassword && !passwordStep && <div className="allauth-divider"><span>or</span></div>}
-						{capabilities.emailPassword && <form className="allauth-auth-form" onSubmit={signIn}>
-							{passwordStep ? <>
-								<div className="allauth-email-summary"><span>{email}</span><button type="button" className="allauth-back-button" disabled={busy} onClick={() => { setPasswordStep(false); setPassword(""); setError(""); }}><ChevronLeft size={16} aria-hidden="true" />Change email</button></div>
-								<input type="hidden" name="username" autoComplete="username" value={email} />
-								<PasswordField id={`${id}-password`} value={password} onChange={setPassword} autoComplete="current-password" disabled={busy} autoFocus />
-								{forgotPasswordUrl && <a className="allauth-forgot-password" href={withAuthReturnTo(forgotPasswordUrl, intent)}>Forgot your password?</a>}
-							</> : <Field label="Email address" id={`${id}-email`}>
-								<input id={`${id}-email`} name="username" type="email" placeholder="Enter your email address" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} />
-							</Field>}
-							<button type="submit" className="allauth-primary" disabled={busy}>{busy ? "Signing in…" : "Continue"}<ArrowRight size={16} aria-hidden="true" /></button>
-						</form>}
-						{!capabilities.emailPassword && !capabilities.google && !capabilities.apple && !capabilities.microsoft && !passkeySignIn && <Notice message="No sign-in methods are enabled for this app." />}
-					</>}
-				</div>
-				<AuthFooter>{signUpUrl && capabilities?.signUpEnabled !== false && <p>Don’t have an account? <a href={withAuthReturnTo(signUpUrl, intent)}>Sign up</a></p>}</AuthFooter>
-			</>}
+		<section
+			className={`allauth allauth-card allauth-auth-card ${className}`}
+			style={authCardStyle(style, publicBranding)}
+			aria-label="Sign in"
+		>
+			{challenge ? (
+				<TwoFactorChallenge afterSignInUrl={targetPath} logo={logo} />
+			) : (
+				<>
+					<AuthHeader
+						title={title}
+						subtitle={subtitle}
+						logo={logo}
+						defaultTitle={name ? `Sign in to ${name}` : "Sign in"}
+						defaultSubtitle={
+							passwordStep
+								? "Enter your password to continue."
+								: "Welcome back! Please sign in to continue."
+						}
+					/>
+					<div className="allauth-auth-body">
+						{!alternatives.active && <Notice message={error} error />}
+						{!capabilities ? (
+							<ConfigState />
+						) : alternatives.active ? (
+							<AlternativeSignIn
+								key={alternatives.active}
+								method={alternatives.active}
+								targetPath={targetPath}
+								cancel={() => {
+									setError("");
+									alternatives.clear();
+								}}
+							/>
+						) : (
+							<>
+								{!passwordStep && alternatives.buttons}
+								{capabilities.oauthPopup &&
+									(capabilities.oidcLabel ||
+										capabilities.apple ||
+										capabilities.google ||
+										capabilities.microsoft) &&
+									!passwordStep && (
+										<label>
+											<input
+												type="checkbox"
+												checked={popup}
+												disabled={busy}
+												onChange={(event) => setPopup(event.target.checked)}
+											/>{" "}
+											Open provider sign-in in a new window
+										</label>
+									)}
+								{capabilities.oidcLabel && !passwordStep && (
+									<button
+										type="button"
+										className="allauth-secondary allauth-social-button"
+										disabled={busy}
+										onClick={() => void social("allauth_oidc")}
+									>
+										Continue with {capabilities.oidcLabel}
+									</button>
+								)}
+								{capabilities.apple && !passwordStep && (
+									<AppleButton
+										busy={busy}
+										onClick={() => void social("apple")}
+									/>
+								)}
+								{capabilities.google && !passwordStep && (
+									<GoogleButton
+										busy={busy}
+										connecting={connecting}
+										onClick={() => void social("google")}
+									/>
+								)}
+								{capabilities.microsoft && !passwordStep && (
+									<MicrosoftButton
+										busy={busy}
+										onClick={() => void social("microsoft")}
+									/>
+								)}
+								{capabilities.sms && !passwordStep && (
+									<PhoneSignIn
+										basePath={context.basePath}
+										complete={(result) => {
+											if (result.twoFactorRedirect)
+												context.setChallenge(true, result.twoFactorMethods);
+											else finishSignIn(result);
+										}}
+									/>
+								)}
+								{passkeySignIn && !passwordStep && (
+									<button
+										type="button"
+										className="allauth-secondary"
+										disabled={busy}
+										onClick={() => void signInWithPasskey()}
+									>
+										<KeyRound size={16} aria-hidden="true" />
+										Sign in with a passkey
+									</button>
+								)}
+								{(capabilities.oidcLabel ||
+									capabilities.google ||
+									capabilities.apple ||
+									capabilities.microsoft ||
+									passkeySignIn) &&
+									capabilities.emailPassword &&
+									!passwordStep && (
+										<div className="allauth-divider">
+											<span>or</span>
+										</div>
+									)}
+								{capabilities.emailPassword && (
+									<form className="allauth-auth-form" onSubmit={signIn}>
+										{passwordStep ? (
+											<>
+												<div className="allauth-email-summary">
+													<span>{email}</span>
+													<button
+														type="button"
+														className="allauth-back-button"
+														disabled={busy}
+														onClick={() => {
+															setPasswordStep(false);
+															setPassword("");
+															setError("");
+														}}
+													>
+														<ChevronLeft size={16} aria-hidden="true" />
+														{username ? "Change identifier" : "Change email"}
+													</button>
+												</div>
+												<input
+													type="hidden"
+													name="username"
+													autoComplete="username"
+													value={email}
+												/>
+												<PasswordField
+													id={`${id}-password`}
+													value={password}
+													onChange={setPassword}
+													autoComplete="current-password"
+													disabled={busy}
+													autoFocus
+												/>
+												{forgotPasswordUrl && (
+													<a
+														className="allauth-forgot-password"
+														href={withAuthReturnTo(forgotPasswordUrl, intent)}
+													>
+														Forgot your password?
+													</a>
+												)}
+											</>
+										) : (
+											<Field
+												label={
+													username
+														? "Email address or username"
+														: "Email address"
+												}
+												id={`${id}-email`}
+											>
+												<input
+													id={`${id}-email`}
+													name="username"
+													type={username ? "text" : "email"}
+													placeholder={
+														username
+															? "Enter your email or username"
+															: "Enter your email address"
+													}
+													autoComplete="username"
+													required
+													value={email}
+													onChange={(event) => setEmail(event.target.value)}
+													disabled={busy}
+												/>
+											</Field>
+										)}
+										<button
+											type="submit"
+											className="allauth-primary"
+											disabled={busy}
+										>
+											{busy ? "Signing in…" : "Continue"}
+											<ArrowRight size={16} aria-hidden="true" />
+										</button>
+									</form>
+								)}
+								{!alternatives.buttons.length &&
+									!capabilities.emailPassword &&
+									!capabilities.google &&
+									!capabilities.apple &&
+									!capabilities.microsoft &&
+									!capabilities.oidcLabel &&
+									!capabilities.sms &&
+									!passkeySignIn && (
+										<Notice message="No sign-in methods are enabled for this app." />
+									)}
+							</>
+						)}
+					</div>
+					<AuthFooter>
+						{signUpUrl && capabilities?.signUpEnabled !== false && (
+							<p>
+								Don’t have an account?{" "}
+								<a href={withAuthReturnTo(signUpUrl, intent)}>Sign up</a>
+							</p>
+						)}
+					</AuthFooter>
+				</>
+			)}
 		</section>
 	);
 }
 
 /** Signup appearance and optional navigation while email verification is pending. */
-export type SignUpProps = AuthAppearance & {
-	/** Local check-email page used after successful email signup without a session. */
-	checkEmailUrl?: string;
-};
+export type SignUpProps = AuthAppearance &
+	AllAuthSignInMethods & {
+		/** Local check-email page used after successful email signup without a session. */
+		checkEmailUrl?: string;
+	};
 
 /** Create an account and keep pending email verification separate from the final callback. */
-export function SignUp({ className = "", style, afterSignUpUrl: target, checkEmailUrl, signInUrl: signInPath, title, subtitle, logo }: SignUpProps) {
+export function SignUp({
+	className = "",
+	style,
+	afterSignUpUrl: target,
+	checkEmailUrl,
+	signInUrl: signInPath,
+	title,
+	subtitle,
+	logo,
+	username = false,
+	...methods
+}: SignUpProps) {
 	const context = useAllAuth();
 	const { client, capabilities, branding, publicBranding } = context;
+	const bot = useRegistrationChallenge(
+		context.basePath,
+		capabilities?.botChallenge === true,
+	);
 	const passwordPolicy = capabilities?.passwordPolicy ?? defaultPasswordPolicy;
-	const { targetPath, intent } = useAuthReturnTo(target, context.afterSignUpUrl, context.basePath);
-	const checkEmailPath = checkEmailUrl === undefined ? undefined : withAuthReturnTo(checkEmailUrl, intent);
+	const { targetPath, intent } = useAuthReturnTo(
+		target,
+		context.afterSignUpUrl,
+		context.basePath,
+	);
+	const checkEmailPath =
+		checkEmailUrl === undefined
+			? undefined
+			: withAuthReturnTo(checkEmailUrl, intent);
 	const id = useId();
 	const [firstName, setFirstName] = useState("");
 	const [lastName, setLastName] = useState("");
+	const [handle, setHandle] = useState("");
 	const [email, setEmail] = useState("");
 	const [password, setPassword] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [connecting, setConnecting] = useState(false);
 	const [error, setError] = useState("");
 	const [message, setMessage] = useState("");
+	const alternatives = useSignInAlternatives(methods, busy);
 	const name = branding?.name?.trim();
 	async function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		if (!event.currentTarget.reportValidity()) return;
 		setError("");
-		if (!firstName.trim()) { setError("Enter your first name."); return; }
-		const fullName = [firstName.trim(), lastName.trim()].filter(Boolean).join(" ");
-		if (fullName.length > 200) { setError("Your full name must be 200 characters or fewer."); return; }
+		if (bot.blocked) return;
+		if (!firstName.trim()) {
+			setError("Enter your first name.");
+			return;
+		}
+		const desired = username ? handle.trim() : "";
+		if (desired && !/^[a-zA-Z0-9_.]{3,30}$/.test(desired)) {
+			setError(
+				"Use 3–30 letters, numbers, underscores or dots for your username.",
+			);
+			return;
+		}
+		const fullName = [firstName.trim(), lastName.trim()]
+			.filter(Boolean)
+			.join(" ");
+		if (fullName.length > 200) {
+			setError("Your full name must be 200 characters or fewer.");
+			return;
+		}
 		const invalidPassword = passwordPolicyError(password, passwordPolicy);
-		if (invalidPassword) { setError(invalidPassword); return; }
+		if (invalidPassword) {
+			setError(invalidPassword);
+			return;
+		}
 		setBusy(true);
 		setMessage("");
 		try {
-			const response = await client.signUp.email({ name: fullName, email: email.trim(), password, callbackURL: appCallback(targetPath, window.location.origin) });
+			const response = await client.signUp.email({
+				...(bot.fetchOptions && { fetchOptions: bot.fetchOptions }),
+				...(desired && { username: desired }),
+				name: fullName,
+				email: email.trim(),
+				password,
+				callbackURL: appCallback(targetPath, window.location.origin),
+			});
 			if (response.error) throw response.error;
 			setPassword("");
 			const session = await client.getSession();
 			if (session.error) throw session.error;
 			if (session.data) window.location.assign(targetPath);
-			else if (capabilities?.emailVerificationRequired === false) window.location.assign(withAuthReturnTo(signInPath ?? context.signInUrl, intent));
+			else if (capabilities?.emailVerificationRequired === false)
+				window.location.assign(
+					withAuthReturnTo(signInPath ?? context.signInUrl, intent),
+				);
 			else {
-				setMessage("Check your email for a verification link. Open it to verify your address and continue.");
+				setMessage(
+					"Check your email for a verification link. Open it to verify your address and continue.",
+				);
 				if (checkEmailPath) window.location.assign(checkEmailPath);
 			}
 		} catch (error) {
+			bot.reset();
 			setError(authError(error));
 		} finally {
 			setBusy(false);
 		}
 	}
-	async function social(provider: "google" | "apple" | "microsoft") {
+	const [popup, setPopup] = useState(false);
+	async function social(
+		provider: "google" | "apple" | "microsoft" | "allauth_oidc",
+	) {
 		setBusy(true);
 		setConnecting(true);
 		setError("");
 		try {
-			const response = await client.signIn.social({ provider: provider === "google" ? capabilities?.googleProvider || "allauth" : provider, callbackURL: appCallback(targetPath, window.location.origin), newUserCallbackURL: appCallback(targetPath, window.location.origin) });
+			if (popup && capabilities?.oauthPopup) {
+				await signInWithPopup(
+					client,
+					{
+						provider:
+							provider === "google"
+								? capabilities.googleProvider || "allauth"
+								: provider,
+						callbackURL: appCallback(targetPath, window.location.origin),
+					},
+					context.basePath,
+				);
+				return;
+			}
+			const response = await client.signIn.social({
+				provider:
+					provider === "google"
+						? capabilities?.googleProvider || "allauth"
+						: provider,
+				callbackURL: appCallback(targetPath, window.location.origin),
+				newUserCallbackURL: appCallback(targetPath, window.location.origin),
+			});
 			if (response.error) throw response.error;
 		} catch (error) {
 			setError(authError(error));
@@ -714,30 +2068,203 @@ export function SignUp({ className = "", style, afterSignUpUrl: target, checkEma
 			setConnecting(false);
 		}
 	}
+	if (context.challenge && alternatives.active) {
+		return (
+			<section
+				className={`allauth allauth-card allauth-auth-card ${className}`}
+				style={authCardStyle(style, publicBranding)}
+				aria-label="Verify sign-in"
+			>
+				<TwoFactorChallenge afterSignInUrl={targetPath} logo={logo} />
+			</section>
+		);
+	}
 	return (
-		<section className={`allauth allauth-card allauth-auth-card ${className}`} style={authCardStyle(style, publicBranding)} aria-label={message ? "Check your email" : "Create an account"}>
-			<AuthHeader title={message ? "Check your email" : title} subtitle={message ? "Verify your address to continue." : subtitle} logo={logo} defaultTitle={name ? `Create your ${name} account` : "Create your account"} defaultSubtitle="Welcome! Please fill in the details to get started." />
+		<section
+			className={`allauth allauth-card allauth-auth-card ${className}`}
+			style={authCardStyle(style, publicBranding)}
+			aria-label={message ? "Check your email" : "Create an account"}
+		>
+			<AuthHeader
+				title={message ? "Check your email" : title}
+				subtitle={message ? "Verify your address to continue." : subtitle}
+				logo={logo}
+				defaultTitle={
+					name ? `Create your ${name} account` : "Create your account"
+				}
+				defaultSubtitle="Welcome! Please fill in the details to get started."
+			/>
 			<div className="allauth-auth-body">
-				<Notice message={error} error /><Notice message={message} />
-				{!capabilities ? <ConfigState /> : capabilities.signUpEnabled === false ? <Notice message="Account creation is not enabled for this app." /> : <>
-					{capabilities.apple && !message && <AppleButton busy={busy} onClick={() => void social("apple")} />}
-					{capabilities.google && !message && <GoogleButton busy={busy} connecting={connecting} onClick={() => void social("google")} />}
-					{capabilities.microsoft && !message && <MicrosoftButton busy={busy} onClick={() => void social("microsoft")} />}
-					{(capabilities.google || capabilities.apple || capabilities.microsoft) && capabilities.emailPassword && !message && <div className="allauth-divider"><span>or</span></div>}
-					{capabilities.emailPassword && !message && <form className="allauth-auth-form" onSubmit={submit}>
-						<div className="allauth-name-grid">
-							<Field label="First name" id={`${id}-first-name`}><input id={`${id}-first-name`} name="firstName" placeholder="First name" autoComplete="given-name" required maxLength={200} value={firstName} onChange={(event) => setFirstName(event.target.value)} disabled={busy} /></Field>
-							<Field label="Last name (optional)" id={`${id}-last-name`}><input id={`${id}-last-name`} name="lastName" placeholder="Last name" autoComplete="family-name" maxLength={200} value={lastName} onChange={(event) => setLastName(event.target.value)} disabled={busy} /></Field>
-						</div>
-						<Field label="Email address" id={`${id}-email`}><input id={`${id}-email`} name="email" type="email" placeholder="Enter your email address" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></Field>
-						<PasswordField id={`${id}-password`} value={password} onChange={setPassword} autoComplete="new-password" minLength={passwordPolicy.minLength} maxLength={passwordPolicy.maxLength} disabled={busy} />
-						<p className="allauth-muted">{passwordPolicyDescription(passwordPolicy)}</p>
-						<button type="submit" className="allauth-primary" disabled={busy}>{busy ? "Creating account…" : "Continue"}<ArrowRight size={16} aria-hidden="true" /></button>
-					</form>}
-					{!capabilities.emailPassword && !capabilities.google && !capabilities.apple && !capabilities.microsoft && <Notice message="Account creation is not enabled for this app." />}
-				</>}
+				{!alternatives.active && <Notice message={error} error />}
+				<Notice message={message} />
+				{!capabilities ? (
+					<ConfigState />
+				) : capabilities.signUpEnabled === false ? (
+					<Notice message="Account creation is not enabled for this app." />
+				) : alternatives.active ? (
+					<AlternativeSignIn
+						key={alternatives.active}
+						method={alternatives.active}
+						targetPath={targetPath}
+						signUp
+						cancel={() => {
+							setError("");
+							alternatives.clear();
+						}}
+					/>
+				) : (
+					<>
+						{!message && alternatives.buttons}
+						{capabilities.oauthPopup &&
+							(capabilities.oidcLabel ||
+								capabilities.apple ||
+								capabilities.google ||
+								capabilities.microsoft) &&
+							!message && (
+								<label>
+									<input
+										type="checkbox"
+										checked={popup}
+										disabled={busy}
+										onChange={(event) => setPopup(event.target.checked)}
+									/>{" "}
+									Open provider sign-in in a new window
+								</label>
+							)}
+						{capabilities.oidcLabel && !message && (
+							<button
+								type="button"
+								className="allauth-secondary allauth-social-button"
+								disabled={busy}
+								onClick={() => void social("allauth_oidc")}
+							>
+								Continue with {capabilities.oidcLabel}
+							</button>
+						)}
+						{capabilities.apple && !message && (
+							<AppleButton busy={busy} onClick={() => void social("apple")} />
+						)}
+						{capabilities.google && !message && (
+							<GoogleButton
+								busy={busy}
+								connecting={connecting}
+								onClick={() => void social("google")}
+							/>
+						)}
+						{capabilities.microsoft && !message && (
+							<MicrosoftButton
+								busy={busy}
+								onClick={() => void social("microsoft")}
+							/>
+						)}
+						{(capabilities.oidcLabel ||
+							capabilities.google ||
+							capabilities.apple ||
+							capabilities.microsoft) &&
+							capabilities.emailPassword &&
+							!message && (
+								<div className="allauth-divider">
+									<span>or</span>
+								</div>
+							)}
+						{capabilities.emailPassword && !message && (
+							<form className="allauth-auth-form" onSubmit={submit}>
+								<div className="allauth-name-grid">
+									<Field label="First name" id={`${id}-first-name`}>
+										<input
+											id={`${id}-first-name`}
+											name="firstName"
+											placeholder="First name"
+											autoComplete="given-name"
+											required
+											maxLength={200}
+											value={firstName}
+											onChange={(event) => setFirstName(event.target.value)}
+											disabled={busy}
+										/>
+									</Field>
+									<Field label="Last name (optional)" id={`${id}-last-name`}>
+										<input
+											id={`${id}-last-name`}
+											name="lastName"
+											placeholder="Last name"
+											autoComplete="family-name"
+											maxLength={200}
+											value={lastName}
+											onChange={(event) => setLastName(event.target.value)}
+											disabled={busy}
+										/>
+									</Field>
+								</div>
+								<Field label="Email address" id={`${id}-email`}>
+									<input
+										id={`${id}-email`}
+										name="email"
+										type="email"
+										placeholder="Enter your email address"
+										autoComplete="email"
+										required
+										value={email}
+										onChange={(event) => setEmail(event.target.value)}
+										disabled={busy}
+									/>
+								</Field>
+								{username && (
+									<Field label="Username (optional)" id={`${id}-username`}>
+										<input
+											id={`${id}-username`}
+											name="username"
+											type="text"
+											autoComplete="username"
+											maxLength={30}
+											value={handle}
+											onChange={(event) => setHandle(event.target.value)}
+											disabled={busy}
+										/>
+									</Field>
+								)}
+								<PasswordField
+									id={`${id}-password`}
+									value={password}
+									onChange={setPassword}
+									autoComplete="new-password"
+									minLength={passwordPolicy.minLength}
+									maxLength={passwordPolicy.maxLength}
+									disabled={busy}
+								/>
+								<p className="allauth-muted">
+									{passwordPolicyDescription(passwordPolicy)}
+								</p>
+								{bot.field}
+								<button
+									type="submit"
+									className="allauth-primary"
+									disabled={busy || bot.blocked}
+								>
+									{busy ? "Creating account…" : "Continue"}
+									<ArrowRight size={16} aria-hidden="true" />
+								</button>
+							</form>
+						)}
+						{!alternatives.buttons.length &&
+							!capabilities.emailPassword &&
+							!capabilities.google &&
+							!capabilities.apple &&
+							!capabilities.microsoft &&
+							!capabilities.oidcLabel && (
+								<Notice message="Account creation is not enabled for this app." />
+							)}
+					</>
+				)}
 			</div>
-			<AuthFooter><p>{message ? "Already verified?" : "Already have an account?"} <a href={withAuthReturnTo(signInPath ?? context.signInUrl, intent)}>Sign in</a></p></AuthFooter>
+			<AuthFooter>
+				<p>
+					{message ? "Already verified?" : "Already have an account?"}{" "}
+					<a href={withAuthReturnTo(signInPath ?? context.signInUrl, intent)}>
+						Sign in
+					</a>
+				</p>
+			</AuthFooter>
 		</section>
 	);
 }
@@ -778,7 +2305,17 @@ export function UserButton({
 			setBusy(false);
 		}
 	}
-	if (variant === "avatar" && session.data) return <AvatarUserButton className={className} style={style} managementMode={managementMode} profileUrl={profileUrl} afterSignOutUrl={afterSignOutUrl} onProfileUpdated={onProfileUpdated}/>;
+	if (variant === "avatar" && session.data)
+		return (
+			<AvatarUserButton
+				className={className}
+				style={style}
+				managementMode={managementMode}
+				profileUrl={profileUrl}
+				afterSignOutUrl={afterSignOutUrl}
+				onProfileUpdated={onProfileUpdated}
+			/>
+		);
 	return (
 		<div className={`allauth ${className}`} style={style}>
 			{session.isPending ? (
@@ -797,7 +2334,19 @@ export function UserButton({
 					<summary>{session.data.user.name || session.data.user.email}</summary>
 					<div className="allauth-menu-content">
 						<p className="allauth-muted">{session.data.user.email}</p>
-						{managementMode === "modal" ? <button type="button" className="allauth-secondary" onClick={() => setProfileOpen(true)}>Manage account</button> : <a href={appPath(profileUrl ?? context.profileUrl)}>Manage account</a>}
+						{managementMode === "modal" ? (
+							<button
+								type="button"
+								className="allauth-secondary"
+								onClick={() => setProfileOpen(true)}
+							>
+								Manage account
+							</button>
+						) : (
+							<a href={appPath(profileUrl ?? context.profileUrl)}>
+								Manage account
+							</a>
+						)}
 						<button
 							type="button"
 							className="allauth-secondary"
@@ -810,26 +2359,48 @@ export function UserButton({
 					</div>
 				</details>
 			)}
-			<UserProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} onUpdated={onProfileUpdated} className={className} style={style}/>
+			<UserProfileModal
+				open={profileOpen}
+				onClose={() => setProfileOpen(false)}
+				onUpdated={onProfileUpdated}
+				className={className}
+				style={style}
+			/>
 		</div>
 	);
 }
 
 function deviceName(userAgent?: string): string {
 	const agent = userAgent ?? "";
-	const browser = /Edg(?:e|A|iOS)?\//.test(agent) ? "Edge"
-		: /(?:OPR|Opera)\//.test(agent) ? "Opera"
-			: /SamsungBrowser\//.test(agent) ? "Samsung Internet"
-				: /(?:Chrome|CriOS)\//.test(agent) ? "Chrome"
-					: /(?:Firefox|FxiOS)\//.test(agent) ? "Firefox"
-						: /Safari\//.test(agent) ? "Safari" : "";
-	const system = /iPhone|iPad|iPod/.test(agent) ? "iOS"
-		: /Android/.test(agent) ? "Android"
-			: /CrOS/.test(agent) ? "ChromeOS"
-				: /Windows/.test(agent) ? "Windows"
-					: /Macintosh|Mac OS X/.test(agent) ? "macOS"
-						: /Linux/.test(agent) ? "Linux" : "";
-	return browser && system ? `${browser} on ${system}` : browser || system || "Signed-in device";
+	const browser = /Edg(?:e|A|iOS)?\//.test(agent)
+		? "Edge"
+		: /(?:OPR|Opera)\//.test(agent)
+			? "Opera"
+			: /SamsungBrowser\//.test(agent)
+				? "Samsung Internet"
+				: /(?:Chrome|CriOS)\//.test(agent)
+					? "Chrome"
+					: /(?:Firefox|FxiOS)\//.test(agent)
+						? "Firefox"
+						: /Safari\//.test(agent)
+							? "Safari"
+							: "";
+	const system = /iPhone|iPad|iPod/.test(agent)
+		? "iOS"
+		: /Android/.test(agent)
+			? "Android"
+			: /CrOS/.test(agent)
+				? "ChromeOS"
+				: /Windows/.test(agent)
+					? "Windows"
+					: /Macintosh|Mac OS X/.test(agent)
+						? "macOS"
+						: /Linux/.test(agent)
+							? "Linux"
+							: "";
+	return browser && system
+		? `${browser} on ${system}`
+		: browser || system || "Signed-in device";
 }
 
 function Sessions({ signInUrl }: { signInUrl: string }) {
@@ -917,7 +2488,10 @@ function Sessions({ signInUrl }: { signInUrl: string }) {
 					Refresh
 				</button>
 			</div>
-			<p className="allauth-muted">Each sign-in creates a browser session. Different browsers, profiles or repeated sign-ins on the same computer can appear separately.</p>
+			<p className="allauth-muted">
+				Each sign-in creates a browser session. Different browsers, profiles or
+				repeated sign-ins on the same computer can appear separately.
+			</p>
 			<Notice message={error} error />
 			{loading ? (
 				<Loading />
@@ -926,11 +2500,28 @@ function Sessions({ signInUrl }: { signInUrl: string }) {
 					{sessions.map((session) => (
 						<li key={session.id}>
 							<div>
-								<div className="allauth-device-identity"><strong>{deviceName(session.userAgent)}</strong><span className="allauth-badge">{session.id === currentId ? "This browser session" : "Other sign-in"}</span></div>
+								<div className="allauth-device-identity">
+									<strong>{deviceName(session.userAgent)}</strong>
+									<span className="allauth-badge">
+										{session.id === currentId
+											? "This browser session"
+											: "Other sign-in"}
+									</span>
+								</div>
 								<p className="allauth-muted">
 									Signed in {new Date(session.createdAt).toLocaleString()}
 								</p>
-								<details className="allauth-device-details"><summary>Device details</summary><p className="allauth-muted">{session.userAgent || "Device details unavailable"}</p>{session.ipAddress && <p className="allauth-muted">IP address: {session.ipAddress}</p>}</details>
+								<details className="allauth-device-details">
+									<summary>Device details</summary>
+									<p className="allauth-muted">
+										{session.userAgent || "Device details unavailable"}
+									</p>
+									{session.ipAddress && (
+										<p className="allauth-muted">
+											IP address: {session.ipAddress}
+										</p>
+									)}
+								</details>
 							</div>
 							<button
 								type="button"
@@ -976,71 +2567,537 @@ function Sessions({ signInUrl }: { signInUrl: string }) {
 	);
 }
 
-function ProfileForms({ user, section = "all", onUpdated }: { user: { name: string; email: string; emailVerified: boolean; image?: string | null }; section?: "all" | "profile" | "security"; onUpdated?: () => void | Promise<void> }) {
- const { client, afterSignInUrl, capabilities } = useAllAuth(); const passwordPolicy = capabilities?.passwordPolicy ?? defaultPasswordPolicy; const id = useId();
- const [name, setName] = useState(user.name); const [image, setImage] = useState(user.image || ""); const [editing, setEditing] = useState(section === "all");
- const [currentPassword, setCurrentPassword] = useState(""); const [newPassword, setNewPassword] = useState(""); const [confirmPassword, setConfirmPassword] = useState("");
- const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [message, setMessage] = useState("");
- const [avatarBusy, setAvatarBusy] = useState(false);
- async function run(action: () => Promise<{ error: unknown }>, success: string, profile = false) {
-  setBusy(true); setError(""); setMessage("");
-  try { const response = await action(); if (response.error) throw response.error; setMessage(success); setCurrentPassword(""); setNewPassword(""); setConfirmPassword(""); if (profile) { await client.getSession({ query: { disableCookieCache: true } }); setEditing(false); await onUpdated?.(); } }
-  catch (cause) { setError(authError(cause)); } finally { setBusy(false); }
- }
- return <><Notice message={error} error/><Notice message={message}/>{section !== "security" && <>
-  {(section === "profile" || !editing) && <div className="allauth-profile-summary">
-   <div className="allauth-profile-row allauth-profile-identity-row">
-    <div className="allauth-profile-identity"><Avatar name={user.name || user.email} image={user.image}/><div><span className="allauth-profile-label">Profile</span><strong>{user.name || user.email}</strong></div></div>
-    <button className="allauth-text-button" type="button" onClick={() => setEditing(value => !value)}>{editing ? "Cancel update" : "Update profile"}</button>
-   </div>
-   <div className="allauth-profile-row allauth-profile-email-row"><span className="allauth-profile-label">Email address</span><div className="allauth-profile-email-value">{user.email}<span className={`allauth-badge${user.emailVerified ? " allauth-verified-badge" : ""}`}>{user.emailVerified && <Check size={15} aria-hidden="true"/>}{user.emailVerified ? "Verified" : "Unverified"}</span></div></div>
-  </div>}
-  {editing && <form className="allauth-stack allauth-profile-edit" onSubmit={event => { event.preventDefault(); if (image.trim() && !safeAvatar(image.trim())) { setError("Use a public HTTPS avatar URL, or leave it blank."); return; } void run(() => client.updateUser({ name: name.trim(), image: image.trim() || null }), "Profile updated.", true); }}>
-   <h3>Update profile</h3><AvatarUpload name={name || user.email} image={image} onChange={value => setImage(value || "")} disabled={busy} onBusyChange={setAvatarBusy}/><Field label="Name" id={`${id}-name`}><input id={`${id}-name`} required maxLength={200} autoComplete="name" value={name} onChange={event => setName(event.target.value)} disabled={busy || avatarBusy}/></Field>
-   <details className="allauth-avatar-advanced"><summary>Use an image URL</summary><Field label="Avatar image URL (optional)" id={`${id}-image`}><input id={`${id}-image`} type="url" maxLength={2048} placeholder="https://example.com/photo.jpg" value={image} onChange={event => setImage(event.target.value)} disabled={busy || avatarBusy}/></Field></details>
-   {section === "all" && <p>{user.email} <span className="allauth-badge">{user.emailVerified ? "Verified" : "Unverified"}</span></p>}
-   <button type="submit" disabled={busy || avatarBusy}>{busy ? "Saving…" : "Save profile"}</button>
-  </form>}
-  {!user.emailVerified && <button type="button" className="allauth-secondary" disabled={busy} onClick={() => void run(() => client.sendVerificationEmail({ email: user.email, callbackURL: appCallback(afterSignInUrl, window.location.origin) }), "Verification email requested. Check your inbox.")}>Verify email address</button>}
- </>}{section !== "profile" && <details className="allauth-security-detail"><summary>Password</summary><form className="allauth-stack allauth-security-form" aria-label="Change password" onSubmit={event => { event.preventDefault(); if (!capabilities) { setError("Password rules are still loading. Try again shortly."); return; } if (newPassword !== confirmPassword) { setError("New passwords must match."); return; } const invalidPassword = passwordPolicyError(newPassword, passwordPolicy); if (invalidPassword) { setError(invalidPassword); return; } void run(() => client.changePassword({ currentPassword, newPassword, revokeOtherSessions: true }), "Password changed. Other sessions have been ended."); }}>
-  <Field label="Current password" id={`${id}-current`}><input id={`${id}-current`} type="password" required autoComplete="current-password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} disabled={busy}/></Field>
-  <Field label="New password" id={`${id}-new`}><input id={`${id}-new`} type="password" required minLength={passwordPolicy.minLength} maxLength={passwordPolicy.maxLength} autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)} disabled={busy}/></Field>
-  <p className="allauth-muted">{passwordPolicyDescription(passwordPolicy)}</p>
-  <Field label="Confirm new password" id={`${id}-confirm`}><input id={`${id}-confirm`} type="password" required minLength={passwordPolicy.minLength} maxLength={passwordPolicy.maxLength} autoComplete="new-password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} disabled={busy}/></Field>
-  <button type="submit" className="allauth-compact-button" disabled={busy || !capabilities}>{busy ? "Saving…" : "Change password"}</button>
- </form></details>}</>;
+function ProfileForms({
+	user,
+	section = "all",
+	onUpdated,
+}: {
+	user: {
+		name: string;
+		email: string;
+		emailVerified: boolean;
+		image?: string | null;
+	};
+	section?: "all" | "profile" | "security";
+	onUpdated?: () => void | Promise<void>;
+}) {
+	const { client, afterSignInUrl, capabilities } = useAllAuth();
+	const passwordPolicy = capabilities?.passwordPolicy ?? defaultPasswordPolicy;
+	const id = useId();
+	const [name, setName] = useState(user.name);
+	const [image, setImage] = useState(user.image || "");
+	const [editing, setEditing] = useState(section === "all");
+	const [currentPassword, setCurrentPassword] = useState("");
+	const [newPassword, setNewPassword] = useState("");
+	const [confirmPassword, setConfirmPassword] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [message, setMessage] = useState("");
+	const [avatarBusy, setAvatarBusy] = useState(false);
+	async function run(
+		action: () => Promise<{ error: unknown }>,
+		success: string,
+		profile = false,
+	) {
+		setBusy(true);
+		setError("");
+		setMessage("");
+		try {
+			const response = await action();
+			if (response.error) throw response.error;
+			setMessage(success);
+			setCurrentPassword("");
+			setNewPassword("");
+			setConfirmPassword("");
+			if (profile) {
+				await client.getSession({ query: { disableCookieCache: true } });
+				setEditing(false);
+				await onUpdated?.();
+			}
+		} catch (cause) {
+			setError(authError(cause));
+		} finally {
+			setBusy(false);
+		}
+	}
+	return (
+		<>
+			<Notice message={error} error />
+			<Notice message={message} />
+			{section !== "security" && (
+				<>
+					{(section === "profile" || !editing) && (
+						<div className="allauth-profile-summary">
+							<div className="allauth-profile-row allauth-profile-identity-row">
+								<div className="allauth-profile-identity">
+									<Avatar name={user.name || user.email} image={user.image} />
+									<div>
+										<span className="allauth-profile-label">Profile</span>
+										<strong>{user.name || user.email}</strong>
+									</div>
+								</div>
+								<button
+									className="allauth-text-button"
+									type="button"
+									onClick={() => setEditing((value) => !value)}
+								>
+									{editing ? "Cancel update" : "Update profile"}
+								</button>
+							</div>
+							<div className="allauth-profile-row allauth-profile-email-row">
+								<span className="allauth-profile-label">Email address</span>
+								<div className="allauth-profile-email-value">
+									{user.email}
+									<span
+										className={`allauth-badge${user.emailVerified ? " allauth-verified-badge" : ""}`}
+									>
+										{user.emailVerified && (
+											<Check size={15} aria-hidden="true" />
+										)}
+										{user.emailVerified ? "Verified" : "Unverified"}
+									</span>
+								</div>
+							</div>
+						</div>
+					)}
+					{editing && (
+						<form
+							className="allauth-stack allauth-profile-edit"
+							onSubmit={(event) => {
+								event.preventDefault();
+								if (image.trim() && !safeAvatar(image.trim())) {
+									setError("Use a public HTTPS avatar URL, or leave it blank.");
+									return;
+								}
+								void run(
+									() =>
+										client.updateUser({
+											name: name.trim(),
+											image: image.trim() || null,
+										}),
+									"Profile updated.",
+									true,
+								);
+							}}
+						>
+							<h3>Update profile</h3>
+							<AvatarUpload
+								name={name || user.email}
+								image={image}
+								onChange={(value) => setImage(value || "")}
+								disabled={busy}
+								onBusyChange={setAvatarBusy}
+							/>
+							<Field label="Name" id={`${id}-name`}>
+								<input
+									id={`${id}-name`}
+									required
+									maxLength={200}
+									autoComplete="name"
+									value={name}
+									onChange={(event) => setName(event.target.value)}
+									disabled={busy || avatarBusy}
+								/>
+							</Field>
+							<details className="allauth-avatar-advanced">
+								<summary>Use an image URL</summary>
+								<Field label="Avatar image URL (optional)" id={`${id}-image`}>
+									<input
+										id={`${id}-image`}
+										type="url"
+										maxLength={2048}
+										placeholder="https://example.com/photo.jpg"
+										value={image}
+										onChange={(event) => setImage(event.target.value)}
+										disabled={busy || avatarBusy}
+									/>
+								</Field>
+							</details>
+							{section === "all" && (
+								<p>
+									{user.email}{" "}
+									<span className="allauth-badge">
+										{user.emailVerified ? "Verified" : "Unverified"}
+									</span>
+								</p>
+							)}
+							<button type="submit" disabled={busy || avatarBusy}>
+								{busy ? "Saving…" : "Save profile"}
+							</button>
+						</form>
+					)}
+					{!user.emailVerified && (
+						<button
+							type="button"
+							className="allauth-secondary"
+							disabled={busy}
+							onClick={() =>
+								void run(
+									() =>
+										client.sendVerificationEmail({
+											email: user.email,
+											callbackURL: appCallback(
+												afterSignInUrl,
+												window.location.origin,
+											),
+										}),
+									"Verification email requested. Check your inbox.",
+								)
+							}
+						>
+							Verify email address
+						</button>
+					)}
+				</>
+			)}
+			{section !== "profile" && (
+				<details className="allauth-security-detail">
+					<summary>Password</summary>
+					<form
+						className="allauth-stack allauth-security-form"
+						aria-label="Change password"
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (!capabilities) {
+								setError(
+									"Password rules are still loading. Try again shortly.",
+								);
+								return;
+							}
+							if (newPassword !== confirmPassword) {
+								setError("New passwords must match.");
+								return;
+							}
+							const invalidPassword = passwordPolicyError(
+								newPassword,
+								passwordPolicy,
+							);
+							if (invalidPassword) {
+								setError(invalidPassword);
+								return;
+							}
+							void run(
+								() =>
+									client.changePassword({
+										currentPassword,
+										newPassword,
+										revokeOtherSessions: true,
+									}),
+								"Password changed. Other sessions have been ended.",
+							);
+						}}
+					>
+						<Field label="Current password" id={`${id}-current`}>
+							<input
+								id={`${id}-current`}
+								type="password"
+								required
+								autoComplete="current-password"
+								value={currentPassword}
+								onChange={(event) => setCurrentPassword(event.target.value)}
+								disabled={busy}
+							/>
+						</Field>
+						<Field label="New password" id={`${id}-new`}>
+							<input
+								id={`${id}-new`}
+								type="password"
+								required
+								minLength={passwordPolicy.minLength}
+								maxLength={passwordPolicy.maxLength}
+								autoComplete="new-password"
+								value={newPassword}
+								onChange={(event) => setNewPassword(event.target.value)}
+								disabled={busy}
+							/>
+						</Field>
+						<p className="allauth-muted">
+							{passwordPolicyDescription(passwordPolicy)}
+						</p>
+						<Field label="Confirm new password" id={`${id}-confirm`}>
+							<input
+								id={`${id}-confirm`}
+								type="password"
+								required
+								minLength={passwordPolicy.minLength}
+								maxLength={passwordPolicy.maxLength}
+								autoComplete="new-password"
+								value={confirmPassword}
+								onChange={(event) => setConfirmPassword(event.target.value)}
+								disabled={busy}
+							/>
+						</Field>
+						<button
+							type="submit"
+							className="allauth-compact-button"
+							disabled={busy || !capabilities}
+						>
+							{busy ? "Saving…" : "Change password"}
+						</button>
+					</form>
+				</details>
+			)}
+		</>
+	);
 }
 
 function ConnectedAccounts() {
- const { client } = useAllAuth(); const [accounts, setAccounts] = useState<{ id: string; providerId: string }[]>([]); const [loading, setLoading] = useState(true); const [error, setError] = useState("");
- useEffect(() => { let current = true; void client.listAccounts().then(response => { if (!current) return; if (response.error) setError(authError(response.error)); else setAccounts((response.data || []).map(account => ({ id: account.id, providerId: account.providerId }))); }).catch(cause => { if (current) setError(authError(cause)); }).finally(() => { if (current) setLoading(false); }); return () => { current = false; }; }, [client]);
- return <section className="allauth-profile-section allauth-connected-accounts"><h3>Connected accounts</h3>{loading ? <Loading>Loading connected accounts…</Loading> : error ? <Notice message={error} error/> : accounts.length ? <ul className="allauth-list allauth-connected-list">{accounts.map(account => <li key={account.id}><span className="allauth-connected-provider"><span className={`allauth-provider-icon${account.providerId === "apple" ? " allauth-provider-apple" : ""}`}>{account.providerId === "google" ? <img src={googleIcon} alt="" width={24} height={24} aria-hidden="true"/> : account.providerId === "apple" ? <img src={appleIcon} alt="" width={24} height={24} aria-hidden="true"/> : <KeyRound size={22} aria-hidden="true"/>}</span><span>{account.providerId === "allauth" ? "AllAuth" : account.providerId === "credential" ? "Password" : account.providerId.charAt(0).toUpperCase() + account.providerId.slice(1)}</span></span><span className="allauth-connected-status"><Check size={15} aria-hidden="true"/>Connected</span></li>)}</ul> : <p className="allauth-muted">No connected accounts.</p>}</section>;
+	const { client } = useAllAuth();
+	const [accounts, setAccounts] = useState<
+		{ id: string; providerId: string }[]
+	>([]);
+	const [loading, setLoading] = useState(true);
+	const [error, setError] = useState("");
+	useEffect(() => {
+		let current = true;
+		void client
+			.listAccounts()
+			.then((response) => {
+				if (!current) return;
+				if (response.error) setError(authError(response.error));
+				else
+					setAccounts(
+						(response.data || []).map((account) => ({
+							id: account.id,
+							providerId: account.providerId,
+						})),
+					);
+			})
+			.catch((cause) => {
+				if (current) setError(authError(cause));
+			})
+			.finally(() => {
+				if (current) setLoading(false);
+			});
+		return () => {
+			current = false;
+		};
+	}, [client]);
+	return (
+		<section className="allauth-profile-section allauth-connected-accounts">
+			<h3>Connected accounts</h3>
+			{loading ? (
+				<Loading>Loading connected accounts…</Loading>
+			) : error ? (
+				<Notice message={error} error />
+			) : accounts.length ? (
+				<ul className="allauth-list allauth-connected-list">
+					{accounts.map((account) => (
+						<li key={account.id}>
+							<span className="allauth-connected-provider">
+								<span
+									className={`allauth-provider-icon${account.providerId === "apple" ? " allauth-provider-apple" : ""}`}
+								>
+									{account.providerId === "google" ? (
+										<img
+											src={googleIcon}
+											alt=""
+											width={24}
+											height={24}
+											aria-hidden="true"
+										/>
+									) : account.providerId === "apple" ? (
+										<img
+											src={appleIcon}
+											alt=""
+											width={24}
+											height={24}
+											aria-hidden="true"
+										/>
+									) : (
+										<KeyRound size={22} aria-hidden="true" />
+									)}
+								</span>
+								<span>
+									{account.providerId === "allauth"
+										? "AllAuth"
+										: account.providerId === "credential"
+											? "Password"
+											: account.providerId.charAt(0).toUpperCase() +
+												account.providerId.slice(1)}
+								</span>
+							</span>
+							<span className="allauth-connected-status">
+								<Check size={15} aria-hidden="true" />
+								Connected
+							</span>
+						</li>
+					))}
+				</ul>
+			) : (
+				<p className="allauth-muted">No connected accounts.</p>
+			)}
+		</section>
+	);
 }
 
 /** Profile, verification and native security controls; defaults retain the full account page. */
-export function UserProfile({ className = "", style, signInUrl, section = "all", embedded = false, onUpdated }: Appearance & { signInUrl?: string; section?: "all" | "profile" | "security"; embedded?: boolean; onUpdated?: () => void | Promise<void> }) {
- const context = useAllAuth(); const session = context.client.useSession(); const signInPath = appPath(signInUrl ?? context.signInUrl);
- return <section className={`allauth ${embedded ? "allauth-profile-embedded" : "allauth-card"} ${className}`} style={style} aria-label="Account profile"><div className="allauth-stack"><h2>{section === "profile" ? "Profile details" : section === "security" ? "Security" : "Your account"}</h2>
-  {session.isPending ? <Loading/> : session.error ? <Notice message={authError(session.error)} error/> : !session.data ? <p><a href={signInPath}>Sign in</a> to manage your account.</p> : <>
-   <ProfileForms key={`${session.data.user.id}-${section}`} user={session.data.user} section={section} onUpdated={async () => { await session.refetch({ query: { disableCookieCache: true } }); await onUpdated?.(); }}/>
-   {section !== "security" && <ConnectedAccounts/>}
-   {section !== "profile" && <><SecuritySettings user={session.data.user}/><Sessions signInUrl={signInPath}/></>}
-  </>}
- </div></section>;
+export function UserProfile({
+	className = "",
+	style,
+	signInUrl,
+	section = "all",
+	embedded = false,
+	onUpdated,
+}: Appearance & {
+	signInUrl?: string;
+	section?: "all" | "profile" | "security";
+	embedded?: boolean;
+	onUpdated?: () => void | Promise<void>;
+}) {
+	const context = useAllAuth();
+	const session = context.client.useSession();
+	const signInPath = appPath(signInUrl ?? context.signInUrl);
+	return (
+		<section
+			className={`allauth ${embedded ? "allauth-profile-embedded" : "allauth-card"} ${className}`}
+			style={style}
+			aria-label="Account profile"
+		>
+			<div className="allauth-stack">
+				<h2>
+					{section === "profile"
+						? "Profile details"
+						: section === "security"
+							? "Security"
+							: "Your account"}
+				</h2>
+				{session.isPending ? (
+					<Loading />
+				) : session.error ? (
+					<Notice message={authError(session.error)} error />
+				) : !session.data ? (
+					<p>
+						<a href={signInPath}>Sign in</a> to manage your account.
+					</p>
+				) : (
+					<>
+						<ProfileForms
+							key={`${session.data.user.id}-${section}`}
+							user={session.data.user}
+							section={section}
+							onUpdated={async () => {
+								await session.refetch({ query: { disableCookieCache: true } });
+								await onUpdated?.();
+							}}
+						/>
+						{section !== "security" && (
+							<>
+								<ConnectedAccounts />
+								{context.capabilities?.tenantBilling && (
+									<TenantBillingPanel
+										key={session.data.user.id}
+										basePath={context.basePath}
+									/>
+								)}
+							</>
+						)}
+						{section !== "profile" && (
+							<>
+								<SecuritySettings user={session.data.user} />
+								{(context.capabilities?.sms ||
+									context.capabilities?.phoneSettings) && (
+									<PhoneSettings
+										key={session.data.user.id}
+										basePath={context.basePath}
+									/>
+								)}
+								<Sessions signInUrl={signInPath} />
+							</>
+						)}
+					</>
+				)}
+			</div>
+		</section>
+	);
 }
 
 /** Controlled native account modal, suitable for any React host application. */
-export function UserProfileModal({ open, onClose, initialSection = "profile", onUpdated, className = "", style }: Appearance & { open: boolean; onClose: () => void; initialSection?: "profile" | "security"; onUpdated?: () => void | Promise<void> }) {
- const [section, setSection] = useState(initialSection); useEffect(() => { if (open) setSection(initialSection); }, [open, initialSection]);
- const sections = ["profile", "security"] as const;
- return <Dialog open={open} onClose={onClose} title="Your account" variant="account" className={className} style={style} sidebar={<nav aria-label="Account sections" onKeyDown={event => {
-  if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
-  event.preventDefault();
-  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
-  const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-  const next = event.key === "Home" ? 0 : event.key === "End" ? sections.length - 1 : (current + (["ArrowUp", "ArrowLeft"].includes(event.key) ? -1 : 1) + sections.length) % sections.length;
-  setSection(sections[next]); buttons[next]?.focus();
- }}><button type="button" aria-current={section === "profile" ? "page" : undefined} onClick={() => setSection("profile")}><UserRound size={20} aria-hidden="true"/>Profile</button><button type="button" aria-current={section === "security" ? "page" : undefined} onClick={() => setSection("security")}><LockKeyhole size={20} aria-hidden="true"/>Security</button></nav>}><UserProfile section={section} embedded onUpdated={onUpdated}/></Dialog>;
+export function UserProfileModal({
+	open,
+	onClose,
+	initialSection = "profile",
+	onUpdated,
+	className = "",
+	style,
+}: Appearance & {
+	open: boolean;
+	onClose: () => void;
+	initialSection?: "profile" | "security";
+	onUpdated?: () => void | Promise<void>;
+}) {
+	const [section, setSection] = useState(initialSection);
+	useEffect(() => {
+		if (open) setSection(initialSection);
+	}, [open, initialSection]);
+	const sections = ["profile", "security"] as const;
+	return (
+		<Dialog
+			open={open}
+			onClose={onClose}
+			title="Your account"
+			variant="account"
+			className={className}
+			style={style}
+			sidebar={
+				<nav
+					aria-label="Account sections"
+					onKeyDown={(event) => {
+						if (
+							![
+								"ArrowDown",
+								"ArrowUp",
+								"ArrowRight",
+								"ArrowLeft",
+								"Home",
+								"End",
+							].includes(event.key)
+						)
+							return;
+						event.preventDefault();
+						const buttons = [
+							...event.currentTarget.querySelectorAll<HTMLButtonElement>(
+								"button",
+							),
+						];
+						const current = buttons.indexOf(
+							document.activeElement as HTMLButtonElement,
+						);
+						const next =
+							event.key === "Home"
+								? 0
+								: event.key === "End"
+									? sections.length - 1
+									: (current +
+											(["ArrowUp", "ArrowLeft"].includes(event.key) ? -1 : 1) +
+											sections.length) %
+										sections.length;
+						setSection(sections[next]);
+						buttons[next]?.focus();
+					}}
+				>
+					<button
+						type="button"
+						aria-current={section === "profile" ? "page" : undefined}
+						onClick={() => setSection("profile")}
+					>
+						<UserRound size={20} aria-hidden="true" />
+						Profile
+					</button>
+					<button
+						type="button"
+						aria-current={section === "security" ? "page" : undefined}
+						onClick={() => setSection("security")}
+					>
+						<LockKeyhole size={20} aria-hidden="true" />
+						Security
+					</button>
+				</nav>
+			}
+		>
+			<UserProfile section={section} embedded onUpdated={onUpdated} />
+		</Dialog>
+	);
 }
 
 type Invitation = {
@@ -1133,7 +3190,10 @@ function InviteMember({
 }
 
 function OrganizationControls({
-	hideCreate = false, onSelect, onCreate, onOrganizationChange,
+	hideCreate = false,
+	onSelect,
+	onCreate,
+	onOrganizationChange,
 }: OrganizationHeaderProps) {
 	const { client } = useAllAuth();
 	const id = useId();
@@ -1141,12 +3201,18 @@ function OrganizationControls({
 	const active = client.useActiveOrganization();
 	const [name, setName] = useState("");
 	const [slug, setSlug] = useState("");
- const [createdPending, setCreatedPending] = useState<{id:string;name:string;logo?:string|null}|null>(null);
+	const [createdPending, setCreatedPending] = useState<{
+		id: string;
+		name: string;
+		logo?: string | null;
+	} | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [message, setMessage] = useState("");
 	const [invitations, setInvitations] = useState<Invitation[]>([]);
-	const [invitationSetups, setInvitationSetups] = useState<Record<string, InvitationSetup>>({});
+	const [invitationSetups, setInvitationSetups] = useState<
+		Record<string, InvitationSetup>
+	>({});
 	const [invitationsLoading, setInvitationsLoading] = useState(true);
 	const [invitationsError, setInvitationsError] = useState("");
 	const loadInvitations = useCallback(async () => {
@@ -1199,10 +3265,19 @@ function OrganizationControls({
 						disabled={busy || active.isPending}
 						onChange={(event) => {
 							const organizationId = event.target.value || null;
-							void run(
-								async () => { const response = await client.organization.setActive({ organizationId }); const organization = organizations.data?.find(entry => entry.id === organizationId); if (!response.error && organization) { await onSelect?.(organization); await onOrganizationChange?.(organization, "select"); } return response; },
-								"Organization selected.",
-							);
+							void run(async () => {
+								const response = await client.organization.setActive({
+									organizationId,
+								});
+								const organization = organizations.data?.find(
+									(entry) => entry.id === organizationId,
+								);
+								if (!response.error && organization) {
+									await onSelect?.(organization);
+									await onOrganizationChange?.(organization, "select");
+								}
+								return response;
+							}, "Organization selected.");
 						}}
 					>
 						<option value="">Personal account</option>
@@ -1230,15 +3305,24 @@ function OrganizationControls({
 						onSubmit={(event) => {
 							event.preventDefault();
 							void run(async () => {
-								const response = createdPending ? { data: createdPending, error: null } : await client.organization.create({ name: name.trim(), slug: slug.trim() });
+								const response = createdPending
+									? { data: createdPending, error: null }
+									: await client.organization.create({
+											name: name.trim(),
+											slug: slug.trim(),
+										});
 								if (!response.error && response.data) {
-                                    setCreatedPending(response.data);
-                                    const selected = await client.organization.setActive({ organizationId: response.data.id });
-                                    if (selected.error) throw selected.error;
-                                    await (onCreate ?? onSelect)?.(response.data);
-                                    await onOrganizationChange?.(response.data, "create");
-                                    setCreatedPending(null); setName(""); setSlug("");
-                                }
+									setCreatedPending(response.data);
+									const selected = await client.organization.setActive({
+										organizationId: response.data.id,
+									});
+									if (selected.error) throw selected.error;
+									await (onCreate ?? onSelect)?.(response.data);
+									await onOrganizationChange?.(response.data, "create");
+									setCreatedPending(null);
+									setName("");
+									setSlug("");
+								}
 								return response;
 							}, "Organization created.");
 						}}
@@ -1265,7 +3349,11 @@ function OrganizationControls({
 							/>
 						</Field>
 						<button type="submit" disabled={busy}>
-							{busy ? "Setting up…" : createdPending ? "Retry setup" : "Create organization"}
+							{busy
+								? "Setting up…"
+								: createdPending
+									? "Retry setup"
+									: "Create organization"}
 						</button>
 					</form>
 				</details>
@@ -1303,13 +3391,28 @@ function OrganizationControls({
 											type="button"
 											disabled={busy}
 											onClick={() =>
-												void run(
-												async () => { await acceptInvitationAndEnter(client, invitation.id, { onSelect, onOrganizationChange, onCheckpoint: (setup) => setInvitationSetups((previous) => ({ ...previous, [invitation.id]: setup })) }, invitationSetups[invitation.id]); return { error: null }; },
-													"Invitation accepted.",
-												)
+												void run(async () => {
+													await acceptInvitationAndEnter(
+														client,
+														invitation.id,
+														{
+															onSelect,
+															onOrganizationChange,
+															onCheckpoint: (setup) =>
+																setInvitationSetups((previous) => ({
+																	...previous,
+																	[invitation.id]: setup,
+																})),
+														},
+														invitationSetups[invitation.id],
+													);
+													return { error: null };
+												}, "Invitation accepted.")
 											}
 										>
-											{invitationSetups[invitation.id] ? "Finish setup" : "Accept"}
+											{invitationSetups[invitation.id]
+												? "Finish setup"
+												: "Accept"}
 										</button>
 										<button
 											type="button"
@@ -1352,10 +3455,25 @@ export function OrganizationSwitcher({
 	onSelect,
 	onCreate,
 	onOrganizationChange,
-}: Appearance & OrganizationHeaderProps & { signInUrl?: string; variant?: "default" | "compact" }) {
+}: Appearance &
+	OrganizationHeaderProps & {
+		signInUrl?: string;
+		variant?: "default" | "compact";
+	}) {
 	const context = useAllAuth();
 	const session = context.client.useSession();
-	if (variant === "compact") return <CompactOrganizationSwitcher className={className} style={style} hideCreate={hideCreate} managementMode={managementMode} onSelect={onSelect} onCreate={onCreate} onOrganizationChange={onOrganizationChange}/>;
+	if (variant === "compact")
+		return (
+			<CompactOrganizationSwitcher
+				className={className}
+				style={style}
+				hideCreate={hideCreate}
+				managementMode={managementMode}
+				onSelect={onSelect}
+				onCreate={onCreate}
+				onOrganizationChange={onOrganizationChange}
+			/>
+		);
 	return (
 		<section
 			className={`allauth allauth-card ${className}`}
@@ -1382,10 +3500,16 @@ export function OrganizationSwitcher({
 				) : (
 					<OrganizationControls
 						key={session.data.user.id}
-						hideCreate={hideCreate} onSelect={onSelect} onCreate={onCreate} onOrganizationChange={onOrganizationChange}
+						hideCreate={hideCreate}
+						onSelect={onSelect}
+						onCreate={onCreate}
+						onOrganizationChange={onOrganizationChange}
 					/>
 				)}
 			</div>
 		</section>
 	);
 }
+
+export { createTenantBillingClient } from "./tenant-billing";
+export { TenantBillingPanel };

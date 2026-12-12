@@ -7,23 +7,37 @@ import {
 } from "./user-menu-navigation";
 
 const origin = "https://allauth.co";
-const scopedConsole = "/admin/users?workspace=workspace-a&project=app-development";
+const scopedConsole =
+	"/admin/users?workspace=workspace-a&project=app-development";
 
 describe("explicit account to console navigation", () => {
 	it("retains only the console section and workspace/application scope", () => {
 		expect(
-			safeConsoleReturnTo(`${scopedConsole}&userId=private-user&token=secret&q=email#details`),
+			safeConsoleReturnTo(
+				`${scopedConsole}&userId=private-user&token=secret&q=email#details`,
+			),
 		).toBe(scopedConsole);
-		expect(safeConsoleReturnTo("/admin/configure/organizations?project=app-development")).toBe(
-			"/admin/configure/organizations?project=app-development",
-		);
+		expect(
+			safeConsoleReturnTo(
+				"/admin/configure/organizations?project=app-development",
+			),
+		).toBe("/admin/configure/organizations?project=app-development");
 	});
 
-	it.each(["team", "settings", "billing"])("preserves the exact scoped workspace %s tab through account settings", (tab) => {
+	it.each([
+		"team",
+		"settings",
+		"billing",
+	])("preserves the exact scoped workspace %s tab through account settings", (tab) => {
 		const destination = `/admin/workspaces?workspace=workspace-a&tab=${tab}`;
-		expect(safeConsoleReturnTo(`${destination}&token=private&q=discarded`)).toBe(destination);
+		expect(
+			safeConsoleReturnTo(`${destination}&token=private&q=discarded`),
+		).toBe(destination);
 		const current = new URLSearchParams({ consoleReturnTo: destination });
-		const account = new URL(localNavigation("/account/security", origin, current) || "", origin);
+		const account = new URL(
+			localNavigation("/account/security", origin, current) || "",
+			origin,
+		);
 		expect(consoleReturnFromSearch(account.searchParams)).toBe(destination);
 	});
 
@@ -39,13 +53,31 @@ describe("explicit account to console navigation", () => {
 	});
 
 	it("drops unrelated tab filters on application sections", () => {
-		expect(safeConsoleReturnTo(`${scopedConsole}&tab=settings&tab=unrelated`)).toBe(scopedConsole);
+		expect(
+			safeConsoleReturnTo(`${scopedConsole}&tab=settings&tab=unrelated`),
+		).toBe(scopedConsole);
+	});
+
+	it("keeps integrations scoped and managed services at the platform", () => {
+		expect(
+			safeConsoleReturnTo(
+				"/admin/integrations?workspace=workspace-a&project=app-development",
+			),
+		).toBe("/admin/integrations?workspace=workspace-a&project=app-development");
+		expect(safeConsoleReturnTo("/admin/integrations")).toBeNull();
+		expect(
+			safeConsoleReturnTo("/admin/platform/services?project=app-development"),
+		).toBe("/admin/platform/services");
 	});
 
 	it("returns to the unscoped platform workspace directory", () => {
 		const directory = "/admin/platform/workspaces";
 		expect(safeConsoleReturnTo(directory)).toBe(directory);
-		expect(safeConsoleReturnTo(`${directory}?workspace=workspace-a&project=store-dev`)).toBe(directory);
+		expect(
+			safeConsoleReturnTo(
+				`${directory}?workspace=workspace-a&project=store-dev`,
+			),
+		).toBe(directory);
 	});
 
 	it.each([
@@ -77,23 +109,49 @@ describe("explicit account to console navigation", () => {
 
 	it("preserves a validated return destination through profile, security and organization navigation", () => {
 		const current = new URLSearchParams({ consoleReturnTo: scopedConsole });
-		for (const path of ["/account/account", "/account/security", "/account/organizations", "/organizations", "/organization/my-team/settings"]) {
+		for (const path of [
+			"/account/account",
+			"/account/security",
+			"/account/organizations",
+			"/organizations",
+			"/organization/my-team/settings",
+		]) {
 			const destination = localNavigation(path, origin, current);
 			const target = new URL(destination || "", origin);
-			expect(target.pathname).toBe(path === "/account/account" ? "/account" : path);
+			expect(target.pathname).toBe(
+				path === "/account/account" ? "/account" : path,
+			);
 			expect(target.searchParams.get("consoleReturnTo")).toBe(scopedConsole);
 		}
 	});
 
 	it("clears invalid context and never puts account return data on authentication or console destinations", () => {
 		const current = new URLSearchParams({ consoleReturnTo: scopedConsole });
-		for (const path of ["/sign-out", "/sign-in", "/two-factor", "/admin/workspaces", "/"]) {
-			expect(localNavigation(`${path}?consoleReturnTo=${encodeURIComponent(scopedConsole)}`, origin, current)).toBe(path);
+		for (const path of [
+			"/sign-out",
+			"/sign-in",
+			"/two-factor",
+			"/admin/workspaces",
+			"/",
+		]) {
+			expect(
+				localNavigation(
+					`${path}?consoleReturnTo=${encodeURIComponent(scopedConsole)}`,
+					origin,
+					current,
+				),
+			).toBe(path);
 		}
 		expect(
-			localNavigation("/account/security?consoleReturnTo=https://evil.example/admin/users", origin, current),
+			localNavigation(
+				"/account/security?consoleReturnTo=https://evil.example/admin/users",
+				origin,
+				current,
+			),
 		).toBe("/account/security");
-		expect(accountNavigationHref("/account", "/admin/unrelated")).toBe("/account");
+		expect(accountNavigationHref("/account", "/admin/unrelated")).toBe(
+			"/account",
+		);
 	});
 
 	it("preserves authorization extension values independently of account return URL policy", () => {
@@ -103,7 +161,10 @@ describe("explicit account to console navigation", () => {
 			sig: "signature",
 			consoleReturnTo: scopedConsole,
 		});
-		const destination = new URL(localNavigation("/sign-out", origin, current) || "", origin);
+		const destination = new URL(
+			localNavigation("/sign-out", origin, current) || "",
+			origin,
+		);
 		expect(destination.searchParams.get("client_id")).toBe("signed-client");
 		expect(destination.searchParams.get("sig")).toBe("signature");
 		expect(destination.searchParams.get("consoleReturnTo")).toBe(scopedConsole);

@@ -19,6 +19,7 @@ export const maximumSamlApprovalAge = 7 * 24 * 60 * 60 * 1000;
 const reservedProviders = new Set([
 	"credential",
 	"allauth",
+	"allauth_oidc",
 	"google",
 	"apple",
 	"microsoft",

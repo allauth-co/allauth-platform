@@ -4,8 +4,11 @@ export interface ReleaseProvenance {
 	details: string;
 	files: string[];
 }
+/** Existing releases omit this field and retain their original React identity. */
+export type SdkPackage = "@allauth/react" | "@allauth/js" | "@allauth/server";
 interface SdkReleaseBase {
 	kind: "sdk";
+	package?: SdkPackage;
 	id: string;
 	slug: string;
 	version: string;

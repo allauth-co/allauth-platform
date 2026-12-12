@@ -197,6 +197,50 @@ describe.skipIf(!existsSync(fixturePath))(
 				await administrator.end();
 			}
 		});
+		/** @see ../../../../docs/content/docs/integrations/allauth-project-origins.mdx */
+		it("lets a direct self-host explicitly reconcile legacy broker callbacks without changing application origins", async () => {
+			await updateProjectOrigins(
+				principal,
+				slug,
+				await input(),
+				env,
+				dependencies(),
+			);
+			const original = await broker();
+			const selfHosted = {
+				...env,
+				ALLAUTH_DEPLOYMENT_MODE: "self-hosted",
+				ALLAUTH_HOSTING_BASE_DOMAIN: "",
+			};
+			expect(
+				(await readProjectOrigins(principal, slug, selfHosted, pool)).broker
+					.status,
+			).toBe("pending");
+			expect(await broker()).toEqual(original);
+			const result = await updateProjectOrigins(
+				principal,
+				slug,
+				await input(),
+				selfHosted,
+				{
+					pool,
+					reconcileBroker: (project, database) =>
+						updateProjectBrokerRedirects(
+							principal,
+							project,
+							[],
+							selfHosted,
+							database,
+						),
+				},
+			);
+			expect(result.broker.status).toBe("reconciled");
+			expect((await broker()).redirectUris).toEqual([
+				`${canonical}/api/allauth/callback/allauth`,
+				`${loopback}/api/allauth/callback/allauth`,
+			]);
+			expect((await broker()).metadata).toEqual(original.metadata);
+		});
 		it("saves only the exact development environment, retains localhost callbacks and audits atomically", async () => {
 			const result = await updateProjectOrigins(
 				principal,

@@ -313,6 +313,39 @@ describe("compact console navigation", () => {
 		expect(applicationQueries[0]!.enabled).toBe(false);
 	});
 
+	/** @see ./workspace-navigation.ts */
+	it("shows only settings that apply to the selected administration scope", () => {
+		state.pathname = "/admin/configure";
+		const application = links(render()).map(({ url }) => url.pathname);
+		for (const path of [
+			"/admin/settings",
+			"/admin/setup-guide",
+			"/admin/domains",
+			"/admin/integrations",
+			"/admin/applications",
+		])
+			expect(application).toContain(path);
+		expect(application).not.toContain("/admin/platform/services");
+		state.platformAdmin = true;
+		state.search = "";
+		const platform = links(render()).map(({ url }) => url.pathname);
+		for (const path of [
+			"/admin/settings",
+			"/admin/setup-guide",
+			"/admin/domains",
+			"/admin/integrations",
+		])
+			expect(platform).not.toContain(path);
+		expect(platform).toContain("/admin/platform/services");
+		expect(platform).toContain("/admin/applications");
+		state.platformAdmin = false;
+		expect(
+			links(render()).some(
+				({ url }) => url.pathname === "/admin/platform/services",
+			),
+		).toBe(false);
+	});
+
 	it("makes platform administration available only to platform administrators without tenant scope", () => {
 		state.platformAdmin = true;
 		state.pathname = "/admin/users";

@@ -18,12 +18,13 @@ import SdkQuickstartPage, {
 } from "@/app/sdk/quickstart/page";
 import sitemap from "@/app/sitemap";
 import { platformReleases, sdkReleases } from "./notifications/releases";
-import type { sdkJsonFeed } from "./public-sdk";
 import {
 	jsonLd,
 	publicReleases,
 	publicReleaseUrl,
 	releaseStructuredData,
+	sdkJsonFeed,
+	sdkReleaseIdentity,
 	sdkReleaseRepositoryUrl,
 	sdkRssFeed,
 	verifiedReleaseDate,
@@ -75,17 +76,27 @@ describe("public SDK and platform release history", () => {
 		expect(html).not.toMatch(/Better Auth/i);
 		expect(html.match(/<h1\b/g)).toHaveLength(1);
 		for (const release of sdkReleases) {
+			const { filename, tag, family } = sdkReleaseIdentity(release);
 			expect(html).toContain(`href="${release.downloadUrl}"`);
 			expect(html).toContain(`href="${release.sourceUrl}"`);
 			expect(html).toContain(release.sha256);
-			expect(release.downloadUrl).toBe(
-				`${publicSiteOrigin}/sdk/allauth-react-${release.version}.tgz`,
-			);
+			expect(release.downloadUrl).toBe(`${publicSiteOrigin}/sdk/${filename}`);
 			expect(release.sourceUrl).toBe(
-				`${sdkReleaseRepositoryUrl(release)}/tree/v${release.version}/packages/react`,
+				`${sdkReleaseRepositoryUrl(release)}/tree/${tag}/packages/${family}`,
 			);
 		}
 		expect(html).toContain('href="/sdk/quickstart"');
+	});
+	it("uses the package runtime in each release's structured data", () => {
+		for (const [name, runtime] of [
+			["@allauth/react", "React"],
+			["@allauth/js", "Browser"],
+			["@allauth/server", "JavaScript server"],
+		] as const) {
+			expect(
+				releaseStructuredData({ ...sdkReleases[0], package: name }),
+			).toMatchObject({ runtimePlatform: runtime });
+		}
 	});
 
 	it("uses the AllAuth organisation for current navigation while retaining historical per-version links", () => {
@@ -164,8 +175,13 @@ describe("public SDK and platform release history", () => {
 			expect(html).not.toContain("1970");
 		}
 		if (release.kind === "sdk") {
+			const identity = sdkReleaseIdentity(release);
 			expect(data["@type"]).toBe("SoftwareSourceCode");
+			expect(data.runtimePlatform).toBe(identity.runtime);
 			expect(data.version).toBe(release.version);
+			expect(html).toContain(
+				`href="${sdkReleaseRepositoryUrl(release)}/releases/tag/${identity.tag}"`,
+			);
 			expect(html).toContain(release.sha256);
 			expect(html).toContain(release.downloadUrl);
 			expect(html).toContain(release.sourceUrl);
@@ -277,7 +293,52 @@ describe("public SDK and platform release history", () => {
 			}
 			if (release.kind === "platform")
 				expect(item).not.toHaveProperty("attachments");
+			else {
+				const { packageName, label } = sdkReleaseIdentity(release);
+				expect(item._allauth).toMatchObject({
+					package: packageName,
+					version: release.version,
+				});
+				expect(item.attachments).toEqual([
+					{
+						url: release.downloadUrl,
+						mime_type: "application/gzip",
+						title: `AllAuth ${label} SDK ${release.version}`,
+					},
+				]);
+			}
 		}
+	});
+
+	it("keeps equal-version SDK feed items distinct and labels each package", () => {
+		const version = "1.0.0";
+		const packages = [
+			"@allauth/react",
+			"@allauth/js",
+			"@allauth/server",
+		] as const;
+		const { items } = sdkJsonFeed(
+			packages.map((name) => {
+				const { id, slug, filename } = sdkReleaseIdentity({
+					package: name,
+					version,
+				});
+				return {
+					...sdkReleases[0],
+					id,
+					slug,
+					version,
+					package: name,
+					downloadUrl: `${publicSiteOrigin}/sdk/${filename}`,
+				};
+			}),
+		);
+		expect(new Set(items.map(({ id }) => id)).size).toBe(3);
+		expect(items.map(({ attachments }) => attachments?.[0].title)).toEqual([
+			"AllAuth React SDK 1.0.0",
+			"AllAuth JavaScript SDK 1.0.0",
+			"AllAuth Server SDK 1.0.0",
+		]);
 	});
 
 	it("escapes release examples in RSS and JSON-LD without changing their content", () => {

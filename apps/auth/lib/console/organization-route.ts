@@ -2,7 +2,7 @@ import { apiResponse, json, requireSameOrigin } from "../api";
 import { getAuthEnvironment } from "../auth";
 import { readApplicationBranding } from "../branding/repository";
 import type { AuthEnvironment } from "../configuration";
-import { authOrigin, setting } from "../configuration";
+import { authOrigin, projectEmailEnvironment } from "../configuration";
 import type { ControlDatabase } from "../control/types";
 import { httpError } from "../http-error";
 import { postgresDatabase } from "../postgres-database";
@@ -35,15 +35,7 @@ export function consoleOrganizationRoute(
 		const delivery: ConsoleOrganizationInvitationDelivery | undefined =
 			resource === "invitations" && request.method === "POST"
 				? {
-						email: {
-							EMAIL: env.EMAIL,
-							EMAIL_FROM: setting(env, "EMAIL_FROM"),
-							CLOUDFLARE_ACCOUNT_ID: setting(env, "CLOUDFLARE_ACCOUNT_ID"),
-							CLOUDFLARE_EMAIL_API_TOKEN: setting(
-								env,
-								"CLOUDFLARE_EMAIL_API_TOKEN",
-							),
-						},
+						email: projectEmailEnvironment(env, project?.slug),
 						inviteLink: (id) =>
 							project
 								? `${project.primaryOrigin}/account?invitation=${encodeURIComponent(id)}`

@@ -1,3 +1,5 @@
+import { phoneOperations } from "../managed/schema";
+
 export const projectOpenApiPath = "/open-api/generate-schema";
 
 type Schema = Record<string, unknown>;
@@ -86,10 +88,12 @@ export function ownedProjectOpenApi({
 	serverURL,
 	cookieName,
 	passwordMaxLength,
+	managedServices,
 }: {
 	serverURL: string;
 	cookieName: string;
 	passwordMaxLength?: number;
+	managedServices?: boolean;
 }) {
 	return {
 		openapi: "3.1.1",
@@ -258,6 +262,7 @@ export function ownedProjectOpenApi({
 					},
 				},
 			},
+			...(managedServices ? phoneOperations("sessionCookie") : {}),
 			...(passwordMaxLength === undefined
 				? {}
 				: {

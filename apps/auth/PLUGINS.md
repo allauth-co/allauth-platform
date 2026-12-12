@@ -1,21 +1,57 @@
 # AllAuth authentication features
 
-The hosted and self-hosted services run the AllAuth project engine and shared issuer. The administrator Plugins page shows which features are available for the selected environment. The published SDK archives retain their original code and checksums. [SDK upgrade guide](./sdk/UI_UPGRADE.md)
+Open **Features** in the administrator console to inspect the selected application environment. Platform administrators can also inspect platform services. The page reports saved settings, verified registrations and current allowances. An enabled row does not prove delivery to an external provider or a completed payment. Use the linked settings in the same environment to make changes.
+
+## Accounts and sign-in
 
 | Feature | Availability and configuration |
 | --- | --- |
-| Accounts and sessions | Email/password and username sign-in, account switching, profile updates, session revocation and recovery use the selected realm. Existing signed sessions and supported imported password hashes remain valid. Guest accounts are available in project realms. |
-| Email sign-in and recovery | Magic links, verification, recovery links and email codes require the selected environment’s configured sender. Password creation and reset use the Pwned Passwords range check. |
-| MFA and passkeys | TOTP, backup codes and passkeys use the realm’s configured policy. WebAuthn requires a supported browser and matching relying-party ID and origin. |
-| Social sign-in | Projects use their AllAuth broker or configured project provider. Google One Tap on the platform requires a registered JavaScript origin and Google credentials. |
-| Wallet sign-in | AllAuth verifies the signed nonce, origin, domain, time and externally owned Ethereum address. |
-| Organizations and administration | Users, memberships, invitations, teams and roles stay within their realm. Workspace management checks the live platform session and workspace membership. |
-| OAuth and OIDC | The issuer handles managed clients, exact redirect URIs, PKCE, grants, token rotation, discovery, JWKS and scoped resources. Device authorization requires approval for that client. The device review page requires a recent verified login. |
-| Agent authentication | Registered hosts and delegated agents use signed requests, inline public keys and replay checks. The capability catalog controls what an agent can request. |
-| Enterprise SSO and SCIM | Organizations register and verify their provider and domain. Provisioning requires a configured SCIM secret and an authorized directory connection. Operators can rotate or revoke credentials. |
-| API keys and transfer tokens | Scoped personal API keys and server-only session transfers use the selected realm. Browser integrations use the signed app proxy. |
-| Audit and schema | Authorized administrators can read the API schema, security settings, audit logs and analytics for their permitted scope. |
+| User administration | Verified workspace owners and administrators manage their own application users. Platform actions require a platform administrator. |
+| Organizations and teams | Manage membership, invitations, teams and roles in the selected realm. Creation can be restricted to administrators or disabled. |
+| Two-factor authentication | Configure optional or required TOTP enrollment. Backup codes support recovery. Required MFA needs verified enrolled users. |
+| Passkeys | WebAuthn requires a compatible device, HTTPS or localhost, and a matching relying party and origin. |
+| Magic links and email codes | Both require the selected environment’s configured transactional sender. Confirm actual delivery with a test mailbox. |
+| Usernames and guests | Username sign-in follows the password policy. Guest sign-in requires a project with public sign-up enabled. |
+| Google One Tap | Configure Google credentials and a registered JavaScript origin for the platform. Projects use the broker or a direct provider. |
+| Ethereum wallet sign-in | The verifier checks an externally owned account’s signature, nonce, origin, domain and time. Contract wallets and ENS resolution are outside this flow. |
+| Multiple accounts and last sign-in method | Device sessions support switching and revocation. A browser cookie stores a public method hint for 30 days after supported sign-ins. It grants no access. |
+| Compromised passwords | Password creation and replacement use the Pwned Passwords range API with a padded hash-prefix request. An unavailable service blocks the change. |
+| Localized errors | Supported error codes use the preferred available language in Accept-Language and retain the original message. |
+| SMS sign-in | Configure Twilio Verify in the deployment, enable SMS in the selected environment and verify a phone number in account security. Hosted usage requires available deployment and workspace allowance. |
+| Bot challenges | Configure Cloudflare Turnstile credentials and approved origins, then enable challenges. Clients must render the site challenge for registration and SMS requests. |
 
-The service uses a dedicated Stripe SDK for managed workspace subscriptions, Checkout and the Customer Portal. Self-hosted installations run independently of hosted billing. Tenant billing and conversion plugins, phone/SMS sign-in, captcha and popup integrations are inactive. [Commercial plans](../../docs/content/docs/integrations/allauth-commercial-plans.mdx)
+See [SMS sign-in and bot challenges](../../docs/content/docs/integrations/allauth-managed-services.mdx) for operator setup and [managed OAuth](../../docs/content/docs/integrations/allauth-managed-oauth.mdx) for provider callbacks and clients.
 
-The source check follows executable imports from application and operator entry points. PostgreSQL fixtures exercise current handlers against historical credentials. The image check verifies package removal, live session reads, workspace ownership and isolated project creation. [Source check](scripts/verify-auth-runtime.mjs) · [Container check](scripts/container-check.mjs)
+## Identity, directory and server access
+
+| Feature | Availability and configuration |
+| --- | --- |
+| Enterprise sign-in and provisioning | Organizations verify a provider domain and configure OIDC or SAML. SCIM also requires a configured hash secret, an active connection and an unexpired credential. Rotate and revoke credentials in the directory console. |
+| Personal API keys and JWT signing | Scope API keys to their operations. The issuer signs tokens for approved resources. Keys cannot create browser or administrator sessions. |
+| Server session tokens and one-time tokens | Only signed bearer sessions are accepted on eligible server routes. One-time transfers are generated server-side, expire after one minute and never set browser cookies. |
+| OAuth and OpenID Connect | Register exact redirects, use PKCE and approve grants. Device sign-in requires an approved client grant and recent verified browser approval. |
+| External providers, preview callbacks and popups | Configure an OIDC provider under Integrations or Managed services. Select registered preview origins only in Development. A popup-capable client can fall back to the same tab. |
+| Client metadata discovery | Inspect and explicitly approve client documents. Refresh to review changes or disable to revoke new grants and saved authorizations. |
+| Agent authentication | Delegated registration, inline public keys and replay checks are available. The current capability catalog exposes no executable actions. |
+| Management MCP | Use a verified platform account with device authorization. Workspace membership controls project access. |
+| API schema | Administrators can read the selected realm’s JSON schema. Interactive documentation is disabled. |
+
+## Customer billing and conversion tracking
+
+[Customer subscriptions and attribution](../../docs/content/docs/integrations/allauth-tenant-billing.mdx) covers Stripe, Polar, Autumn, Creem, Commet, Chargebee and Dub. Choose one subscription provider per application environment. Enable Dub independently for consenting verified sign-ups. Subscription management, signed server usage and webhook processing require the matching application credentials and worker. AllAuth workspace subscriptions use their own [commercial plan configuration](../../docs/content/docs/integrations/allauth-commercial-plans.mdx).
+
+## Development-only testing utilities
+
+The local fixtures include a virtual passkey authenticator in `lib/testing/virtual-passkey.ts` and disposable PostgreSQL cleanup in `lib/testing/postgres-fixture.ts`. The service exposes no public fixture endpoint. From the platform repository root, run the scoped checks with the workspace dependencies installed.
+
+```sh
+pnpm exec vitest run --root apps/auth --config vitest.config.ts lib/features/helpers.test.ts lib/features/last-login-method.test.ts lib/tenant-billing/provider.test.ts sdk/tenant-billing.test.ts
+```
+
+The following checks require a disposable PostgreSQL fixture configured by the operator. They skip when the local fixture marker is absent. The provider transports use local mocks.
+
+```sh
+pnpm exec vitest run --root apps/auth --config vitest.config.ts lib/features/runtime-status.pg.test.ts lib/tenant-billing/tenant-billing.pg.test.ts
+```
+
+The [runtime source check](scripts/verify-auth-runtime.mjs) follows executable imports. The [container check](scripts/container-check.mjs) exercises deployment boundaries. Published SDK archives retain their original source and checksums. See the [SDK upgrade guide](./sdk/UI_UPGRADE.md).

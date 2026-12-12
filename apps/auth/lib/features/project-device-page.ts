@@ -86,8 +86,8 @@ async function verifiedAccountsOrigin(project: Project, env: AuthEnvironment) {
 		setting(env, "ALLAUTH_EDGE_SECRET").length < 32
 	)
 		return;
-	const managed = new URL(domainDefaults(project.slug, env).accounts);
-	const candidates = [managed.hostname];
+	const managed = domainDefaults(project.slug, env);
+	const candidates = managed ? [new URL(managed.accounts).hostname] : [];
 	if (setting(env, "ALLAUTH_PROJECT_NATIVE_PASSKEYS")) {
 		const custom = await listStoredActiveProjectHostnames(
 			project.id,
@@ -161,12 +161,17 @@ export async function projectDevicePage(
 
 /** A hosted device browser inherits its realm only from the verified accounts hostname. */
 export async function hostedDeviceProject(headers: Headers) {
-	if (!headers.has(portalHeader) && !edgeHeaders.some((name) => headers.has(name)))
+	if (
+		!headers.has(portalHeader) &&
+		!edgeHeaders.some((name) => headers.has(name))
+	)
 		return;
-	return withPortalHeadersEngine(headers, async (_engine, _bound, binding, env) =>
-		binding?.kind === "accounts" &&
-		hostedSdkTransportEnabled(env, binding.project, binding.kind)
-			? binding.project.slug
-			: undefined,
+	return withPortalHeadersEngine(
+		headers,
+		async (_engine, _bound, binding, env) =>
+			binding?.kind === "accounts" &&
+			hostedSdkTransportEnabled(env, binding.project, binding.kind)
+				? binding.project.slug
+				: undefined,
 	);
 }

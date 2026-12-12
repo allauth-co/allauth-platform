@@ -18,8 +18,16 @@ import {
 	projectFromSearch,
 } from "@/components/control/helpers";
 import { Button } from "@/components/ui/button";
-import { groupApplications } from "@/lib/console/presentation";
 import { missingApplicationEnvironment } from "@/lib/console/application-creation";
+import { groupApplications } from "@/lib/console/presentation";
+import type { CreatedApplication } from "./application-connection";
+import { ApplicationConnectionPanel } from "./application-connection";
+import type { ApplicationCreationTarget } from "./application-creation";
+import { ApplicationCreationPanel } from "./application-creation";
+import {
+	ApplicationRemovalPanel,
+	canRemoveApplications,
+} from "./application-removal";
 import {
 	Badge,
 	DateText,
@@ -29,14 +37,11 @@ import {
 	StateMessage,
 } from "./common";
 import type { ConsoleProject } from "./shell";
-import { ApplicationCreationPanel } from "./application-creation";
-import type { ApplicationCreationTarget } from "./application-creation";
-import { ApplicationConnectionPanel } from "./application-connection";
-import type { CreatedApplication } from "./application-connection";
 import {
 	canManageWorkspace,
 	useConsoleWorkspaces,
 	useSelectedConsoleWorkspace,
+	workspaceDetailQueryKey,
 	workspaceProjectQueryKey,
 	workspaceProjectsPath,
 } from "./workspace-client";
@@ -60,6 +65,8 @@ export function ConsoleProjects() {
 	const [creation, setCreation] = useState<ApplicationCreationTarget | null>(
 		null,
 	);
+	const [removal, setRemoval] =
+		useState<Pick<ConsoleProject, "workspaceId" | "applicationId">>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [secret, setSecret] = useState<CreatedApplication>();
@@ -131,7 +138,10 @@ export function ConsoleProjects() {
 					title="Applications"
 					description="Choose a workspace to manage your applications."
 				/>
-				<StateMessage loading={workspaces.isPending || selection.isPending} error={workspaces.error} />
+				<StateMessage
+					loading={workspaces.isPending || selection.isPending}
+					error={workspaces.error}
+				/>
 			</>
 		);
 	if (!enabled)
@@ -184,14 +194,16 @@ export function ConsoleProjects() {
 						: "Manage applications across the workspaces you administer."
 				}
 			>
-				{workspace?.protected && workspace.role === "platform-admin" && workspaces.data.platformAdmin && (
-					<Button asChild variant="outline">
-						<Link href="/admin/overview">
-							<ShieldCheck size={15} className="mr-2" aria-hidden="true" />
-							Open Platform administration
-						</Link>
-					</Button>
-				)}
+				{workspace?.protected &&
+					workspace.role === "platform-admin" &&
+					workspaces.data.platformAdmin && (
+						<Button asChild variant="outline">
+							<Link href="/admin/overview">
+								<ShieldCheck size={15} className="mr-2" aria-hidden="true" />
+								Open Platform administration
+							</Link>
+						</Button>
+					)}
 				<Button
 					type="button"
 					className="console-primary"
@@ -202,9 +214,10 @@ export function ConsoleProjects() {
 					Create application
 				</Button>
 			</PageHeading>
-			{searchParams.getAll("welcome").length === 1 && searchParams.get("welcome") === "1" && (
-				<WorkspaceWelcome workspace={workspace} />
-			)}
+			{searchParams.getAll("welcome").length === 1 &&
+				searchParams.get("welcome") === "1" && (
+					<WorkspaceWelcome workspace={workspace} />
+				)}
 			{workspace && !workspaces.data.platformAdmin && (
 				<p className="console-quota-note">
 					{workspace.applicationCount} of{" "}
@@ -352,6 +365,23 @@ export function ConsoleProjects() {
 									Updated{" "}
 									<DateText value={project.updatedAt || project.createdAt} />
 								</span>
+								{project.workspaceId === workspace?.id &&
+									canRemoveApplications(workspace) && (
+										<button
+											type="button"
+											className="ml-auto cursor-pointer rounded px-2 py-1 text-xs hover:text-destructive focus-visible:outline"
+											disabled={busy}
+											onClick={() =>
+												setRemoval({
+													workspaceId: project.workspaceId,
+													applicationId: project.applicationId,
+												})
+											}
+											aria-label={`Remove application ${project.name}`}
+										>
+											Remove
+										</button>
+									)}
 								<Link
 									href={managementHref(
 										"/admin/configure",
@@ -367,6 +397,24 @@ export function ConsoleProjects() {
 					);
 				})}
 			</div>
+			{removal && removal.workspaceId === workspace?.id && (
+				<ApplicationRemovalPanel
+					key={removal.applicationId}
+					target={removal}
+					onClose={() => setRemoval(undefined)}
+					onRemoved={() => {
+						setRemoval(undefined);
+						toast.success("Application removed.");
+						for (const queryKey of [
+							["platform-projects"],
+							["console-workspaces"],
+							["platform-workspace-directory"],
+							workspaceDetailQueryKey(removal.workspaceId),
+						])
+							void cache.invalidateQueries({ queryKey });
+					}}
+				/>
+			)}
 			{creation && (
 				<ApplicationCreationPanel
 					target={creation}

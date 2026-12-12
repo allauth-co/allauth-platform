@@ -3,6 +3,7 @@ import type {
 	AnnouncedRelease,
 	AnnouncedSdkRelease,
 	PlatformRelease,
+	SdkPackage,
 	SdkRelease,
 } from "./catalog-types";
 import { sdkReleaseHistory } from "./history";
@@ -15,11 +16,161 @@ export type {
 	HistoricalSdkRelease,
 	PlatformRelease,
 	ReleaseProvenance,
+	SdkPackage,
 	SdkRelease,
 } from "./catalog-types";
 
-/** Active and retained SDK releases. Customers control the package version they install. */
-export const sdkReleases: readonly [AnnouncedSdkRelease, ...SdkRelease[]] = [
+const sdkPackages = {
+	"@allauth/react": { family: "react", label: "React", runtime: "React" },
+	"@allauth/js": { family: "js", label: "JavaScript", runtime: "Browser" },
+	"@allauth/server": {
+		family: "server",
+		label: "Server",
+		runtime: "JavaScript server",
+	},
+} as const satisfies Record<
+	SdkPackage,
+	{ family: string; label: string; runtime: string }
+>;
+
+/** Keep React URLs and inbox IDs stable while distinguishing equal versions of different SDKs. */
+export function sdkReleaseIdentity({
+	package: packageName = "@allauth/react",
+	version,
+}: Pick<SdkRelease, "package" | "version">) {
+	if (
+		typeof packageName !== "string" ||
+		!Object.hasOwn(sdkPackages, packageName)
+	)
+		throw new Error("Unknown SDK package.");
+	if (!normalizedSdkVersion(version)) throw new Error("Invalid SDK version.");
+	const details = sdkPackages[packageName];
+	const prefix = details.family === "react" ? "" : `${details.family}-`;
+	const id = `sdk-${prefix}${version}`;
+	return {
+		...details,
+		packageName,
+		id,
+		slug: id.replaceAll(".", "-"),
+		tag: `${prefix}v${version}`,
+		filename: `allauth-${details.family}-${version}.tgz`,
+	};
+}
+
+/** The default React release stays first. Each package's retained history follows its latest release. */
+export const sdkReleases: readonly [
+	AnnouncedSdkRelease & { package?: "@allauth/react" },
+	...SdkRelease[],
+] = [
+	{
+		kind: "sdk",
+		package: "@allauth/react",
+		id: "sdk-2.1.0",
+		slug: "sdk-2-1-0",
+		version: "2.1.0",
+		title: "AllAuth React SDK 2.1.0 (@allauth/react)",
+		summary:
+			"React and Next.js apps can offer more sign-in options, share session and organisation state across components and display customer billing controls.",
+		notes: [
+			"Enable usernames, email codes, magic links, SMS sign-in for enrolled users, popup sign-in and enterprise OpenID Connect as needed. SAML continues through the hosted flow.",
+			"Use the new hooks to display memberships and permissions. The server remains responsible for access decisions. The Next.js proxy keeps the existing signed request format.",
+			"Registration can request a Turnstile challenge. Phone enrolment and customer billing require matching service settings and provider configuration.",
+			"To upgrade from 2.0, replace the pinned archive and rebuild. Existing imports work unchanged. Applications on 1.x should first follow the v2 UI migration guide.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/v2.1.0/packages/react",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable v2.1.0 release on 2026-12-12T09:34:48Z from 938651b38f78e4f784a0f62fd1280961047dc01c. The tagged source, archive and checksum were verified together.",
+				files: [
+					"client-core.ts",
+					"next.ts",
+					"react.tsx",
+					"proxy-transport.ts",
+					"phone.tsx",
+					"tenant-billing-panel.tsx",
+				],
+			},
+		],
+		sha256: "e9cea0cf705fac998d5e01781d5e0aadd4969fda671f030715b0386e5de3dd3d",
+		upgradeUrl: "https://allauth.co/sdk/quickstart#upgrade",
+		changelogUrl: "https://allauth.co/releases/sdk-2-1-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-react-2.1.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T09:34:48Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/js",
+		id: "sdk-js-1.0.0",
+		slug: "sdk-js-1-0-0",
+		version: "1.0.0",
+		title: "AllAuth JavaScript SDK 1.0.0 (@allauth/js)",
+		summary:
+			"Browser applications can use AllAuth sessions, sign-in and organisation features without a React dependency.",
+		notes: [
+			"Install the archive and use createAllAuthClient with a same-origin proxy. Subscribe to session changes or read the current session on demand.",
+			"Use email, passkey or enabled provider flows and continue multi-factor challenges before showing protected data.",
+			"Keep credentials and access decisions on your server. The existing Next.js adapter and the new Fetch proxy both support the browser client.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/js-v1.0.0/packages/js",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable js-v1.0.0 release on 2026-12-12T09:34:39Z from 938651b38f78e4f784a0f62fd1280961047dc01c. The tagged source, archive and checksum were verified together.",
+				files: ["src/sdk-js/index.ts", "dist/index.js", "dist/index.d.ts"],
+			},
+		],
+		sha256: "2e0e2df9558667f3457c55907c9813806418ac9ef4c5c6655495ac9eb37845f5",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-sdk/blob/js-v1.0.0/packages/js/README.md",
+		changelogUrl: "https://allauth.co/releases/sdk-js-1-0-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-js-1.0.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T09:34:39Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/server",
+		id: "sdk-server-1.0.0",
+		slug: "sdk-server-1-0-0",
+		version: "1.0.0",
+		title: "AllAuth Server SDK 1.0.0 (@allauth/server)",
+		summary:
+			"The first AllAuth server TypeScript SDK provides a signed Fetch proxy, live session checks and organisation permission checks.",
+		notes: [
+			"Install the archive in a server or worker with Fetch and Web Crypto. Mount createAllAuthProxy at the application’s same-origin auth route.",
+			"Use createAllAuthServer to check access, query the directory, manage application-owned organisations and verify webhook signatures.",
+			"Supply only the credentials required for each operation and keep them server-side. Existing Next.js applications can continue using their current adapter.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/server-v1.0.0/packages/server",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable server-v1.0.0 release on 2026-12-12T09:34:50Z from 938651b38f78e4f784a0f62fd1280961047dc01c. The tagged source, archive and checksum were verified together.",
+				files: ["src/sdk-server/index.ts", "dist/index.js", "dist/index.d.ts"],
+			},
+		],
+		sha256: "6db783e6574d6539eecba01e2967782e91b6a8111457b7c2ec64ca687358d392",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-sdk/blob/server-v1.0.0/packages/server/README.md",
+		changelogUrl: "https://allauth.co/releases/sdk-server-1-0-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-server-1.0.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T09:34:50Z",
+	},
 	{
 		kind: "sdk",
 		id: "sdk-2.0.0",
@@ -56,7 +207,7 @@ export const sdkReleases: readonly [AnnouncedSdkRelease, ...SdkRelease[]] = [
 		upgradeUrl: "https://allauth.co/sdk/quickstart#upgrade",
 		changelogUrl: "https://allauth.co/releases/sdk-2-0-0",
 		downloadUrl: "https://allauth.co/sdk/allauth-react-2.0.0.tgz",
-		announce: true,
+		announce: false,
 		dateConfidence: "known",
 		compatibility: "migration-required",
 		publishedAt: "2026-11-12T03:18:10Z",
@@ -237,6 +388,44 @@ export const sdkReleases: readonly [AnnouncedSdkRelease, ...SdkRelease[]] = [
 
 /** New platform announcements and retained public history share permanent release pages. */
 export const platformReleases: readonly PlatformRelease[] = [
+	{
+		kind: "platform",
+		id: "platform-auth-and-billing-2026-12-12",
+		slug: "platform-auth-and-billing-2026-12-12",
+		title: "More sign-in options, managed organisations and customer billing",
+		summary:
+			"AllAuth now supports SMS sign-in for enrolled accounts, registration challenges, popup sign-in and managed OpenID Connect. Applications can also manage organisation membership and offer customer subscriptions.",
+		notes: [
+			"Workspace managers can configure services separately for Development and Production. SMS and bot checks need provider configuration and an operator budget on hosted deployments. Existing sign-in methods stay available.",
+			"Applications can create managed organisations, invite members and choose whether verified accounts may join. Server credentials must remain scoped to the intended application environment.",
+			"Connect a supported billing provider to offer checkout and customer portals for individuals and organisations. Each environment keeps its own configuration. Test checkout and cancellation in a sandbox first.",
+			"Existing SDK versions remain available. Install React 2.1.0 for the new controls, or pair the JavaScript browser client with the server TypeScript SDK. Rebuild your application after upgrading.",
+			"Self-hosted operators should back up PostgreSQL and rehearse migrations 026 through 032 before rolling out the new image. Keep the same signing and encryption keys.",
+		],
+		publishedAt: "2026-12-12T09:37:38Z",
+		dateConfidence: "known",
+		compatibility: "platform-update",
+		changelogUrl:
+			"https://allauth.co/releases/platform-auth-and-billing-2026-12-12",
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-platform/tree/5f86738d46d40da04fb003cce5fdc6d30c64ee61",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-platform/blob/5f86738d46d40da04fb003cce5fdc6d30c64ee61/docs/SELF_HOSTING.md",
+		announce: true,
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"The feature source was published at 5f86738d46d40da04fb003cce5fdc6d30c64ee61 on 2026-12-12T09:37:38Z. The installation guide describes provider settings and migration requirements. Provider availability depends on each environment.",
+				files: [
+					"docs/SELF_HOSTING.md",
+					"docs/content/docs/integrations/allauth-managed-services.mdx",
+					"docs/content/docs/integrations/allauth-tenant-billing.mdx",
+					"docs/content/docs/integrations/allauth-managed-organizations.mdx",
+				],
+			},
+		],
+	},
 	{
 		kind: "platform",
 		id: "platform-native-auth-2026-12-01",
@@ -528,10 +717,13 @@ export const platformReleases: readonly PlatformRelease[] = [
 /** Historical archive backfills never create unread announcements or email jobs. */
 export function activeSdkAnnouncements(
 	now = new Date(),
+	packageName?: SdkPackage,
 ): AnnouncedSdkRelease[] {
 	return sdkReleases.filter(
 		(release): release is AnnouncedSdkRelease =>
-			release.announce && Date.parse(release.publishedAt) <= now.getTime(),
+			release.announce &&
+			Date.parse(release.publishedAt) <= now.getTime() &&
+			(!packageName || sdkReleaseIdentity(release).packageName === packageName),
 	);
 }
 

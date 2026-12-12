@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import type { AuthEnvironment } from "../configuration";
 import { authOrigin } from "../configuration";
 import type { ControlPrincipal } from "../control/types";
+import { hostingBaseDomain } from "../domains/validation";
 import { httpError } from "../http-error";
 import type { WorkspaceDatabase } from "../workspaces/authorization";
 import { requireWorkspaceActor } from "../workspaces/authorization";
@@ -71,15 +72,23 @@ async function audit(
 	);
 }
 
-async function document(project: Project, database: WorkspaceDatabase) {
+async function document(
+	project: Project,
+	database: WorkspaceDatabase,
+	env: AuthEnvironment,
+) {
 	const version = projectOriginsVersion(project);
-	const reconciled =
-		(
-			await database.query(
-				"SELECT id FROM public.\"allauthEvent\" WHERE \"targetId\"=$1 AND type='project.origins.broker-reconciled' AND metadata->>'version'=$2 LIMIT 1",
-				[project.id, version],
-			)
-		).rows.length > 0;
+	// A change in wildcard hosting changes the broker callback set even when
+	// the application's own origins are unchanged. Reading never rewrites it.
+	const last = (
+		await database.query<{ base: string }>(
+			`SELECT COALESCE(metadata->>'hostingBaseDomain','allauth.co') AS base
+				 FROM public."allauthEvent" WHERE "targetId"=$1 AND type='project.origins.broker-reconciled'
+				 AND metadata->>'version'=$2 ORDER BY "createdAt" DESC,id LIMIT 1`,
+			[project.id, version],
+		)
+	).rows[0];
+	const reconciled = last?.base === (hostingBaseDomain(env) ?? "");
 	return {
 		project: publicProject(project),
 		version,
@@ -116,6 +125,7 @@ export async function readProjectOrigins(
 	return document(
 		await authorizedProject(principal, slug, env, database),
 		database,
+		env,
 	);
 }
 
@@ -203,7 +213,7 @@ export async function updateProjectOrigins(
 		}
 		await database.query("COMMIT");
 		transaction = false;
-		if ((await document(project, database)).broker.status === "pending") {
+		if ((await document(project, database, env)).broker.status === "pending") {
 			try {
 				await dependencies.reconcileBroker(project, database);
 				await database.query("BEGIN");
@@ -214,7 +224,10 @@ export async function updateProjectOrigins(
 					principal.user.id,
 					project,
 					"project.origins.broker-reconciled",
-					{ version: projectOriginsVersion(project) },
+					{
+						version: projectOriginsVersion(project),
+						hostingBaseDomain: hostingBaseDomain(env) ?? "",
+					},
 				);
 				await database.query("COMMIT");
 				transaction = false;
@@ -225,7 +238,7 @@ export async function updateProjectOrigins(
 				}
 				// The original durable event remains pending even after an uncertain native API/audit outcome.
 				return {
-					...(await document(project, database)),
+					...(await document(project, database, env)),
 					broker: {
 						status: "pending" as const,
 						retry:
@@ -234,7 +247,7 @@ export async function updateProjectOrigins(
 				};
 			}
 		}
-		return document(project, database);
+		return document(project, database, env);
 	} catch (error) {
 		if (transaction) await database.query("ROLLBACK");
 		throw error;

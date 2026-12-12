@@ -33,6 +33,49 @@ afterEach(() => {
 });
 
 describe("Next.js AllAuth app proxy boundaries", () => {
+	/** @see ../lib/projects/owned-project-sso.ts */
+	it.each([
+		"sign-in/sso",
+		"organization/join-managed",
+	])("signs only same-origin POSTs to %s", async (path) => {
+		const handler = createAllAuthProxy({
+			project,
+			proxySecret: secret,
+			appOrigin: origin,
+		});
+		expect((await handler(incoming(path), context(path))).status).toBe(404);
+		expect(
+			(
+				await handler(
+					incoming(path, "POST", "{}", { origin: "https://another.example" }),
+					context(path),
+				)
+			).status,
+		).toBe(403);
+		expect(fetcher).not.toHaveBeenCalled();
+		const result = await handler(incoming(path, "POST", "{}"), context(path));
+		expect(result.status).toBe(200);
+		expect(String(fetcher.mock.calls[0]![0])).toBe(
+			`https://allauth.co/api/projects/${project}/auth/${path}`,
+		);
+		expect(
+			new Headers(fetcher.mock.calls[0]![1]?.headers).get(
+				"allauth-proxy-signature",
+			),
+		).toMatch(/^[0-9a-f]{64}$/);
+	});
+	it("keeps server-only organisation credentials and write routes outside the browser", async () => {
+		const handler = createAllAuthProxy({
+			project,
+			proxySecret: secret,
+			appOrigin: origin,
+		});
+		const path = "managed-organizations";
+		expect(
+			(await handler(incoming(path, "POST", "{}"), context(path))).status,
+		).toBe(404);
+		expect(fetcher).not.toHaveBeenCalled();
+	});
 	/** @see https://github.com/allauth-co/allauth-sdk/blob/v1.4.7/packages/react/README.md */
 	it("keeps an app-origin native MFA challenge inside an SDK JSON sign-in and scopes pending cookies", async () => {
 		const upstream = new Response(null, {
@@ -221,6 +264,63 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 		expect(ordinary.headers.has("retry-after")).toBe(false);
 		expect(await ordinary.json()).toBeNull();
 	});
+	/** @see ../../../docs/content/docs/integrations/allauth-managed-services.mdx */
+	it("keeps challenge tokens on registration and SMS requests only", async () => {
+		const handler = createAllAuthProxy({
+			project,
+			proxySecret: secret,
+			appOrigin: origin,
+		});
+		fetcher.mockImplementation(async () => Response.json({ status: true }));
+		const token = "fixture-challenge";
+		const call = (path: string, value = token, caller = origin) =>
+			handler(
+				incoming(path, "POST", "{}", {
+					origin: caller,
+					"content-type": "application/json",
+					"x-allauth-challenge": value,
+				}),
+				context(path),
+			);
+		for (const path of ["phone-number/send-otp", "sign-up/email"]) {
+			expect((await call(path)).status).toBe(200);
+			expect(
+				new Headers(fetcher.mock.lastCall?.[1]?.headers).get(
+					"x-allauth-challenge",
+				),
+			).toBe(token);
+		}
+		for (const path of [
+			"phone-number/verify",
+			"phone-number/status",
+			"phone-number/remove",
+			"sign-in/phone-number",
+			"sdk/tenant-billing",
+			"sign-in/email",
+		]) {
+			expect((await call(path)).status).toBe(200);
+			expect(
+				new Headers(fetcher.mock.lastCall?.[1]?.headers).has(
+					"x-allauth-challenge",
+				),
+			).toBe(false);
+		}
+		await call("phone-number/send-otp", "x".repeat(2049));
+		expect(
+			new Headers(fetcher.mock.lastCall?.[1]?.headers).has(
+				"x-allauth-challenge",
+			),
+		).toBe(false);
+		fetcher.mockClear();
+		expect(
+			(await call("phone-number/send-otp", token, "https://different.example"))
+				.status,
+		).toBe(403);
+		expect((await call("phone-number/reset-password")).status).toBe(404);
+		expect((await call("sdk/tenant-billing/usage")).status).toBe(404);
+		expect(fetcher).not.toHaveBeenCalled();
+	});
+
 	it("forwards an advisory SDK version without changing the signed authentication contract", async () => {
 		const handler = createAllAuthProxy({
 			project,
@@ -818,45 +918,127 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 
 /** @see docs/content/docs/integrations/allauth-in-app-two-factor.mdx */
 describe("opt-in broker MFA proxy", () => {
-	const handler = () => createAllAuthProxy({ project, proxySecret: secret, appOrigin: origin, brokerTwoFactor: { signInUrl: "/sign-in" } });
+	const handler = () =>
+		createAllAuthProxy({
+			project,
+			proxySecret: secret,
+			appOrigin: origin,
+			brokerTwoFactor: { signInUrl: "/sign-in" },
+		});
 	it("adds a browser-bound optional capability only to central broker authorization", async () => {
-		fetcher.mockResolvedValue(Response.json({ url: "https://allauth.co/api/auth/oauth2/authorize?client_id=fixture&redirect_uri=https%3A%2F%2Fapp.example%2Fapi%2Fallauth%2Fcallback%2Fallauth", redirect: true }));
-		const response = await handler()(incoming("sign-in/social", "POST", JSON.stringify({ provider: "allauth" })), context("sign-in/social"));
-		const data = await response.json() as { url: string }; const url = new URL(data.url);
+		fetcher.mockResolvedValue(
+			Response.json({
+				url: "https://allauth.co/api/auth/oauth2/authorize?client_id=fixture&redirect_uri=https%3A%2F%2Fapp.example%2Fapi%2Fallauth%2Fcallback%2Fallauth",
+				redirect: true,
+			}),
+		);
+		const response = await handler()(
+			incoming(
+				"sign-in/social",
+				"POST",
+				JSON.stringify({ provider: "allauth" }),
+			),
+			context("sign-in/social"),
+		);
+		const data = (await response.json()) as { url: string };
+		const url = new URL(data.url);
 		expect(url.searchParams.get("allauth_mfa")).toBe("app-v1");
-		const binding = response.headers.getSetCookie().find(cookie => cookie.includes("broker_mfa_binding="))!;
-		expect(binding).toContain("HttpOnly"); expect(binding).toContain("SameSite=Lax"); expect(binding).toContain("Secure");
+		const binding = response.headers
+			.getSetCookie()
+			.find((cookie) => cookie.includes("broker_mfa_binding="))!;
+		expect(binding).toContain("HttpOnly");
+		expect(binding).toContain("SameSite=Lax");
+		expect(binding).toContain("Secure");
 		const proof = binding.split(";", 1)[0]!.split("=")[1]!;
-		expect(url.searchParams.get("allauth_mfa_binding")).toBe(createHash("sha256").update(proof).digest("hex"));
+		expect(url.searchParams.get("allauth_mfa_binding")).toBe(
+			createHash("sha256").update(proof).digest("hex"),
+		);
 		expect(JSON.stringify(data)).not.toContain(proof);
 	});
 	it("keeps existing integrations on the hosted flow", async () => {
-		const data = { url: "https://allauth.co/api/auth/oauth2/authorize?client_id=fixture", redirect: true };
+		const data = {
+			url: "https://allauth.co/api/auth/oauth2/authorize?client_id=fixture",
+			redirect: true,
+		};
 		fetcher.mockResolvedValue(Response.json(data));
-		const response = await createAllAuthProxy({ project, proxySecret: secret, appOrigin: origin })(incoming("sign-in/social", "POST", "{}"), context("sign-in/social"));
-		expect(await response.json()).toEqual(data); expect(response.headers.getSetCookie()).toEqual([]);
+		const response = await createAllAuthProxy({
+			project,
+			proxySecret: secret,
+			appOrigin: origin,
+		})(incoming("sign-in/social", "POST", "{}"), context("sign-in/social"));
+		expect(await response.json()).toEqual(data);
+		expect(response.headers.getSetCookie()).toEqual([]);
 	});
 	it("accepts a handoff only with the initiating browser cookie and removes the ticket from the URL", async () => {
 		const path = `broker-two-factor/accept?ticket=${"d".repeat(64)}`;
-		const missing = await handler()(incoming(path), context("broker-two-factor/accept")); expect(missing.status).toBe(400);
-		const response = await handler()(incoming(path, "GET", undefined, { cookie: `__Secure-allauth_project_${project}.broker_mfa_binding=${"b".repeat(64)}` }), context("broker-two-factor/accept"));
-		expect(response.status).toBe(303); expect(response.headers.get("location")).toBe(`${origin}/sign-in?challenge=broker-two-factor`);
+		const missing = await handler()(
+			incoming(path),
+			context("broker-two-factor/accept"),
+		);
+		expect(missing.status).toBe(400);
+		const response = await handler()(
+			incoming(path, "GET", undefined, {
+				cookie: `__Secure-allauth_project_${project}.broker_mfa_binding=${"b".repeat(64)}`,
+			}),
+			context("broker-two-factor/accept"),
+		);
+		expect(response.status).toBe(303);
+		expect(response.headers.get("location")).toBe(
+			`${origin}/sign-in?challenge=broker-two-factor`,
+		);
 		expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-		expect(response.headers.getSetCookie()[0]).toContain("HttpOnly"); expect(fetcher).not.toHaveBeenCalled();
+		expect(response.headers.getSetCookie()[0]).toContain("HttpOnly");
+		expect(fetcher).not.toHaveBeenCalled();
 	});
 	it("rejects an upstream completion outside the fixed AllAuth endpoint", async () => {
-		fetcher.mockResolvedValue(Response.json({ url: "https://attacker.example/steal" }));
-		const response = await handler()(incoming("broker-two-factor/verify", "POST", JSON.stringify({ code: "123456", method: "totp" })), context("broker-two-factor/verify"));
-		expect(response.status).toBe(502); expect(response.headers.getSetCookie()).toEqual([]);
+		fetcher.mockResolvedValue(
+			Response.json({ url: "https://attacker.example/steal" }),
+		);
+		const response = await handler()(
+			incoming(
+				"broker-two-factor/verify",
+				"POST",
+				JSON.stringify({ code: "123456", method: "totp" }),
+			),
+			context("broker-two-factor/verify"),
+		);
+		expect(response.status).toBe(502);
+		expect(response.headers.getSetCookie()).toEqual([]);
 		expect(await response.text()).not.toContain("attacker.example");
 	});
 
 	it("requires same-origin verification and forwards only a signed project request", async () => {
-		const denied = await handler()(incoming("broker-two-factor/verify", "POST", "{}", { origin: "https://attacker.example" }), context("broker-two-factor/verify"));
-		expect(denied.status).toBe(403); expect(fetcher).not.toHaveBeenCalled();
-		fetcher.mockResolvedValue(Response.json({ url: `https://allauth.co/api/broker-two-factor/complete?receipt=${"e".repeat(64)}` }));
-		const response = await handler()(incoming("broker-two-factor/verify", "POST", JSON.stringify({ code: "123456", method: "totp" })), context("broker-two-factor/verify"));
-		expect(response.status).toBe(200); expect(new Headers(fetcher.mock.calls[0]![1]!.headers).has("allauth-proxy-signature")).toBe(true);
-		expect(response.headers.getSetCookie().filter(cookie => cookie.includes("Max-Age=0"))).toHaveLength(2);
+		const denied = await handler()(
+			incoming("broker-two-factor/verify", "POST", "{}", {
+				origin: "https://attacker.example",
+			}),
+			context("broker-two-factor/verify"),
+		);
+		expect(denied.status).toBe(403);
+		expect(fetcher).not.toHaveBeenCalled();
+		fetcher.mockResolvedValue(
+			Response.json({
+				url: `https://allauth.co/api/broker-two-factor/complete?receipt=${"e".repeat(64)}`,
+			}),
+		);
+		const response = await handler()(
+			incoming(
+				"broker-two-factor/verify",
+				"POST",
+				JSON.stringify({ code: "123456", method: "totp" }),
+			),
+			context("broker-two-factor/verify"),
+		);
+		expect(response.status).toBe(200);
+		expect(
+			new Headers(fetcher.mock.calls[0]![1]!.headers).has(
+				"allauth-proxy-signature",
+			),
+		).toBe(true);
+		expect(
+			response.headers
+				.getSetCookie()
+				.filter((cookie) => cookie.includes("Max-Age=0")),
+		).toHaveLength(2);
 	});
 });

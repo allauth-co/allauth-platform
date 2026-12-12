@@ -16,6 +16,8 @@ const consolePaths = new Set([
 	"/admin/webhooks",
 	"/admin/domains",
 	"/admin/setup-guide",
+	"/admin/integrations",
+	"/admin/platform/services",
 ]);
 
 /** Return an exact console UI route, unambiguous scope and an optional scoped workspace tab. */
@@ -41,7 +43,11 @@ export function safeConsoleReturnTo(value?: string | null): string | null {
 		!consolePaths.has(target.pathname)
 	)
 		return null;
-	if (target.pathname === "/admin/platform/workspaces") return target.pathname;
+	if (
+		target.pathname === "/admin/platform/workspaces" ||
+		target.pathname === "/admin/platform/services"
+	)
+		return target.pathname;
 	const scope = new URLSearchParams();
 	for (const key of ["workspace", "project"] as const) {
 		const values = target.searchParams.getAll(key);
@@ -50,12 +56,19 @@ export function safeConsoleReturnTo(value?: string | null): string | null {
 			return null;
 		scope.set(key, values[0]!);
 	}
-	if (target.pathname === "/admin/workspaces" && target.searchParams.has("tab")) {
+	if (target.pathname === "/admin/integrations" && !scope.has("project"))
+		return null;
+	if (
+		target.pathname === "/admin/workspaces" &&
+		target.searchParams.has("tab")
+	) {
 		const tabs = target.searchParams.getAll("tab");
 		if (
 			!scope.has("workspace") ||
 			tabs.length !== 1 ||
-			!tabs.every((tab) => tab === "team" || tab === "settings" || tab === "billing")
+			!tabs.every(
+				(tab) => tab === "team" || tab === "settings" || tab === "billing",
+			)
 		)
 			return null;
 		scope.set("tab", tabs[0]!);
@@ -77,7 +90,10 @@ export function isAccountNavigationPath(pathname: string): boolean {
 }
 
 /** Add validated console return context only to personal account navigation. */
-export function accountNavigationHref(path: string, consoleReturnTo?: string | null) {
+export function accountNavigationHref(
+	path: string,
+	consoleReturnTo?: string | null,
+) {
 	const target = new URL(path, "https://allauth.invalid");
 	if (!isAccountNavigationPath(target.pathname)) return path;
 	target.searchParams.delete("consoleReturnTo");

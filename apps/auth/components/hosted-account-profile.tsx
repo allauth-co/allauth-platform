@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import type { FormEvent, ReactNode } from "react";
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { useConfiguration } from "@/lib/configuration-client";
 import type { AllAuthClient, AllAuthUser } from "@/sdk/client";
 import { authError } from "@/sdk/helpers";
@@ -46,9 +46,8 @@ function Profile({ client }: { client: AllAuthClient }) {
 					to manage your profile.
 				</p>
 			) : (
-				<>
+				<Fragment key={session.data.user.id}>
 					<ProfileFields
-						key={session.data.user.id}
 						user={session.data.user}
 						client={client}
 						usernameEnabled={config.data?.emailPassword !== false}
@@ -58,12 +57,11 @@ function Profile({ client }: { client: AllAuthClient }) {
 					/>
 					{(config.data?.emailPassword !== false || config.data?.email) && (
 						<ChangeEmail
-							key={session.data.user.id}
 							client={client}
 							currentEmail={session.data.user.email}
 						/>
 					)}
-				</>
+				</Fragment>
 			)}
 		</HostedAccountNavigation>
 	);

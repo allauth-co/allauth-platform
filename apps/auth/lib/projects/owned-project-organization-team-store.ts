@@ -78,6 +78,7 @@ export function projectOrganizationTeams(client: PoolClient) {
 			`SELECT ${teamFields} FROM "teamMember" tm JOIN "team" t ON t.id=tm."teamId"
 			 WHERE tm."userId"=$1 AND ($2::text IS NULL OR t."organizationId"=$2)
 			 AND EXISTS (SELECT 1 FROM "member" m WHERE m."userId"=$1 AND m."organizationId"=t."organizationId")
+			 AND NOT EXISTS (SELECT 1 FROM "allauthManagedOrganization" mo WHERE mo."organizationId"=t."organizationId")
 			 ORDER BY tm."createdAt", tm.id`,
 			[userId, organizationId ?? null],
 		);

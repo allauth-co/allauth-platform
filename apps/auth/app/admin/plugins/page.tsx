@@ -1,57 +1,93 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { requireConsolePageScope } from "@/lib/console/page-scope";
-import { featureInventory, featureStatusLabels } from "@/lib/features/status";
+import { runtimeInventory } from "@/lib/features/runtime-status";
+import { featureStatusLabels } from "@/lib/features/status";
 
 export const dynamic = "force-dynamic";
 
 export default async function PluginsPage({
 	searchParams,
 }: {
-	searchParams: Promise<{ project?: string | string[] }>;
+	searchParams: Promise<{
+		project?: string | string[];
+		workspace?: string | string[];
+	}>;
 }) {
-	const { env, selected } = await requireConsolePageScope(
-		(await searchParams).project,
-	);
-	const features = featureInventory(env, {
-		project: Boolean(selected),
-		projectSlug: selected?.slug,
-	});
+	const { project, workspace } = await searchParams;
+	const { env, selected } = await requireConsolePageScope(project);
+	if (workspace !== undefined && workspace !== selected?.workspaceId)
+		redirect("/admin/workspaces");
+	const features = await runtimeInventory(env, selected);
+	const scope = selected
+		? "?" +
+			new URLSearchParams({
+				project: selected.slug,
+				workspace: selected.workspaceId,
+			})
+		: "";
+	const integrations = selected
+		? "/admin/integrations" + scope
+		: "/admin/platform/services";
 	return (
 		<section className="space-y-5">
 			<div>
 				<h2 className="text-xl font-semibold">Authentication plugins</h2>
-				<p className="text-sm text-muted-foreground mt-1">
-					{selected ? selected.name : "AllAuth platform"}
+				<p className="mt-1 text-sm text-muted-foreground">
+					{selected
+						? selected.name + " · " + selected.environment
+						: "AllAuth platform"}{" "}
+					· {features.length} features
+				</p>
+				<p className="mt-2 text-sm text-muted-foreground">
+					Statuses reflect saved settings and current service allowances. Test
+					external providers in Development before enabling them in Production.
 				</p>
 			</div>
-			<div className="border rounded-lg overflow-x-auto">
+			<nav
+				className="flex flex-wrap gap-4 text-sm font-medium"
+				aria-label="Feature settings"
+			>
+				<Link href={integrations} className="underline">
+					{selected ? "Integrations" : "Managed services"}
+				</Link>
+				<Link href={"/admin/configure" + scope} className="underline">
+					Authentication
+				</Link>
+				<Link href={"/admin/applications" + scope} className="underline">
+					OAuth applications
+				</Link>
+				<Link href={"/admin/organizations" + scope} className="underline">
+					Organizations
+				</Link>
+			</nav>
+			<div className="overflow-x-auto rounded-lg border">
 				<table className="w-full text-left text-sm">
 					<thead className="bg-muted/50">
 						<tr>
-							<th className="p-4">Feature</th>
-							<th className="p-4">Status</th>
-							<th className="p-4 min-w-72">Availability</th>
+							<th className="p-4" scope="col">
+								Feature
+							</th>
+							<th className="p-4" scope="col">
+								Status
+							</th>
+							<th className="min-w-72 p-4" scope="col">
+								Availability
+							</th>
 						</tr>
 					</thead>
 					<tbody>
 						{features.map((feature) => (
 							<tr key={feature.id} className="border-t align-top">
-								<td className="p-4">
-									<Link
-										href={feature.documentation}
-										className="font-medium hover:underline"
-										target="_blank"
-										rel="noreferrer"
-									>
-										{feature.name}
-									</Link>
-									<p className="text-xs text-muted-foreground mt-1">
-										{feature.installed
-											? "Available in AllAuth"
-											: "Outside this runtime"}
-									</p>
-								</td>
-								<td className="p-4 whitespace-nowrap">
+								<th scope="row" className="p-4 font-medium">
+									{feature.name}
+									{feature.installed && feature.package !== "AllAuth" && (
+										<span className="mt-1 block text-xs font-normal text-muted-foreground">
+											{feature.package}
+										</span>
+									)}
+								</th>
+								<td className="whitespace-nowrap p-4">
 									{featureStatusLabels[feature.status]}
 								</td>
 								<td className="p-4 text-muted-foreground">{feature.detail}</td>

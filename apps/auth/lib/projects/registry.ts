@@ -121,6 +121,41 @@ export async function projectBrokerSecret(
 	);
 }
 
+/** Provisioning and removal must agree on every installed realm migration. */
+export async function projectRealmMigrations() {
+	const migrations: { name: string; source: string; checksum: string }[] = [];
+	const directory = path.join(process.cwd(), "migrations");
+	for (const name of (await readdir(directory))
+		.filter(
+			(name) =>
+				name.endsWith(".sql") &&
+				![
+					"003-projects.sql",
+					"009-workspaces.sql",
+					"010-custom-domains.sql",
+					"011-application-branding.sql",
+					"012-project-google-provider.sql",
+					"014-platform-notifications.sql",
+					"015-project-backend-credentials.sql",
+					"017-workspace-billing.sql",
+					"018-commercial-entitlements.sql",
+					"027-application-removal.sql",
+					"028-tenant-billing.sql",
+					"029-managed-services.sql",
+					"032-oauth-integrations.sql",
+				].includes(name),
+		)
+		.sort()) {
+		const source = await readFile(path.join(directory, name), "utf8");
+		migrations.push({
+			name,
+			source,
+			checksum: createHash("sha256").update(source).digest("hex"),
+		});
+	}
+	return migrations;
+}
+
 /** Creates a namespace inside an explicitly authorized workspace; failure leaves no partial tenant. */
 export async function provisionProject(
 	input: ProjectInput,
@@ -211,29 +246,11 @@ export async function provisionProject(
 		await client.query(
 			'CREATE TABLE "allauthMigrations" (name TEXT PRIMARY KEY, checksum TEXT NOT NULL, "appliedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW())',
 		);
-		const directory = path.join(process.cwd(), "migrations");
-		for (const name of (await readdir(directory))
-			.filter(
-				(name) =>
-					name.endsWith(".sql") &&
-					![
-						"003-projects.sql",
-						"009-workspaces.sql",
-						"010-custom-domains.sql",
-						"011-application-branding.sql",
-						"012-project-google-provider.sql",
-						"014-platform-notifications.sql",
-						"015-project-backend-credentials.sql",
-						"017-workspace-billing.sql",
-						"018-commercial-entitlements.sql",
-					].includes(name),
-			)
-			.sort()) {
-			const source = await readFile(path.join(directory, name), "utf8");
+		for (const { name, source, checksum } of await projectRealmMigrations()) {
 			await client.query(source);
 			await client.query(
 				'INSERT INTO "allauthMigrations" (name,checksum) VALUES ($1,$2)',
-				[name, createHash("sha256").update(source).digest("hex")],
+				[name, checksum],
 			);
 		}
 		await client.query(

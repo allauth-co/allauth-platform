@@ -16,8 +16,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
 import type { ReactNode } from "react";
+import { useState } from "react";
 import { AllAuthUserMenu } from "@/components/allauth-user-menu";
 import {
 	managementHref,
@@ -34,6 +34,7 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { missingApplicationEnvironment } from "@/lib/console/application-creation";
 import { groupApplications } from "@/lib/console/presentation";
 import {
 	consoleAccountReturnHref,
@@ -42,14 +43,13 @@ import {
 	primaryConsoleNavigationGroup,
 	selectedConsoleProject,
 } from "@/lib/console/workspace-navigation";
-import { managementRequest } from "./common";
-import { missingApplicationEnvironment } from "@/lib/console/application-creation";
-import { ApplicationCreationPanel } from "./application-creation";
-import { SupportSessionBanner } from "./support-session";
-import { NotificationsBell } from "./notifications";
-import type { ApplicationCreationTarget } from "./application-creation";
-import { ApplicationConnectionPanel } from "./application-connection";
 import type { CreatedApplication } from "./application-connection";
+import { ApplicationConnectionPanel } from "./application-connection";
+import type { ApplicationCreationTarget } from "./application-creation";
+import { ApplicationCreationPanel } from "./application-creation";
+import { managementRequest } from "./common";
+import { NotificationsBell } from "./notifications";
+import { SupportSessionBanner } from "./support-session";
 import {
 	canManageWorkspace,
 	useConsoleWorkspaces,
@@ -94,14 +94,17 @@ export function ConsoleShell({
 	);
 	const workspaceTab = search.getAll("tab");
 	const workspaces = useConsoleWorkspaces();
-	const selection = useSelectedConsoleWorkspace(workspaceParam, workspaces.data);
-	const canLoadProjects = !!workspaces.data && (
-		workspaceParam !== undefined
-			? canManageWorkspace(selection.workspace)
-			: project !== undefined && (
-				workspaces.data.platformAdmin || workspaces.data.workspaces.some(canManageWorkspace)
-			)
+	const selection = useSelectedConsoleWorkspace(
+		workspaceParam,
+		workspaces.data,
 	);
+	const canLoadProjects =
+		!!workspaces.data &&
+		(workspaceParam !== undefined
+			? canManageWorkspace(selection.workspace)
+			: project !== undefined &&
+				(workspaces.data.platformAdmin ||
+					workspaces.data.workspaces.some(canManageWorkspace)));
 	const projects = useQuery({
 		queryKey: workspaceProjectQueryKey(workspaceParam),
 		queryFn: () =>
@@ -110,16 +113,18 @@ export function ConsoleShell({
 			),
 		enabled: canLoadProjects,
 	});
-	const availableProjects = canLoadProjects && !projects.error ? projects.data?.projects ?? [] : [];
+	const availableProjects =
+		canLoadProjects && !projects.error ? (projects.data?.projects ?? []) : [];
 	const selected = selectedConsoleProject(
 		availableProjects,
 		project,
 		workspaceParam,
 	);
 	const workspaceId = workspaceParam ?? selected?.workspaceId;
-	const workspace = workspaceParam === undefined
-		? workspaces.data?.workspaces.find((item) => item.id === workspaceId)
-		: selection.workspace;
+	const workspace =
+		workspaceParam === undefined
+			? workspaces.data?.workspaces.find((item) => item.id === workspaceId)
+			: selection.workspace;
 	const scopedProjects = availableProjects.filter(
 		(item) => !workspaceId || item.workspaceId === workspaceId,
 	);
@@ -180,6 +185,8 @@ export function ConsoleShell({
 			"/admin/settings",
 			"/admin/security",
 			"/admin/plugins",
+			"/admin/integrations",
+			"/admin/platform/services",
 			"/admin/applications",
 			"/admin/sessions",
 			"/admin/webhooks",
@@ -523,7 +530,13 @@ export function ConsoleShell({
 					</div>
 				)}
 			</header>
-			{selected && <SupportSessionBanner key={selected.slug} project={selected.slug} workspace={workspaceId} />}
+			{selected && (
+				<SupportSessionBanner
+					key={selected.slug}
+					project={selected.slug}
+					workspace={workspaceId}
+				/>
+			)}
 			{configure ? (
 				<div className="console-settings-layout">
 					<aside className="console-sidebar">
@@ -531,8 +544,16 @@ export function ConsoleShell({
 						{[
 							["/admin/configure", "Authentication"],
 							["/admin/configure/organizations", "Organizations"],
-							["/admin/domains", "Domains"],
-							["/admin/setup-guide", "Integration guide"],
+							...(selected
+								? [
+										["/admin/domains", "Domains"],
+										["/admin/setup-guide", "Integration guide"],
+										["/admin/integrations", "Integrations"],
+									]
+								: []),
+							...(platform && workspaces.data?.platformAdmin
+								? [["/admin/platform/services", "Managed services"]]
+								: []),
 							["/admin/security", "Security"],
 							["/admin/sessions", "Sessions"],
 							["/admin/plugins", "Features"],
@@ -548,14 +569,20 @@ export function ConsoleShell({
 								{label}
 							</Link>
 						))}
-						<p className="mt-6">{platform ? "Platform" : "Application"}</p>
-						<Link
-							href={managementHref("/admin/settings", project, workspaceId)}
-							aria-current={pathname === "/admin/settings" ? "page" : undefined}
-						>
-							<Settings2 size={14} />
-							Settings
-						</Link>
+						{selected && (
+							<>
+								<p className="mt-6">Application</p>
+								<Link
+									href={managementHref("/admin/settings", project, workspaceId)}
+									aria-current={
+										pathname === "/admin/settings" ? "page" : undefined
+									}
+								>
+									<Settings2 size={14} />
+									Settings
+								</Link>
+							</>
+						)}
 						<Link
 							href={managementHref("/admin/overview", project, workspaceId)}
 							className="console-sidebar-back"

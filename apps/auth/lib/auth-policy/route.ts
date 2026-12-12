@@ -7,7 +7,10 @@ import {
 	projectEmailEnvironment,
 } from "../configuration";
 import { emailConfigured } from "../email/send";
+import { managedCapabilities } from "../features/runtime-status";
 import { httpError, isHttpError } from "../http-error";
+import { readOAuth } from "../managed/oauth-storage";
+import { platformServiceScope } from "../managed/storage";
 import { readProjectAppleProvider } from "../project-providers/apple";
 import { readProjectMicrosoftProvider } from "../project-providers/microsoft";
 import { googleProviderRepository } from "../project-providers/repository";
@@ -59,6 +62,7 @@ export async function authConfigurationRoute(
 					return {
 						type: "project",
 						id: project.id,
+						workspaceId: project.workspaceId,
 						name: project.name,
 						slug: project.slug,
 						schemaName: checkedProjectSchema(project.schemaName),
@@ -67,6 +71,14 @@ export async function authConfigurationRoute(
 					};
 				},
 				read: repository.read,
+				capabilities: (scope) =>
+					managedCapabilities(
+						database,
+						env,
+						scope.type === "platform"
+							? platformServiceScope
+							: { realmId: scope.id, workspaceId: scope.workspaceId! },
+					),
 				update: (id, version, policy, actorId, scope) =>
 					repository.update(id, version, policy, actorId, scope.schemaName),
 				providers: async (scope) => {
@@ -76,6 +88,9 @@ export async function authConfigurationRoute(
 							? await googleProviderRepository(database, env).read(scope.id)
 							: null;
 					return {
+						oidc:
+							(await readOAuth(database, scope.id)).policy.provider?.enabled ===
+							true,
 						apple:
 							scope.type === "project" &&
 							Boolean(readProjectAppleProvider(env, scope.slug!)),

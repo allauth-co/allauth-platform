@@ -9,6 +9,7 @@ const maximumGrantBody = 8192;
 const signIn = new Set([
 	"/sign-in/email",
 	"/sign-in/username",
+	"/sign-in/phone-number",
 	"/sign-in/email-otp",
 	"/sign-in/anonymous",
 	"/passkey/verify-authentication",

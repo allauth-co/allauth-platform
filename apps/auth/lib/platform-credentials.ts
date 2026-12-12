@@ -5,6 +5,9 @@ import type { AuthEnvironment } from "./configuration";
 import { projectEmailEnvironment } from "./configuration";
 import { authenticationEmail } from "./email/authentication";
 import { emailConfigured, sendAuthEmail } from "./email/send";
+import { rememberLoginMethod } from "./features/last-login-method";
+import { checkChallenge, handlePhone, phonePaths } from "./managed/phone";
+import { platformServiceScope } from "./managed/storage";
 import { createPlatformDeletionGuard } from "./platform-deletion-guard";
 import type { createPlatformSessionRevocation } from "./platform-issuer-logout";
 import {
@@ -42,6 +45,7 @@ import { createOwnedRecoveryHttp } from "./projects/owned-recovery-http";
 import { createOwnedSignUpHttp } from "./projects/owned-sign-up";
 
 const postPaths = new Set([
+	...phonePaths,
 	"/sign-up/email",
 	"/is-username-available",
 	"/request-password-reset",
@@ -122,6 +126,7 @@ export function createPlatformCredentials(options: Options) {
 		...options,
 		signingSecret: options.securitySecret,
 	});
+	const managed = { store, env: options.env, scope: platformServiceScope };
 	const environment = projectEmailEnvironment(options.env);
 	const origins = new Set([issuer, ...options.trustedOrigins]);
 	const sendVerification = platformVerificationMail(
@@ -200,6 +205,10 @@ export function createPlatformCredentials(options: Options) {
 			))
 		)
 			return blocked();
+		if (signup) {
+			const failure = await checkChallenge(managed, request, "register");
+			if (failure) return failure;
+		}
 		return { allowed: true as const, retryAfter: 0 };
 	}
 
@@ -408,11 +417,19 @@ export function createPlatformCredentials(options: Options) {
 					persistent ? policy.sessionExpiresInSeconds : undefined,
 				),
 			);
+			rememberLoginMethod(
+				headers,
+				"better-auth.",
+				path,
+				issuer.startsWith("https:"),
+			);
 			if (callback)
 				return accountLinkRedirect(new URL(callback, issuer), headers);
 			if (path === "/verify-email")
 				return accountLinkJson({ status: true, user: null }, 200, headers);
 			const value = projectUserResponse(user);
+			if (path === "/sign-in/phone-number")
+				return accountLinkJson({ user: value }, 200, headers);
 			if (path === "/magic-link/verify") {
 				const live = await store.session(token, 0, client);
 				return accountLinkJson(
@@ -505,6 +522,29 @@ export function createPlatformCredentials(options: Options) {
 			},
 		};
 		async function handle() {
+			if (phonePaths.has(path)) {
+				if (!origin) return forbidden();
+				if (
+					(path === "/phone-number/send-otp" ||
+						path === "/sign-in/phone-number") &&
+					(await store.transaction((tx) =>
+						security.admit(tx, request, {
+							message: path === "/phone-number/send-otp",
+						}),
+					))
+				)
+					return blocked();
+				return handlePhone({
+					...managed,
+					request,
+					path,
+					body: await options.readBody(request),
+					signingSecret: options.securitySecret,
+					trustedIP: security.trustedIP(request),
+					current: (tx) => current(request, tx),
+					finish: (tx, id) => finish(tx, id, path),
+				});
+			}
 			if (path === "/sign-up/email" || path === "/is-username-available") {
 				return createOwnedSignUpHttp({
 					...shared,

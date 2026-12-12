@@ -40,6 +40,7 @@ import {
 	isOrganizationRoleRoute,
 	organizationRoleRoutes,
 } from "./owned-project-organization-roles";
+import type { InvitationRecord } from "./owned-project-organization-store";
 import { projectOrganizations } from "./owned-project-organization-store";
 import {
 	handleProjectOrganizationTeam,
@@ -150,6 +151,7 @@ const routeMethods = {
 	"/organization/has-permission": "POST",
 	"/organization/invite-member": "POST",
 	"/organization/cancel-invitation": "POST",
+	"/organization/join-managed": "POST",
 } as const;
 
 type RoutePath = keyof typeof routeMethods;
@@ -212,7 +214,12 @@ function missingInvitation(operation: "read" | "accept" | "reject" | "cancel") {
 type RealmOrganizations = ReturnType<typeof projectOrganizations>;
 type RouteResult =
 	| Response
-	| { response: Response; notification: OwnedProjectInvitationNotification };
+	| {
+			response: Response;
+			notification: OwnedProjectInvitationNotification & {
+				invitation: InvitationRecord;
+			};
+	  };
 
 const memberMissing = () =>
 	failure(400, "MEMBER_NOT_FOUND", "Member not found");
@@ -225,6 +232,47 @@ const alreadyMember = () =>
 		"User is already a member of this organization",
 	);
 const teamMissing = () => failure(400, "TEAM_NOT_FOUND", "Team not found");
+const managedRestricted = () =>
+	failure(
+		403,
+		"MANAGED_ORGANIZATION",
+		"Manage this organization through the application.",
+	);
+
+async function nativeManagedActionTarget(
+	path: RoutePath,
+	input: unknown,
+	session: ProjectSession,
+	client: PoolClient,
+) {
+	const direct = auditField(input, "organizationId");
+	if (path === "/organization/cancel-invitation") {
+		const invitationId = auditField(input, "invitationId");
+		return (
+			invitationId &&
+			(await projectOrganizations(client).invitation(invitationId))
+				?.organizationId
+		);
+	}
+	if (path === "/organization/list-team-members") {
+		const teamId = auditField(input, "teamId") || session.activeTeamId;
+		const result =
+			teamId &&
+			(await client.query<{ organizationId: string }>(
+				'SELECT "organizationId" FROM "team" WHERE id = $1',
+				[teamId],
+			));
+		return result ? result.rows[0]?.organizationId : undefined;
+	}
+	if (path === "/organization/update-team")
+		return (
+			auditField(
+				(input as { data?: unknown } | null)?.data,
+				"organizationId",
+			) || session.activeOrganizationId
+		);
+	return direct || session.activeOrganizationId;
+}
 
 async function checkPermission(
 	realm: RealmOrganizations,
@@ -253,16 +301,22 @@ async function checkPermission(
 	});
 }
 
-async function issueInvitation(
+type InvitationActor = {
+	user: Pick<ProjectUser, "id" | "name" | "email">;
+	session?: Pick<ProjectSession, "activeOrganizationId">;
+};
+
+/** Issue or renew an invitation inside the caller's realm transaction. Send email after commit. */
+export async function issueInvitation(
 	realm: RealmOrganizations,
 	input: unknown,
-	principal: OrganizationSession,
+	principal: InvitationActor,
 ): Promise<RouteResult> {
 	const parsed = inviteInput.safeParse(input);
 	if (!parsed.success) return invalidBody();
 	const body = parsed.data;
 	const organizationId =
-		body.organizationId || principal.session.activeOrganizationId;
+		body.organizationId || principal.session?.activeOrganizationId;
 	if (!organizationId) return organizationMissing();
 	const email = body.email.toLowerCase();
 	if (!z.email().safeParse(email).success)
@@ -356,10 +410,11 @@ async function issueInvitation(
 	};
 }
 
-async function cancelInvitation(
+/** Cancel a pending invitation after checking the inviter's current organization permissions. */
+export async function cancelInvitation(
 	realm: RealmOrganizations,
 	input: unknown,
-	principal: OrganizationSession,
+	principal: InvitationActor,
 ) {
 	const body = invitationBody.safeParse(input);
 	if (!body.success) return invalidBody();
@@ -533,7 +588,9 @@ export function createOwnedProjectOrganizationHttp(
 				mutation &&
 				(isOrganizationLifecycleRoute(path) ||
 					isOrganizationRoleRoute(path) ||
-					isOrganizationTeamRoute(path))
+					isOrganizationTeamRoute(path) ||
+					path === "/organization/accept-invitation" ||
+					path === "/organization/join-managed")
 					? <T>(work: (client: PoolClient) => Promise<T>) =>
 							retryProjectOrganizationTransaction(() => store.transaction(work))
 					: store.transaction;
@@ -569,6 +626,28 @@ export function createOwnedProjectOrganizationHttp(
 				const realm = projectOrganizations(client);
 				const { user, session } = principal;
 				if (captureActivity && !user.isAnonymous) activitySession = session;
+				if (
+					(isOrganizationLifecycleRoute(path) &&
+						path !== "/organization/leave") ||
+					isOrganizationRoleRoute(path) ||
+					(isOrganizationTeamRoute(path) &&
+						path !== "/organization/list-user-teams") ||
+					path === "/organization/invite-member" ||
+					path === "/organization/cancel-invitation" ||
+					path === "/organization/list-invitations" ||
+					path === "/organization/has-permission"
+				) {
+					const target = await nativeManagedActionTarget(
+						path,
+						input,
+						session,
+						client,
+					);
+					if (target && (await realm.managedPolicy(target)))
+						return path === "/organization/has-permission"
+							? json({ error: null, success: false })
+							: managedRestricted();
+				}
 				if (isOrganizationLifecycleRoute(path))
 					return handleOrganizationLifecycle(path, realm, principal, input);
 				if (isOrganizationRoleRoute(path))
@@ -590,6 +669,58 @@ export function createOwnedProjectOrganizationHttp(
 					);
 
 				switch (path) {
+					case "/organization/join-managed": {
+						const body = z
+							.strictObject({ organizationId: requiredField })
+							.safeParse(input);
+						if (!body.success) return invalidBody();
+						if (
+							!user.emailVerified ||
+							user.isAnonymous ||
+							request.headers.has("allauth-backend-key")
+						)
+							return invitationEmailForMutation();
+						const { organizationId } = body.data;
+						if (!(await realm.organization(organizationId, "id", "write")))
+							return organizationMissing();
+						const policy = await realm.managedPolicy(organizationId);
+						if (!policy) return organizationMissing();
+						const existing = await realm.member(user.id, organizationId, true);
+						if (existing) {
+							const { user: _actor, ...member } = existing;
+							return json({ member });
+						}
+						if (policy !== "open") return managedRestricted();
+						const excluded = await client.query(
+							'SELECT 1 FROM "allauthManagedOrganizationExclusion" WHERE "organizationId" = $1 AND "userId" = $2',
+							[organizationId, user.id],
+						);
+						if (excluded.rowCount) return managedRestricted();
+						await realm.lockMemberBudget(organizationId);
+						const limit = options.membershipLimit
+							? await options.membershipLimit(client)
+							: 100;
+						if (
+							limit !== null &&
+							(await realm.memberCount(organizationId)) >= limit
+						)
+							return membershipLimitReached();
+						await realm.allowManagedWrite(organizationId);
+						const member = await realm.insertMember(
+							organizationId,
+							user.id,
+							"member",
+						);
+						await store.recordEvent(client, {
+							type: "organization.member.added",
+							outcome: "success",
+							actorId: user.id,
+							userId: user.id,
+							organizationId,
+							targetId: member.id,
+						});
+						return json({ member });
+					}
 					case "/organization/has-permission":
 						return checkPermission(realm, input, principal);
 					case "/organization/invite-member":
@@ -678,6 +809,13 @@ export function createOwnedProjectOrganizationHttp(
 						}
 						if (path === "/organization/get-organization")
 							return json(organization);
+						if (await realm.managedPolicy(organization.id))
+							return json({
+								...organization,
+								members: [],
+								invitations: [],
+								teams: [],
+							});
 						return json(
 							await realm.full(organization, query.data.membersLimit || 100),
 						);
@@ -705,6 +843,12 @@ export function createOwnedProjectOrganizationHttp(
 						if (!selected) return noActiveOrganization();
 						const actor = await realm.member(user.id, selected, true);
 						if (!actor) return scopedMembershipRequired();
+						if (
+							userId &&
+							userId !== user.id &&
+							(await realm.managedPolicy(selected))
+						)
+							return managedRestricted();
 						const subject =
 							userId && userId !== user.id
 								? await realm.member(userId, selected)
@@ -847,6 +991,23 @@ export function createOwnedProjectOrganizationHttp(
 								member: null,
 							});
 						if (!invitation.role) return missingInvitation("accept");
+						const managed = await realm.managedPolicy(
+							invitation.organizationId,
+						);
+						if (managed) {
+							const invitedBy = await realm.member(
+								invitation.inviterId,
+								invitation.organizationId,
+								true,
+							);
+							const roles = invitedBy?.role.split(",") ?? [];
+							if (
+								!["member", "admin"].includes(invitation.role) ||
+								(!roles.includes("owner") &&
+									(invitation.role !== "member" || !roles.includes("admin")))
+							)
+								return managedRestricted();
+						}
 						const invitedTeams = invitation.teamId
 							? invitation.teamId.split(",")
 							: [];
@@ -869,6 +1030,8 @@ export function createOwnedProjectOrganizationHttp(
 							return alreadyMember();
 						for (const teamId of teamIds)
 							await realm.addTeamMember(teamId, user.id);
+						if (managed)
+							await realm.allowManagedWrite(invitation.organizationId);
 						const member = await realm.insertMember(
 							invitation.organizationId,
 							user.id,
@@ -879,6 +1042,11 @@ export function createOwnedProjectOrganizationHttp(
 							"accepted",
 						);
 						if (!accepted) throw missingInvitation("accept");
+						if (managed)
+							await client.query(
+								'DELETE FROM "allauthManagedOrganizationExclusion" WHERE "organizationId" = $1 AND "userId" = $2',
+								[invitation.organizationId, user.id],
+							);
 						const activeTeam =
 							invitedTeams.length === 1 ? invitedTeams[0] : undefined;
 						if (

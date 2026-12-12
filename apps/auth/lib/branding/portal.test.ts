@@ -22,6 +22,11 @@ vi.mock("../domains/hosting", () => ({
 	withPortalHeadersEngine: mocks.withHeaders,
 	withPortalAuthDispatch: mocks.withRequest,
 }));
+vi.mock("../projects/registry", () => ({ projectRegistryPool: () => ({}) }));
+vi.mock("../managed/oauth-storage", () => ({
+	readOAuth: async () => ({ policy: { popup: false } }),
+}));
+vi.mock("../managed/storage", () => ({ publicServiceFlags: async () => ({}) }));
 vi.mock("../auth-policy/storage", () => ({
 	readAuthPolicy: async () => ({ policy: defaultAuthPolicy }),
 }));

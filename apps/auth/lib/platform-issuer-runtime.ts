@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Pool } from "pg";
 import type { AuthEnvironment } from "./configuration";
 import { setting } from "./configuration";
+import { closeDeliveryPool } from "./managed/delivery";
 import { createPlatformIssuer } from "./platform-issuer";
 import type { PlatformIssuerWriterState } from "./platform-issuer-writer-lease";
 import {
@@ -35,7 +36,11 @@ export async function closePlatformIssuerRuntime() {
 	const candidate = candidateEntry;
 	admissionPool = undefined;
 	candidateEntry = undefined;
-	await Promise.all([admission?.end(), candidate?.pool.end()]);
+	await Promise.all([
+		admission?.end(),
+		candidate?.pool.end(),
+		closeDeliveryPool(),
+	]);
 }
 
 /** Keep the same admitted writer through the native credential and issuer callbacks. */

@@ -388,6 +388,36 @@ it("offers only sign-in after an expired reset when new reset email is unavailab
 	expect(requests).not.toHaveBeenCalled();
 });
 
+it("offers the configured OpenID Connect provider on the hosted sign-in form", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	vi.stubGlobal("fetch", async () =>
+		Response.json({
+			emailPassword: true,
+			google: false,
+			organizations: true,
+			twoFactor: true,
+			oauthPopup: true,
+			oidcLabel: "Acme",
+		}),
+	);
+	native.social.mockResolvedValue({
+		data: { redirect: true, url: "https://issuer.example/authorize" },
+		error: null,
+	});
+	const container = await renderHostedAuth("signIn");
+	expect(container.textContent).toContain(
+		"Open provider sign-in in a new window",
+	);
+	const provider = [...container.querySelectorAll("button")].find(
+		(item) => item.textContent === "Continue with Acme",
+	);
+	await act(async () => provider!.click());
+	expect(native.social).toHaveBeenCalledWith({
+		provider: "allauth_oidc",
+		callbackURL: "https://accounts.customer.example" + destination,
+	});
+});
+
 it("renders the project branding and sends the existing AllAuth broker the exact same-origin return", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	const configuration = vi.fn(async () =>
@@ -957,6 +987,10 @@ it.each([
 	expect(container.querySelector('[role="status"]')?.textContent).toContain(
 		"Check your inbox",
 	);
+	if (mode === "emailOtp")
+		expect(
+			container.querySelector<HTMLInputElement>('input[name="otp"]')?.value,
+		).toBe("");
 	if (mode === "magicLink") {
 		expect(requests).toHaveBeenCalledWith("sign-in/magic-link", {
 			email: "fixture@customer.example",

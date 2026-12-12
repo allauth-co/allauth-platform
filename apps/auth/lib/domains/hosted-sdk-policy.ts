@@ -390,6 +390,12 @@ const getEndpoints = new Set([
 	"passkey/generate-register-options",
 ]);
 const postEndpoints = new Set([
+	"phone-number/status",
+	"phone-number/send-otp",
+	"phone-number/verify",
+	"phone-number/remove",
+	"sign-in/phone-number",
+	"sdk/tenant-billing",
 	"get-session",
 	"organization/create",
 	"organization/set-active",
