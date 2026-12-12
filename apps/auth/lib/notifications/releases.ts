@@ -65,6 +65,114 @@ export const sdkReleases: readonly [
 	{
 		kind: "sdk",
 		package: "@allauth/react",
+		id: "sdk-2.3.0",
+		slug: "sdk-2-3-0",
+		version: "2.3.0",
+		title: "AllAuth React SDK 2.3.0 (@allauth/react)",
+		summary:
+			"React and Next.js add pending sign-in steps, verified email management, device controls and optional Spanish authentication forms.",
+		notes: [
+			"Handle required password changes, authenticator setup, organisation selection and optional SMS verification before opening protected pages. Phone registration requires separate proof of the number and email address.",
+			"Use the profile and trusted-device controls with a matching service. Use organization.forTab to keep the selected organisation local to one page. English remains the default and sign-in forms support Spanish or custom labels.",
+			"Upgrade the Next.js proxy alongside the browser package. Session sharing across registered HTTPS origins is opt-in and requires the same project secret on trusted servers. Earlier packages remain available.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/v2.3.0/packages/react",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable v2.3.0 release on 2026-12-12T10:54:17Z from be59800f4768b6431b2f733abe9a10316e7ae0f7. The tagged source, archive and checksum were verified together.",
+				files: [
+					"client-core.ts",
+					"next.ts",
+					"react.tsx",
+					"proxy-transport.ts",
+					"branding.ts",
+					"tenant-billing-panel.tsx",
+				],
+			},
+		],
+		sha256: "9b5799cc73ffb0f10cbb3226a15ab0f2693f02fe064cd2822bb1dcbe6357898d",
+		upgradeUrl: "https://allauth.co/sdk/quickstart#upgrade",
+		changelogUrl: "https://allauth.co/releases/sdk-2-3-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-react-2.3.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T10:54:17Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/js",
+		id: "sdk-js-1.2.0",
+		slug: "sdk-js-1-2-0",
+		version: "1.2.0",
+		title: "AllAuth JavaScript SDK 1.2.0 (@allauth/js)",
+		summary:
+			"Framework-independent clients can complete pending sign-in steps, verify contact addresses and manage trusted devices.",
+		notes: [
+			"Use sessionTasks to check what is outstanding before rendering authenticated content. Support phone registration and the separate SMS challenge only when enabled by the project.",
+			"Use organization.forTab for explicit membership reads without changing the shared session. Check permissions for each resource on your server.",
+			"Install this archive, rebuild and upgrade the same-origin proxy to the corresponding server or Next.js release. Existing browser methods remain available.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/js-v1.2.0/packages/js",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable js-v1.2.0 release on 2026-12-12T10:54:19Z from be59800f4768b6431b2f733abe9a10316e7ae0f7. The tagged source, archive and checksum were verified together.",
+				files: ["src/sdk-js/index.ts", "dist/index.js", "dist/index.d.ts"],
+			},
+		],
+		sha256: "694509c44375c89855c8e59c5e1f71ee37e16c72e930355a90c27d3ed5a98ab0",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-sdk/blob/js-v1.2.0/packages/js/README.md",
+		changelogUrl: "https://allauth.co/releases/sdk-js-1-2-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-js-1.2.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T10:54:19Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/server",
+		id: "sdk-server-1.2.0",
+		slug: "sdk-server-1-2-0",
+		version: "1.2.0",
+		title: "AllAuth Server SDK 1.2.0 (@allauth/server)",
+		summary:
+			"The server TypeScript SDK adds user grant checks for MCP servers and optional session sharing between trusted applications.",
+		notes: [
+			"Use createAllAuthMcpResource with a pre-registered OAuth client and a linked HTTPS resource. Serve discovery and verify user access on every protected call. The helper does not host the MCP transport.",
+			"Use the satellite option on the primary and receiving proxies for one project. A browser-bound, short-lived transfer code carries a signed-in user to a second origin. Revocation invalidates the shared session.",
+			"Rebuild after installing this archive. The proxy also supports new sign-in tasks, phone registration, profile email and device management routes. Keep credentials on the server.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/server-v1.2.0/packages/server",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable server-v1.2.0 release on 2026-12-12T10:54:22Z from be59800f4768b6431b2f733abe9a10316e7ae0f7. The tagged source, archive and checksum were verified together.",
+				files: ["src/sdk-server/index.ts", "dist/index.js", "dist/index.d.ts"],
+			},
+		],
+		sha256: "3d9ae5fd9103fc2f8954faf3e0443dcfb5f31a573a709669bb1a7d044011cb5a",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-sdk/blob/server-v1.2.0/packages/server/README.md",
+		changelogUrl: "https://allauth.co/releases/sdk-server-1-2-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-server-1.2.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T10:54:22Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/react",
 		id: "sdk-2.2.0",
 		slug: "sdk-2-2-0",
 		version: "2.2.0",
@@ -97,7 +205,7 @@ export const sdkReleases: readonly [
 		upgradeUrl: "https://allauth.co/sdk/quickstart#upgrade",
 		changelogUrl: "https://allauth.co/releases/sdk-2-2-0",
 		downloadUrl: "https://allauth.co/sdk/allauth-react-2.2.0.tgz",
-		announce: true,
+		announce: false,
 		dateConfidence: "known",
 		compatibility: "backward-compatible",
 		publishedAt: "2026-12-12T10:16:01Z",
@@ -131,7 +239,7 @@ export const sdkReleases: readonly [
 			"https://github.com/allauth-co/allauth-sdk/blob/js-v1.1.0/packages/js/README.md",
 		changelogUrl: "https://allauth.co/releases/sdk-js-1-1-0",
 		downloadUrl: "https://allauth.co/sdk/allauth-js-1.1.0.tgz",
-		announce: true,
+		announce: false,
 		dateConfidence: "known",
 		compatibility: "backward-compatible",
 		publishedAt: "2026-12-12T10:16:00Z",
@@ -165,7 +273,7 @@ export const sdkReleases: readonly [
 			"https://github.com/allauth-co/allauth-sdk/blob/server-v1.1.0/packages/server/README.md",
 		changelogUrl: "https://allauth.co/releases/sdk-server-1-1-0",
 		downloadUrl: "https://allauth.co/sdk/allauth-server-1.1.0.tgz",
-		announce: true,
+		announce: false,
 		dateConfidence: "known",
 		compatibility: "backward-compatible",
 		publishedAt: "2026-12-12T10:16:09Z",
