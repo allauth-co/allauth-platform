@@ -127,6 +127,7 @@ import {
 import { createOwnedProjectRealmAdminMutations } from "./owned-project-realm-admin-mutations";
 import { createOwnedProjectRealmAdminRead } from "./owned-project-realm-admin-read";
 import { createOwnedProjectRealmImpersonation } from "./owned-project-realm-impersonation";
+import { createProjectReauthentication } from "./owned-project-reauthentication";
 import {
 	createOwnedProjectSCIMDiscovery,
 	ownedSCIMError,
@@ -4113,6 +4114,22 @@ export function createOwnedProjectEngine(
 		});
 	}
 
+	const reauthentication =
+		!platformAuthority &&
+		createProjectReauthentication({
+			policy,
+			schema: options.project.schemaName,
+			prefix,
+			secret: options.signingSecret,
+			securitySecret,
+			store,
+			mfa,
+			security,
+			read: currentSession,
+			admit: factorAdmission,
+			readBody: requestBody,
+			writeCookie,
+		});
 	async function requireRecentSignIn(headers: Headers, path: string) {
 		const seconds = accountSecurity?.reverificationSeconds;
 		if (
@@ -4134,12 +4151,12 @@ export function createOwnedProjectEngine(
 		if (cookie && bearer && cookie !== bearer) return forbidden();
 		const current = await eligibleSession(bearer ?? cookie);
 		if (!current) return null;
-		const elapsed = Date.now() - Date.parse(current.session.createdAt);
-		if (elapsed >= 0 && elapsed < seconds * 1000) return null;
+		if (reauthentication && reauthentication.fresh(headers, current))
+			return null;
 		return failure(
 			403,
 			"REVERIFICATION_REQUIRED",
-			"Sign in again before changing your account security.",
+			"Confirm your identity under Account security or sign in again before continuing.",
 		);
 	}
 
@@ -4153,6 +4170,17 @@ export function createOwnedProjectEngine(
 		const path = url.pathname.slice(options.basePath.length);
 		const denied = await requireRecentSignIn(request.headers, path);
 		if (denied) return denied;
+		if (
+			reauthentication &&
+			[
+				"/session/devices",
+				"/session/forget-device",
+				"/session/reverify",
+			].includes(path)
+		) {
+			if (!trustedRequest(request.headers, true)) return forbidden();
+			return reauthentication.dispatch(request, path);
+		}
 		if (tasks && path.startsWith("/session-tasks/")) {
 			if (!trustedRequest(request.headers, true)) return forbidden();
 			return tasks.dispatch(request, path);

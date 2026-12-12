@@ -2,6 +2,9 @@ import { authError } from "@/sdk/helpers";
 import { hostedSdkBasePath } from "./hosted-sdk-policy";
 
 type AccountEndpoint =
+	| "session/devices"
+	| "session/reverify"
+	| "session/forget-device"
 	| "agent/tasks"
 	| "agent/tasks/decide"
 	| "agent/tasks/revoke"

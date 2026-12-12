@@ -3,13 +3,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { hash } from "bcryptjs";
 import { getTestInstance } from "better-auth/test";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccountSecurity, AuthPolicy } from "../auth-policy/policy";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { productionTwoFactor } from "../mfa";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { projectPostgresFixture } from "../testing/project-postgres-fixture";
-import { openLegacyMfaRecord } from "./legacy-mfa-record";
+import { openLegacyMfaRecord, sealLegacyMfaRecord } from "./legacy-mfa-record";
 import {
 	createOwnedProjectEmailOtpProof,
 	projectEmailOtpIdentifier,
@@ -43,6 +43,11 @@ function cookies(response: Response) {
 
 async function sessionDocument(response: Response) {
 	return (await response.json()) as { session: ProjectSession };
+}
+async function deviceDocument(response: Response) {
+	return (await response.json()) as {
+		devices: { id: string; kind: "recognized" | "mfa"; current: boolean }[];
+	};
 }
 
 describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
@@ -261,6 +266,282 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 		);
 		expect(await proved.json()).toMatchObject({ task: "select-organization" });
 		expect(cookies(proved)).not.toContain(".session_token=");
+	});
+
+	it("binds fresh proof to the browser, account, realm, origin and session without resetting session age", async () => {
+		const { id, credentials } = await setupMember();
+		const other = "https://trusted.example";
+		const call = project(
+			{ reverificationSeconds: 300, absoluteSeconds: 3600 },
+			undefined,
+			{ trustedOrigins: [other] },
+		);
+		const first = cookies(await call("/sign-in/email", credentials));
+		const second = cookies(await call("/sign-in/email", credentials));
+		await db.query(
+			'UPDATE "session" SET "createdAt"=now()-interval \'6 minutes\' WHERE "userId"=$1',
+			[id],
+		);
+		const sessions = async () =>
+			(
+				await db.query(
+					'SELECT id,"createdAt","expiresAt","allauthAbsoluteExpiresAt" FROM "session" WHERE "userId"=$1 ORDER BY id',
+					[id],
+				)
+			).rows;
+		const original = await sessions();
+		const devices = async (cookie: string) =>
+			(await call("/session/devices", {}, cookie)).json();
+		expect(await devices(first)).toMatchObject({
+			hasMore: false,
+			reverification: { method: "password", fresh: false, seconds: 300 },
+		});
+		const denied = await call("/session/forget-device", { all: true }, first);
+		expect(await denied.json()).toMatchObject({
+			code: "REVERIFICATION_REQUIRED",
+		});
+		expect(
+			(
+				await call("/session/reverify", { password }, first, {
+					origin: "https://bad.example",
+				})
+			).status,
+		).toBe(403);
+		expect(
+			(
+				await call("/session/reverify", { password }, first, {
+					authorization: "Bearer fixture",
+				})
+			).status,
+		).toBe(403);
+		expect((await call("/session/reverify", { password })).status).toBe(401);
+		expect(
+			(await call("/session/reverify", { password: "invalid" }, first)).status,
+		).toBe(403);
+		const verified = await call("/session/reverify", { password }, first);
+		expect(await verified.json()).toMatchObject({
+			verified: true,
+			expiresAt: expect.any(String),
+		});
+		expect(verified.headers.get("set-cookie")).toContain("HttpOnly");
+		const proof = cookies(verified);
+		expect(proof).toContain(".reverified=");
+		expect(proof).not.toContain(".session_token=");
+		const current = first + "; " + proof;
+		expect(await devices(current)).toMatchObject({
+			reverification: { fresh: true },
+		});
+		const deniedChange = async (cookie: string, source = origin) =>
+			(await call("/api-key/create", {}, cookie, { origin: source })).json();
+		expect(await deniedChange(first)).toMatchObject({
+			code: "REVERIFICATION_REQUIRED",
+		});
+		expect(await deniedChange(current)).not.toMatchObject({
+			code: "REVERIFICATION_REQUIRED",
+		});
+		expect(await deniedChange(current + "x")).toMatchObject({
+			code: "REVERIFICATION_REQUIRED",
+		});
+		expect(await deniedChange(current, other)).toMatchObject({
+			code: "REVERIFICATION_REQUIRED",
+		});
+		expect(await deniedChange(second + "; " + proof)).toMatchObject({
+			code: "REVERIFICATION_REQUIRED",
+		});
+		expect(await sessions()).toEqual(original);
+		const afterExpiry = Date.now() + 301000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(afterExpiry);
+		try {
+			expect(await deniedChange(current)).toMatchObject({
+				code: "REVERIFICATION_REQUIRED",
+			});
+		} finally {
+			clock.mockRestore();
+		}
+		await db.query(
+			'UPDATE "session" SET "impersonatedBy"=\'support\' WHERE "userId"=$1',
+			[id],
+		);
+		expect((await call("/session/devices", {}, current)).status).toBe(401);
+		expect(
+			(await call("/session/reverify", { password }, current)).status,
+		).toBe(401);
+	});
+
+	it("shares account lockout between password verification and sign-in, and requires managed accounts to sign in again", async () => {
+		const { id, credentials } = await setupMember();
+		const call = project({ passwordLockout: lockout });
+		const active = cookies(await call("/sign-in/email", credentials));
+		for (let index = 0; index < 3; index++) {
+			expect(
+				(await call("/session/reverify", { password: "wrong" }, active)).status,
+			).toBe(403);
+		}
+		expect((await call("/session/reverify", { password }, active)).status).toBe(
+			403,
+		);
+		expect((await call("/sign-in/email", credentials)).status).toBe(401);
+		expect(
+			(
+				await db.query(
+					`SELECT type FROM "allauthEvent" WHERE type='security.account-locked' AND "userId"=$1`,
+					[id],
+				)
+			).rowCount,
+		).toBe(1);
+		await db.query(
+			`UPDATE "allauthSecurityCounter" SET "blockedUntil"=now()-interval '1 second' WHERE scope='fail-account'`,
+		);
+		expect((await call("/session/reverify", { password }, active)).status).toBe(
+			200,
+		);
+		await db.query('UPDATE "user" SET "directoryManaged"=true WHERE id=$1', [
+			id,
+		]);
+		expect(
+			await (await call("/session/reverify", { password }, active)).json(),
+		).toMatchObject({ code: "SIGN_IN_REQUIRED" });
+	});
+
+	it("requires fresh MFA even on a remembered browser and revokes trust without ending sessions", async () => {
+		const { id, credentials } = await setupMember();
+		const call = project({ reverificationSeconds: 60 });
+		const key = "disposable-totp-session-security";
+		await db.query('UPDATE "user" SET "twoFactorEnabled"=true WHERE id=$1', [
+			id,
+		]);
+		await db.query(
+			'INSERT INTO "twoFactor"(id,"userId",secret,"backupCodes",verified) VALUES ($1,$1,$2,$3,true)',
+			[
+				id,
+				sealLegacyMfaRecord(key, { secret }),
+				sealLegacyMfaRecord('["abcde-fghij"]', { secret }),
+			],
+		);
+		const native = await getTestInstance(
+			{ plugins: [productionTwoFactor(origin)], logger: { disabled: true } },
+			{ disableTestUser: true },
+		);
+		const pending = cookies(await call("/sign-in/email", credentials));
+		const active = cookies(
+			await call(
+				"/two-factor/verify-backup-code",
+				{ code: "abcde-fghij", trustDevice: true },
+				pending,
+			),
+		);
+		expect(active).toContain(".trust_device=");
+		await db.query(
+			'UPDATE "session" SET "createdAt"=now()-interval \'2 minutes\' WHERE "userId"=$1',
+			[id],
+		);
+		const listing = await deviceDocument(
+			await call("/session/devices", {}, active),
+		);
+		expect(listing).toMatchObject({
+			reverification: { method: "password-totp", fresh: false },
+		});
+		expect(listing.devices).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "mfa", current: true }),
+				expect.objectContaining({ kind: "recognized", current: true }),
+			]),
+		);
+		expect(JSON.stringify(listing)).not.toMatch(
+			/deviceHash|identifier|trust-device-|secret|token/,
+		);
+		const verify = (code?: string) =>
+			call("/session/reverify", { password, code }, active);
+		expect((await verify()).status).toBe(403);
+		const code = (await native.auth.api.generateTOTP({ body: { secret: key } }))
+			.code;
+		const attempts = await Promise.all([verify(code), verify(code)]);
+		expect(attempts.map((attempt) => attempt.status).sort()).toEqual([
+			200, 403,
+		]);
+		const browser =
+			active + "; " + cookies(attempts.find((attempt) => attempt.ok)!);
+		const trust = listing.devices.find((device) => device.kind === "mfa")!;
+		const revoke = await call(
+			"/session/forget-device",
+			{ id: trust.id, kind: "mfa" },
+			browser,
+		);
+		expect(await revoke.json()).toEqual({ forgotten: 1 });
+		expect(revoke.headers.get("set-cookie")).toContain(".trust_device=;");
+		expect(
+			(await deviceDocument(await call("/session/devices", {}, browser)))
+				.devices,
+		).toHaveLength(1);
+		expect(
+			await (await call("/get-session", undefined, active)).json(),
+		).toMatchObject({ user: { id } });
+		expect(
+			await (await call("/sign-in/email", credentials, active)).json(),
+		).toMatchObject({ twoFactorRedirect: true });
+	});
+
+	it("scopes recognition and deletion to the account and preserves a required sign-in for non-password accounts", async () => {
+		const { id, credentials } = await setupMember();
+		const call = project();
+		const first = cookies(await call("/sign-in/email", credentials));
+		const second = cookies(await call("/sign-in/email", credentials));
+		const foreign = cookies(await call("/sign-in/email", login));
+		const pages = async (cookie: string) =>
+			(await deviceDocument(await call("/session/devices", {}, cookie)))
+				.devices;
+		const initial = await pages(first);
+		expect(initial).toHaveLength(2);
+		expect(initial[0]!.current).toBe(true);
+		const target = { id: initial[0]!.id, kind: "recognized" };
+		expect(
+			await (await call("/session/forget-device", target, foreign)).json(),
+		).toEqual({ forgotten: 0 });
+		expect(await pages(first)).toEqual(initial);
+		expect(
+			await (await call("/session/forget-device", target, second)).json(),
+		).toEqual({ forgotten: 1 });
+		const protectedCall = project({ verifyNewDevices: true });
+		expect(
+			await (await protectedCall("/sign-in/email", credentials, first)).json(),
+		).toMatchObject({ code: "NEW_DEVICE_VERIFICATION_REQUIRED" });
+		expect(
+			await (
+				await call("/session/forget-device", { all: true }, second)
+			).json(),
+		).toEqual({ forgotten: 1 });
+		expect(await pages(second)).toHaveLength(0);
+		expect((await pages(foreign)).length).toBeGreaterThan(0);
+		await db.query('DELETE FROM "account" WHERE "userId"=$1', [id]);
+		expect(
+			await (await call("/session/devices", {}, first)).json(),
+		).toMatchObject({ reverification: { method: "sign-in" } });
+		expect(
+			await (await call("/session/reverify", { password }, first)).json(),
+		).toMatchObject({ code: "SIGN_IN_REQUIRED" });
+	});
+
+	/** @see ../../../../docs/content/docs/integrations/allauth-account-security.mdx */
+	it("does not restore a forgotten browser cookie when its owner next signs in", async () => {
+		const { credentials } = await setupMember();
+		const call = project();
+		const first = cookies(await call("/sign-in/email", credentials));
+		const recognized = first
+			.split("; ")
+			.find((cookie) => cookie.includes(".control_device="))!;
+		await call("/session/forget-device", { all: true }, first);
+		const second = cookies(
+			await call("/sign-in/email", credentials, recognized),
+		);
+		expect(second).toContain(".control_device=");
+		expect(second).not.toContain(recognized);
+		const strict = project({ verifyNewDevices: true });
+		expect(
+			(await strict("/sign-in/email", credentials, recognized)).status,
+		).toBe(403);
+		expect((await strict("/sign-in/email", credentials, second)).status).toBe(
+			200,
+		);
 	});
 
 	it("cancels, replaces, expires and invalidates pending member proofs", async () => {
@@ -563,7 +844,7 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 		expect((await call("/sign-in/email", login)).status).toBe(200);
 		expect(await state()).toEqual([]);
 		const { rows } = await db.query(
-			`SELECT type FROM "allauthEvent" WHERE type='security.account-locked'`,
+			`SELECT type FROM "allauthEvent" WHERE type='security.account-locked' AND "userId"='owner'`,
 		);
 		expect(rows).toHaveLength(1);
 	});

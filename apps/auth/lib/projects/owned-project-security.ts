@@ -297,17 +297,40 @@ export function createOwnedProjectSecurity(options: SecurityOptions) {
 		});
 	}
 
+	const retiredDeviceKey = (userId: string, hash: string) =>
+		securitySubject(options.secret, "retired-device", userId + "\0" + hash);
+
+	// Remember a revoked digest only for the cookie lifetime. A fresh login must
+	// never give a copy of a remotely forgotten cookie its old trust back.
+	async function retireDevices(
+		client: SecurityDatabase,
+		userId: string,
+		hashes: string[],
+	) {
+		if (!hashes.length) return;
+		const keys = await Promise.all(
+			hashes.map((hash) => retiredDeviceKey(userId, hash)),
+		);
+		await client.query(
+			`INSERT INTO "allauthSecurityCounter" (key,scope,count,"windowStartedAt","blockedUntil","updatedAt")
+			SELECT key,'retired-device',1,statement_timestamp(),statement_timestamp()+interval '180 days',statement_timestamp()
+			FROM unnest($1::text[]) AS retired(key) ON CONFLICT (key) DO UPDATE SET
+			"blockedUntil"=EXCLUDED."blockedUntil","updatedAt"=EXCLUDED."updatedAt"`,
+			[keys],
+		);
+	}
+
 	async function registerDevice(
 		client: SecurityDatabase,
 		request: Request,
 		userId: string,
 		cookie: string | null,
 	) {
-		const token =
+		let token =
 			cookie && /^[a-f\d]{64}$/.test(cookie)
 				? cookie
 				: randomBytes(32).toString("hex");
-		const hash = await securitySubject(options.secret, "device", token);
+		let hash = await securitySubject(options.secret, "device", token);
 		await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
 			`allauth-device:${userId}`,
 		]);
@@ -317,6 +340,18 @@ export function createOwnedProjectSecurity(options: SecurityOptions) {
 			[userId, hash],
 		);
 		if (updated.rowCount) return { token, notify: false };
+		if (
+			cookie &&
+			(
+				await client.query(
+					`SELECT 1 FROM "allauthSecurityCounter" WHERE key=$1 AND "blockedUntil">statement_timestamp()`,
+					[await retiredDeviceKey(userId, hash)],
+				)
+			).rowCount
+		) {
+			token = randomBytes(32).toString("hex");
+			hash = await securitySubject(options.secret, "device", token);
+		}
 		const previous = await client.query(
 			`SELECT 1 FROM "allauthKnownDevice" WHERE "userId" = $1 LIMIT 1`,
 			[userId],
@@ -482,6 +517,7 @@ export function createOwnedProjectSecurity(options: SecurityOptions) {
 		},
 		failed,
 		registerDevice,
+		retireDevices,
 		trustedIP,
 		async denySession(
 			client: SecurityDatabase,

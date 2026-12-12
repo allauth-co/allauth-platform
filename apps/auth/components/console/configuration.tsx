@@ -943,7 +943,7 @@ function AccountControls({
 						[
 							"reverificationSeconds",
 							"Recent sign-in",
-							"Ask users to sign in again before sensitive changes such as password, email, passkey and MFA updates.",
+							"Confirm identity before sensitive changes. Password users can verify in place with their password and an authenticator code if enrolled. Others must sign in again.",
 							60,
 							86400,
 							300,
