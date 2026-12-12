@@ -202,5 +202,8 @@ export async function dropEmptyApplicationRealm(
 	await client.query(
 		`DROP FUNCTION ${triggers.map((name) => `${qualify(name)}()`).join(", ")} RESTRICT`,
 	);
+	await client.query(
+		`DROP FUNCTION ${qualify("allauth_operator_event_type")}(text) RESTRICT`,
+	);
 	await client.query(`DROP SCHEMA "${schema}" RESTRICT`);
 }

@@ -1,0 +1,62 @@
+---
+title: AllAuth read-only reports and audit forwarding
+description: Share aggregate analytics and redacted audit events by environment. Forward redacted events to a dedicated signed webhook.
+---
+
+## Share a report
+
+New workspace members have no report access. Owners and administrators keep their existing management access. Use a regular member role to delegate reporting without granting write privileges.
+
+1. Open **Workspaces**, choose your workspace and open **Team**. Invite the viewer as a **Member** if needed. Wait for the invitation to be accepted.
+2. Under **Read-only reports**, choose one application environment and one member. Development and Production have separate permissions.
+3. Select **Authentication analytics**, **Redacted audit events** or both. Choose **Save report permissions**.
+4. The member opens **Workspace summary** for the same workspace and chooses the shared report under **Read-only reports**. Use **Close report** to leave it.
+
+Clear both checkboxes and save to revoke access. Changing a member’s role or removing their membership clears previous grants. A new invitation does not restore them. AllAuth checks current access on each report request. A screen already open refreshes once a minute. The protected platform workspace does not support delegation.
+
+### What a viewer can see
+
+| Grant | Visible information |
+| --- | --- |
+| Authentication analytics | Aggregate user or organization statistics for 7, 30 or 90 UTC days, including active, new and retained counts. The API also supplies collection coverage and aggregate user sign-in traffic. |
+| Redacted audit events | Event time, normalized action and outcome, newest first. The environment’s current log retention limit applies immediately. |
+
+Analytics can show incomplete coverage when collection began during a reporting period. [Authentication activity](./allauth-authentication-analytics) has a separate history from audit events. The delegated reports exclude user profiles, individual activity calendars, billing, credentials, raw events and application settings. An audit grant cannot create or change forwarding destinations.
+
+## Forward redacted audit events
+
+A manager can configure a receiver independently of the report grants. In the intended environment, open **Webhooks**. Use a dedicated public HTTPS destination, select **Forward redacted audit events only**, then choose **Add endpoint**. Save the displayed signing secret on the receiver’s server. Use separate endpoints and secrets for each environment.
+
+Only new events from that environment enter the queue. The selector `audit.redacted` must be the sole subscription on the endpoint. Ordinary identity subscriptions remain independent and may include profile details. Review any existing endpoints that also deliver to your receiver.
+
+The queue stores a one-way environment-specific event reference, a normalized action, an outcome and a timestamp. Known actions such as `auth.sign-in` and `user.created` retain their name. Other actions become categories such as `organization.event` or `other.event`. Actor, user, organization, client and target identifiers, profile fields, IP addresses, user agents and event metadata are omitted. A typical delivery looks like this.
+
+```json
+{
+  "id": "031b2307376c6bd091f893be34cf0614130457fef5c81d45b891f3e248f850a1",
+  "type": "auth.sign-in",
+  "timestamp": "2026-11-18T03:45:00.000Z",
+  "data": {
+    "event": {
+      "id": "031b2307376c6bd091f893be34cf0614130457fef5c81d45b891f3e248f850a1",
+      "type": "auth.sign-in",
+      "createdAt": "2026-11-18T03:45:00.000Z",
+      "outcome": "success",
+      "metadata": {}
+    }
+  }
+}
+```
+
+Verify the Standard Webhooks signature using the exact request bytes, `webhook-id`, `webhook-timestamp`, `webhook-signature` and the saved secret. Reject stale timestamps and deduplicate accepted delivery IDs. Return a 2xx status after accepting the event. The existing webhook worker retries eligible failures up to eight times. Delivery records remain available for 30 days. Removing the endpoint also removes its queued deliveries. Retention at the receiver is managed separately.
+
+## Console API
+
+Use an authenticated, verified platform session. The path is `/api/workspaces/{workspaceId}/reports`. Bearer credentials and application sessions cannot authorize these requests.
+
+- `GET` lists visible environments. Managers also receive the current grants and revision for each assignment.
+- Same-origin `PATCH` accepts `memberId` (the workspace membership ID), `environmentId` (the project ID), `analytics`, `audit` and `revision`. For a new assignment send a null revision. For a change send the current revision from the list. A stale revision returns HTTP 409.
+- `GET ?environmentId=...&report=analytics&range=30d&entity=users` returns aggregates. Use `entity=organizations` for organization activity.
+- `GET ?environmentId=...&report=audit&offset=0` returns up to 25 events and a `more` flag. Increase the offset by 25 up to 10,000.
+
+Self-hosted installations apply migration `045-workspace-operators.sql` in the platform and each project schema. Keep the webhook worker running for external delivery. Existing subscriptions require no changes.
