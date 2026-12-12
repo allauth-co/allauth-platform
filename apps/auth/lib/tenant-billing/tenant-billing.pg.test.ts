@@ -156,6 +156,12 @@ describe.skipIf(!existsSync(fixturePath))(
 					"utf8",
 				),
 			);
+			await db.query(
+				readFileSync(
+					new URL("../../migrations/043-tenant-revenue.sql", import.meta.url),
+					"utf8",
+				),
+			);
 			vi.stubGlobal("fetch", fetchFixture);
 		}, 30000);
 

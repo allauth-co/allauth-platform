@@ -143,6 +143,7 @@ export async function projectRealmMigrations() {
 					"028-tenant-billing.sql",
 					"029-managed-services.sql",
 					"032-oauth-integrations.sql",
+					"043-tenant-revenue.sql",
 				].includes(name),
 		)
 		.sort()) {

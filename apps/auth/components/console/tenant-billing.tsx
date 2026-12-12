@@ -143,6 +143,7 @@ function SettingsForm({
 	const [secrets, changeSecrets] = useState<Secrets>({});
 	const [usageKey, changeKey] = useState<Patch["usageKey"]>("keep");
 	const [confirmProduction, confirm] = useState(false);
+	const [reporting, setReporting] = useState(!!model.revenueEnabledAt);
 	const [features, changeFeatures] = useState(settings.features.join(", "));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
@@ -189,6 +190,7 @@ function SettingsForm({
 			secrets,
 			usageKey,
 			confirmProduction,
+			revenueReporting: settings.enabled && provider === "stripe" && reporting,
 		});
 		if (!input.success) {
 			setError(
@@ -257,6 +259,7 @@ function SettingsForm({
 							});
 							changeSecrets({ dubToken: secrets.dubToken });
 							changeFeatures("");
+							setReporting(false);
 							confirm(false);
 						}}
 					>
@@ -340,6 +343,26 @@ function SettingsForm({
 										? "Webhook basic auth password"
 										: "Webhook signing secret",
 								)}
+							</>
+						)}
+						{provider === "stripe" && (
+							<>
+								<label className="flex gap-2 text-sm">
+									<input
+										type="checkbox"
+										disabled={!settings.enabled}
+										checked={settings.enabled && reporting}
+										onChange={(event) => setReporting(event.target.checked)}
+									/>
+									Report Stripe receipts and refunds
+								</label>
+								<p className={helpClass}>
+									Add invoice_payment.paid, refund.created, refund.updated and
+									refund.failed to the same webhook. Allow read access to
+									invoice payments, invoices, payment intents and refunds.
+									Reports begin when enabled. Re-enabling reporting or replacing
+									the API key starts a new reporting period.
+								</p>
 							</>
 						)}
 						{provider === "autumn" && (

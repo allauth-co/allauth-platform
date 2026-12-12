@@ -28,6 +28,30 @@ The admin endpoint `/api/admin/projects/{slug}/tenant-billing` supports authenti
 
 Disabling billing stops access and pauses new background processing for that provider. Subscriptions continue at the provider until canceled there. Existing in-flight provider calls can still finish. Removing a plan mapping stops access to that plan. Plan changes, payment details, cancellations and invoices depend on the options you enabled in the provider’s customer portal. AllAuth does not import an existing customer list or migrate subscriptions between providers.
 
+## Report Stripe subscription receipts
+
+Reporting is optional and starts off in every environment. It uses the existing Stripe integration without changing subscription access. Polar, Autumn, Creem, Commet and Chargebee show revenue as unavailable. The report excludes the AllAuth workspace’s own subscription.
+
+1. In Development, enable Stripe customer billing as described above. Use a direct Stripe account with a separate sandbox and production environment. Connect and organization event destinations are unsupported.
+2. Give the environment’s Stripe API key read access to [invoice payments](https://docs.stripe.com/api/invoice-payment/list), invoices, payment intents and [refunds](https://docs.stripe.com/api/refunds/list). Keep the access required for checkout and the portal.
+3. Add the [snapshot events](https://docs.stripe.com/api/events/types) `invoice_payment.paid`, `refund.created`, `refund.updated` and `refund.failed` to the same signed webhook. Keep the existing checkout and subscription events.
+4. In **Customer billing and conversions**, select **Report Stripe receipts and refunds** and save. A workspace owner or platform administrator can also send the top-level boolean `revenueReporting` in the settings PATCH. The response gives the UTC activation timestamp in `revenueEnabledAt`.
+5. Complete a sandbox checkout through AllAuth. On **Overview**, check the **Subscription receipts** table in test mode. Issue a partial sandbox refund and confirm the new amounts. Check delivery status in Stripe before repeating setup in Production with live credentials.
+
+### Interpret the totals
+
+The report covers all billing accounts in the selected application environment. It lists each payment currency separately. Gross is the observed amount paid toward subscription invoices, including applicable taxes. Only successful refunds reduce net receipts. Stripe’s [minor unit conventions](https://docs.stripe.com/currencies#zero-decimal) govern the display.
+
+Payments use the [invoice payment’s paid timestamp](https://docs.stripe.com/api/invoice-payment/object). Refunds use the [refund’s creation date](https://docs.stripe.com/api/refunds/object) once successful. For example, a USD 50 payment on January 31 followed by a USD 10 refund on February 1 contributes USD 50 to January and negative USD 10 to February. Changes to a refund’s status can revise earlier reports. The report excludes processing fees, disputes, exchange rates, payouts and accruals.
+
+AllAuth verifies the signature and mode, then reads the current payment and refunds from Stripe. Each payment intent must belong to one paid invoice payment for its full received amount. The invoice must carry the subscription’s AllAuth reference and match a customer in this project. Split payments across invoices, manual adjustments, external customer lists and payments without this linkage are excluded. Repeated deliveries replace the verified refund snapshot.
+
+### Check coverage
+
+Only received and reconciled events contribute. No historical import runs. Earlier dates have no coverage. Disabling billing or reporting ends the current period. Re-enabling or replacing the API key starts a new period. The previous period’s records stay in the database but are excluded from the current report.
+
+Check Stripe for missing or failed deliveries if the table is empty. After correcting permissions or configuration, resend the failed event. AllAuth withholds totals when a tracked payment cannot be refreshed, including when a single payment has more than 100 refunds. Pending refunds are counted separately and excluded from net receipts. Verify results against Stripe before using them for financial reporting.
+
 ## Let signed-in users manage subscriptions
 
 Hosted account and organization settings on the application’s accounts domain render the panel for the enabled billing scope. Embedded apps need matching browser and Next.js proxy builds that include `TenantBillingPanel`, `createTenantBillingClient` and the `sdk/tenant-billing` proxy route. These are present in the 2.1.0 source. The older 2.0.0 archive does not include them. Check the release and checksum before installing an SDK artifact.

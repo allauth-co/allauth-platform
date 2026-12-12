@@ -54,6 +54,7 @@ import {
 	SearchField,
 	StateMessage,
 } from "./common";
+import { RevenueTable } from "./revenue-history";
 
 const cohorts = [
 	"active",
@@ -166,6 +167,9 @@ export function ConsoleAnalytics({
 						void overview.refetch();
 						void cache.invalidateQueries({
 							queryKey: [...controlQueryScope(project), "retention"],
+						});
+						void cache.invalidateQueries({
+							queryKey: [...controlQueryScope(project), "revenue"],
 						});
 					}}
 				>
@@ -459,6 +463,13 @@ export function ConsoleAnalytics({
 						from={data.window.from}
 						to={data.window.to}
 					/>
+					{project && (
+						<RevenueTable
+							project={project}
+							from={data.window.from}
+							to={data.window.to}
+						/>
+					)}
 					<details className="text-xs text-muted-foreground mt-5">
 						<summary className="cursor-pointer">
 							How these metrics are measured

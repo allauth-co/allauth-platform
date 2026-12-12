@@ -8,6 +8,7 @@ import type { ActiveIntegration, Binding } from "./configuration";
 import { activate, digest, readIntegration } from "./configuration";
 import { boundedPayload } from "./payload";
 import { fields, identifier } from "./provider";
+import { reconcileRevenue } from "./revenue";
 
 const encoder = new TextEncoder();
 const equal = (actual: string, expected: string) =>
@@ -116,11 +117,8 @@ export async function receiveNotice(
 	project: Binding,
 	config: ActiveIntegration,
 ) {
-	const notice = verifiedNotice(
-		config,
-		request.headers,
-		await boundedPayload(request, 1024 * 1024),
-	);
+	const raw = await boundedPayload(request, 1024 * 1024);
+	const notice = verifiedNotice(config, request.headers, raw);
 	await db.query(
 		`WITH recorded AS (
 		INSERT INTO public."allauthTenantEvent" ("projectId",provider,id,kind,reference,"completedAt")
@@ -141,6 +139,7 @@ export async function receiveNotice(
 			config.version,
 		],
 	);
+	await reconcileRevenue(db, project, config, raw);
 	return json({ received: true });
 }
 

@@ -62,6 +62,11 @@ it("shows the six scoped provider choices and rotates a key without resending sa
 		...providers,
 	]);
 	const rotation = selects[2]!;
+	const reporting = Array.from(container.querySelectorAll("label"))
+		.find((label) => label.textContent?.includes("Report Stripe receipts"))
+		?.querySelector("input");
+	expect(reporting?.checked).toBe(false);
+	await act(async () => reporting!.click());
 	await act(async () => {
 		rotation.value = "rotate";
 		rotation.dispatchEvent(new Event("change", { bubbles: true }));
@@ -76,6 +81,7 @@ it("shows the six scoped provider choices and rotates a key without resending sa
 		usageKey: "rotate",
 		version: 7,
 		secrets: {},
+		revenueReporting: true,
 		settings: model.settings,
 	});
 	expect(container.textContent).toContain("Backend key");

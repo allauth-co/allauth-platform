@@ -38,6 +38,7 @@ try {
 					"028-tenant-billing.sql",
 					"029-managed-services.sql",
 					"032-oauth-integrations.sql",
+					"043-tenant-revenue.sql",
 				].includes(name),
 		)) {
 			const sql = readFileSync(`migrations/${name}`, "utf8");
