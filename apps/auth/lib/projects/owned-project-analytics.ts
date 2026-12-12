@@ -20,6 +20,7 @@ import type {
 	AnalyticsFilters,
 } from "../control/analytics-types";
 import { isPrimaryAuthenticationPath } from "../control/event-contract";
+import { queryRevenueHistory } from "../control/revenue-history";
 import { canonicalIP } from "../control/security-policy";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
 import type { CredentialRealm, ManagedRealm } from "./credential-realm";
@@ -179,6 +180,17 @@ export function createOwnedProjectAnalytics(options: {
 					transaction,
 				);
 				if ("report" in filters) {
+					if (filters.report === "revenue") {
+						return accountLinkJson(
+							await queryRevenueHistory(
+								transaction,
+								workspace.project === platformCredentialRealm
+									? null
+									: workspace.project.id,
+								filters,
+							),
+						);
+					}
 					const history = await queryAnalyticsHistory(transaction, filters);
 					return history
 						? accountLinkJson(history)

@@ -31,3 +31,7 @@ The cutoff is the earlier of yesterday UTC and your selected end date. **Pending
 Open **Users**, choose a non-guest account and select **Activity**. Change the range or ending date to inspect earlier dates. Select a day or move with the arrow keys to see which of the three activity sources were recorded. A filled dot indicates activity. An asterisk marks a partial day or today, a question mark identifies unavailable history and a dash marks a date before account creation.
 
 The active-day total includes only complete UTC days for this account. A partially recorded day can still show observed sources. Daily activity records survive audit log expiration. The separate event search below the calendar only searches retained audit events.
+
+## View subscription receipts
+
+An environment with [Stripe receipt reporting](./allauth-tenant-billing#report-stripe-subscription-receipts) enabled can show verified payments, successful refunds and net receipts. The selected UTC dates apply to all billing accounts in that environment. Switching the activity chart between Users and Organizations leaves this report unchanged.

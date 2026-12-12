@@ -293,6 +293,13 @@ describe.skipIf(!connection)(
 					404,
 				);
 			expect(isConsoleReadCounter("192.0.2.45|" + history)).toBe(true);
+			expect(
+				(
+					await read("report=revenue&from=2024-01-01&to=2024-02-28", {
+						project: beta,
+					})
+				)?.status,
+			).toBe(403);
 		});
 		it("keeps identical user IDs isolated and rechecks membership after a change", async () => {
 			const role = (value: string) =>

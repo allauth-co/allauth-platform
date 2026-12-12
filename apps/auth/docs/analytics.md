@@ -10,7 +10,7 @@ The console requires a current, verified administrator session. Use `/api/auth/c
 
 - `GET /api/auth/control/analytics` returns summary metrics, chart buckets, definitions and collection coverage.
 - `GET /api/auth/control/analytics/entities` returns the exact identities represented by a cohort, with bounded pagination and safe current profiles.
-- `GET /api/auth/control/analytics/history` returns a retention table or a user activity calendar. Its query parameters are described separately below.
+- `GET /api/auth/control/analytics/history` returns a retention table or a user activity calendar. The project-scoped route also supports optional Stripe receipts. Its query parameters are described separately below.
 
 Common query parameters:
 
@@ -49,7 +49,7 @@ The summary and drill-down contracts are in `lib/control/analytics-types.ts`. An
 
 ## History reports
 
-The native console history route accepts one report per request. It rejects repeated or unknown parameters, bearer credentials, expired sessions and access outside the authorized realm. Responses have `Cache-Control: no-store`. Both reports return inclusive UTC dates, the collection start, the first complete day and `through`, the earlier of yesterday and the selected end date. The response types are in `lib/control/analytics-history.ts`.
+The native console history route accepts one report per request. It rejects repeated or unknown parameters, bearer credentials, expired sessions and access outside the authorized realm. Responses have `Cache-Control: no-store`. Both authentication reports return inclusive UTC dates, the collection start, the first complete day and `through`, the earlier of yesterday and the selected end date. The response types are in `lib/control/analytics-history.ts`.
 
 - `report=retention&entity=users&from=2024-01-01&to=2024-03-31` groups registrations by Monday week, clipped to the supplied 1–186 UTC days. Both dates are required. The optional entity selects `users` (default) or `organizations`. The denominator includes inactive and later deleted registrations. Each member can count once in each independent window of days 1–7, 8–14, 22–28 and 50–56 after their own creation date. Creation day is excluded.
 - `report=user&userId=example&range=30d&end=2024-03-31` returns one day per date for an existing non-guest account. The required user ID is an exact match. The range uses the values above and defaults to `90d` when omitted. The console initially requests `30d`. The optional end date defaults to today. Missing, guest and deleted accounts return the same 404 response. No profile fields or raw event records are included.
@@ -57,6 +57,16 @@ The native console history route accepts one report per request. It rejects repe
 For each retention row, `size` is null for a creation interval with incomplete coverage or one still in progress. Each cell returns a week number and a distinct retained count. Divide by the row size only when the cell is `complete`. A cell returns null for `retained` when the creation interval predates full coverage (`unknown`), the row has no registrations (`empty`), or the last registration date in the row has yet to finish that observation week (`pending`).
 
 Calendar dates are marked `before-account`, `unknown`, `partial`, `in-progress` or `complete`. The `sources` list can include `sign-in`, `session` and `mutation` at most once each. An empty list indicates inactivity only on a complete day. Subscription status and seat counts do not establish paid amounts, so these reports include no revenue estimates.
+
+## Optional Stripe receipts
+
+Apply platform migration `043-tenant-revenue.sql` after tenant billing migration 028. Neither migration belongs in project schemas. Enable the existing Stripe customer integration and explicitly opt in with the top-level `revenueReporting` flag. Subscribe the existing signed webhook to `invoice_payment.paid`, `refund.created`, `refund.updated` and `refund.failed`. Allow reads of invoice payments, invoices, payment intents and refunds. See the [operator setup guide](../../../docs/content/docs/integrations/allauth-tenant-billing.mdx#report-stripe-subscription-receipts).
+
+Call `GET /api/projects/{slug}/auth/control/analytics/history?report=revenue&from=2024-01-01&to=2024-01-31` using the selected project’s verified administrator session. The UTC interval includes both dates and permits 1–186 days. The project, live mode and activation period come from the locked project binding and stored integration. A new API key or reactivation starts a new period. No customer or payment identifiers are returned.
+
+The contract in `lib/control/revenue-history.ts` returns `unsupported`, `disabled`, `waiting`, `incomplete` or `observed`. Only observed reports contain currency rows. Read `gross`, `refunded` and `net` as exact signed decimal integer strings in Stripe minor units. Each payment uses its paid timestamp. A successful refund uses its creation timestamp and may fall in a later interval. The pending count spans all tracked payments in the current activation period.
+
+Reports rely on observed provider events. Check Stripe delivery history for gaps and replay failed events after correcting the cause. A refresh that cannot verify a tracked payment or all its refunds withholds totals until successful reconciliation. No entitlement decisions read these records. The public table retains the project, mode, activation time, hashed intent ID, currency, amounts, dates, pending count and synchronization state. It excludes raw webhook payloads, API keys, individual customer identifiers and card details. Project deletion cascades through the integration.
 
 ## Overview links
 

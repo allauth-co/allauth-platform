@@ -9,6 +9,7 @@ const date = z.iso
 	.min(10)
 	.refine((value) => value >= "0002-01-01");
 export const analyticsHistoryQuery = z.discriminatedUnion("report", [
+	z.strictObject({ report: z.literal("revenue"), from: date, to: date }),
 	z.strictObject({
 		report: z.literal("retention"),
 		entity: z.enum(["users", "organizations"]).default("users"),
@@ -26,7 +27,10 @@ export const analyticsHistoryQuery = z.discriminatedUnion("report", [
 		end: date.optional(),
 	}),
 ]);
-type HistoryFilters = z.infer<typeof analyticsHistoryQuery>;
+type HistoryFilters = Exclude<
+	z.infer<typeof analyticsHistoryQuery>,
+	{ report: "revenue" }
+>;
 const weeks = [1, 2, 4, 8] as const;
 const addDays = (date: string, amount: number) =>
 	new Date(Date.parse(date + "T00:00:00Z") + amount * 86_400_000)
