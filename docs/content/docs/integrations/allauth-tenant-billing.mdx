@@ -46,6 +46,25 @@ An example plan entry for an organisation-only Stripe catalog is shown below. Om
 }
 ```
 
+### Try included seats and a ceiling in a Stripe sandbox
+
+In **Development**, select Stripe, **Organisations** and **One paid seat per organisation member**. Set either or both of the optional seat fields. Each accepts a whole number from 1 to 1,000,000. Leave both blank to keep ordinary per-unit billing. Production and other providers reject these fields.
+
+| Setting | Stripe setup and access behavior |
+| --- | --- |
+| **Included seats** (`includedSeats`) | Configure a licensed recurring [graduated Stripe price](https://docs.stripe.com/subscriptions/pricing-models/tiered-pricing) with exactly two tiers and no quantity transformation. The first ends at the included count, has an explicit zero unit amount and a flat base amount. The second has no upper bound, a positive per-seat amount and no extra flat fee. Use integer minor units. |
+| **Maximum seats** (`maxSeats`) | Set a ceiling at or above the included count. With this field alone, use the normal licensed per-unit price. An organisation over its ceiling cannot start checkout on that plan or use its paid access. Existing memberships remain intact. |
+
+For example, set `perSeat: true`, `includedSeats: 3` and `maxSeats: 5`. A team of two checks out for three seats at the base price. The third member uses that existing capacity. For a fourth member, one additional seat must be confirmed. A sixth member exceeds the plan ceiling even if the provider quantity is higher. The server guard also rejects a `minimumSeats` request above the ceiling. The plan limit controls billing access. Apply your own admission policy if you also need to prevent invitations or joins.
+
+Grant the sandbox key read access to prices, subscriptions and [invoices](https://docs.stripe.com/api/invoices/retrieve), plus access to [preview invoices](https://docs.stripe.com/api/invoices/create_preview). Review the final amount and timing in Stripe Checkout before subscribing. Changed terms invalidate previous seat evidence. After checkout, a valid trial or a paid current invoice matching the customer, subscription item, price, quantity and period must confirm capacity. The check requires a single licensed subscription item and complete invoice lines. Unsupported prices, partial evidence and pending changes cannot grant additional seats.
+
+For an active paid subscription with a shortfall below the ceiling, an owner can open **Organisation settings → Preview test invoice**. The preview uses current membership and simulates immediate invoicing at the displayed UTC time. The displayed amount is Stripe’s estimated invoice total including applicable credits and other items. This action creates no subscription update or charge. Trials, subscriptions scheduled to cancel, pending changes and manual collection do not support this preview.
+
+The hosted accounts route accepts a same-origin `POST` to `/api/auth/hosted-ui/sdk/tenant-billing` with `{ "action": "previewSeats", "organizationId": "org_example" }`. The owner session is mandatory. The response includes `mode: "test"`, `previousSeats`, `targetSeats`, `amountDueMinor`, `currency` and `effectiveAt`. The server refuses a changed membership count or removed ownership during the preview.
+
+Review the final amount and effective time in Stripe before changing quantity there. Refresh billing after the change. `seat_verification_pending` means the provider has yet to confirm the required evidence. `insufficient_seats` means confirmed quantity falls short. `seat_limit_exceeded` means the plan ceiling blocks the current membership. A checkout return, estimate or webhook alone never expands access. Refunds affect the receipts report independently of subscription status.
+
 ### Changing settings
 
 The admin endpoint `/api/admin/projects/{slug}/tenant-billing` supports authenticated `GET` and same-origin `PATCH`. A write includes the current `version`, complete `settings`, changed `secrets` and `usageKey` set to `keep`, `rotate` or `revoke`. Production activation also requires `confirmProduction: true`. The console sends these fields for you. Credentials are encrypted for the project, environment and revision. Reads return presence flags. Saving an old revision returns HTTP 409. Keep the current provider enabled while resolving open checkouts, active subscriptions and queued usage or seat changes. Changing providers or Chargebee sites is blocked while work is still outstanding. Select **None** to clear the billing provider after resolving these items. A provider or site change clears the old billing credentials and backend key. Generate a new key for the replacement integration.
@@ -167,6 +186,6 @@ The worker retries unsuccessful delivery with increasing delays for up to eight 
 
 ### Verification scope
 
-The trial, licensed seat and included feature checks use isolated PostgreSQL and simulated provider responses. Test the exact Stripe price, trial dates, portal quantity changes and post-trial payment in your sandbox before enabling these options in Production.
+The trial, licensed seat and included feature checks use isolated PostgreSQL and simulated provider responses. Test the exact Stripe price, trial dates, portal quantity changes and post-trial payment in your sandbox before enabling standard per-unit pricing in Production. Included seats, seat ceilings and invoice previews remain Development-only.
 
 The Stripe sandbox check verified the test account and price, created a disposable Checkout Session and confirmed the customer reference. An open checkout returned no subscription. Stripe issued a customer portal session. The check expired the checkout and deleted the test customer. A second run used the Stripe API with a test payment method and confirmed a simulated paid invoice, active plan access, continued access during scheduled cancellation and removal of access after immediate cancellation. Neither run completed the Checkout UI, tested a renewal or received a provider-delivered webhook. The other five payment integrations and Dub were exercised with mocked provider responses. Verify each provider against its sandbox before accepting customer payments or reporting conversions.

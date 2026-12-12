@@ -20,6 +20,7 @@ import {
 } from "../workspaces/authorization";
 import type { Patch, PublicSettings, Secrets, Settings } from "./settings";
 import {
+	hasSeatTerms,
 	initialSettings,
 	secrets,
 	settingsPatch,
@@ -124,6 +125,12 @@ export function activate(
 	project: Binding,
 ): ActiveIntegration {
 	const { provider, enabled } = input.settings;
+	if (
+		input.settings.plans.some(hasSeatTerms) &&
+		(project.environment !== "development" ||
+			!/^(?:sk|rk)_test_/.test(input.credentials.apiKey ?? ""))
+	)
+		throw httpError("NOT_FOUND");
 	if (!provider || !enabled || !input.credentials.apiKey)
 		throw httpError("NOT_FOUND", {
 			message: "Billing is unavailable for this application.",
@@ -136,12 +143,34 @@ export function activate(
 	};
 }
 
+/** Read just the saved catalog for the already authenticated hosted settings page. */
+export async function seatPreviewsEnabled(
+	project: Binding,
+	db: WorkspaceDatabase,
+) {
+	if (project.environment !== "development") return false;
+	const result = await db.query<{ settings: unknown }>(
+		'SELECT settings FROM public."allauthTenantIntegration" WHERE "projectId"=$1',
+		[project.id],
+	);
+	const settings = tenantSettings.safeParse(result.rows[0]?.settings).data;
+	return !!settings?.enabled && settings.plans.some(hasSeatTerms);
+}
+
 export function mergeCredentials(
 	previous: Integration,
 	input: Patch,
 	project: Binding,
 ): Secrets {
 	const { settings } = input;
+	if (
+		settings.plans.some(hasSeatTerms) &&
+		project.environment !== "development"
+	)
+		throw httpError("BAD_REQUEST", {
+			message:
+				"Included seats and plan ceilings require a Development Stripe sandbox.",
+		});
 	if (
 		project.environment === "production" &&
 		(settings.enabled || settings.dub.enabled) &&
@@ -286,6 +315,26 @@ export async function updateIntegration(
 		throw httpError("BAD_REQUEST", {
 			message: "Enable Stripe customer billing before reporting revenue.",
 		});
+	const changedTerms = settings.plans.filter((plan) => {
+		const old = previous.settings.plans.find(
+			(item) => item.product === plan.product,
+		);
+		return (
+			(hasSeatTerms(plan) || !!(old && hasSeatTerms(old))) &&
+			(!old ||
+				old.includedSeats !== plan.includedSeats ||
+				old.maxSeats !== plan.maxSeats ||
+				previous.credentials.apiKey !== credentials.apiKey ||
+				!previous.settings.enabled)
+		);
+	});
+	// A former per-unit snapshot cannot prove the new tier or payment state.
+	if (changedTerms.length)
+		await db.query(
+			`UPDATE public."allauthTenantCustomer" SET "purchasedSeats"=NULL,"reconcileAt"=now(),"leaseId"=NULL,"leaseUntil"=NULL
+			WHERE "projectId"=$1 AND provider='stripe' AND status='active' AND product=ANY($2::text[])`,
+			[project.id, changedTerms.map((plan) => plan.product)],
+		);
 	const reporting =
 		settings.enabled &&
 		settings.provider === "stripe" &&

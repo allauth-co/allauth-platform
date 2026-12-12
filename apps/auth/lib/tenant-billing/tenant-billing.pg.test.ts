@@ -10,6 +10,7 @@ import {
 	activate,
 	customerReference,
 	readIntegration,
+	seatPreviewsEnabled,
 	updateIntegration,
 } from "./configuration";
 import { processTenantBillingJobs } from "./jobs";
@@ -679,6 +680,292 @@ describe.skipIf(!existsSync(fixturePath))(
 				'UPDATE public."allauthTenantCustomer" SET "reconcileAt"=now()+interval \'1 day\' WHERE "projectId"=$1',
 				[alternate.id],
 			);
+		});
+
+		it("rechecks simultaneous joins, ceilings, preview authority and duplicate events against sandbox invoices", async () => {
+			const alternate = { ...project, id: randomUUID(), slug: "sandbox-seats" };
+			await db.query(
+				'INSERT INTO public."allauthProject" VALUES ($1,$2,$3,$4,$5,$6)',
+				[
+					alternate.id,
+					alternate.slug,
+					alternate.environment,
+					alternate.workspaceId,
+					schema,
+					alternate.primaryOrigin,
+				],
+			);
+			const subject = { organizationId: "tiered" };
+			await db.query(
+				`INSERT INTO "${schema}".member VALUES ($1,'tiered','owner'),('two','tiered','member')`,
+				[user.id],
+			);
+			const save = (version: number, maxSeats: number) =>
+				updateIntegration(
+					db,
+					env,
+					alternate,
+					"manager",
+					settingsPatch.parse({
+						version,
+						usageKey: version ? "keep" : "rotate",
+						settings: {
+							...settings,
+							provider: "stripe",
+							features: [],
+							scope: "organization",
+							plans: [
+								{
+									code: "team",
+									label: "Team",
+									product: "price_seats",
+									perSeat: true,
+									includedSeats: 3,
+									maxSeats,
+									entitlements: ["reports"],
+								},
+							],
+						},
+						secrets: { ...secrets, apiKey: "sk_test_fixture_key" },
+					}),
+				);
+			const key = (await save(0, 5)).usageKey!;
+			expect(await seatPreviewsEnabled(alternate, db)).toBe(true);
+			expect(await seatPreviewsEnabled(project, db)).toBe(false);
+			expect(
+				await seatPreviewsEnabled(
+					{ ...alternate, environment: "production" },
+					db,
+				),
+			).toBe(false);
+			const browser = (action: string, other: object = {}) =>
+				tenantCustomerRequest(
+					jsonRequest({ action, ...subject, ...other }),
+					engine,
+					env,
+					alternate,
+				);
+			const guard = async (minimumSeats: number) =>
+				(
+					await usageRequest(
+						jsonRequest(
+							{
+								action: "guard",
+								subject,
+								minimumSeats,
+								entitlement: "reports",
+							},
+							key,
+						),
+						env,
+						alternate,
+					)
+				).json();
+			const price = {
+				id: "price_seats",
+				currency: "usd",
+				active: true,
+				livemode: false,
+				type: "recurring",
+				recurring: { usage_type: "licensed" },
+				billing_scheme: "tiered",
+				tiers_mode: "graduated",
+				transform_quantity: null,
+				tiers: [
+					{ up_to: 3, unit_amount: 0, flat_amount: 1800 },
+					{ up_to: null, unit_amount: 500, flat_amount: null },
+				],
+			};
+			const end = Math.floor(Date.now() / 1000) + 3600;
+			const customer = "cus_tiered";
+			const parent = { subscription_details: { subscription: "sub_tiered" } };
+			const subscription = (quantity: number) => ({
+				id: "sub_tiered",
+				livemode: false,
+				status: "active",
+				customer,
+				latest_invoice: "in_tiered",
+				collection_method: "charge_automatically",
+				items: {
+					has_more: false,
+					data: [{ id: "si_tiered", quantity, price, current_period_end: end }],
+				},
+			});
+			const invoice = (quantity: number, status = "paid") => ({
+				id: "in_tiered",
+				object: "invoice",
+				status,
+				amount_remaining: 0,
+				livemode: false,
+				customer,
+				parent,
+				lines: {
+					has_more: false,
+					data: [
+						{
+							subscription_item: "si_tiered",
+							quantity,
+							price,
+							amount: 1800,
+							period: { end },
+						},
+					],
+				},
+			});
+			const sync = async (quantity: number, status = "paid") => {
+				await db.query(
+					'UPDATE public."allauthTenantCustomer" SET "reconcileAt"=now() WHERE "projectId"=$1',
+					[alternate.id],
+				);
+				fetchFixture
+					.mockResolvedValueOnce(
+						Response.json({ data: [subscription(quantity)] }),
+					)
+					.mockResolvedValueOnce(Response.json(price))
+					.mockResolvedValueOnce(Response.json(invoice(quantity, status)));
+				await processTenantBillingJobs(env);
+			};
+			fetchFixture
+				.mockResolvedValueOnce(Response.json(price))
+				.mockResolvedValueOnce(Response.json({ id: customer }))
+				.mockResolvedValueOnce(
+					Response.json({
+						id: "cs_tiered",
+						url: "https://checkout.stripe.com/mock",
+					}),
+				);
+			await browser("checkout", { plan: "team" });
+			expect(
+				new URLSearchParams(
+					String(fetchFixture.mock.calls.at(-1)?.[1]?.body),
+				).get("line_items[0][quantity]"),
+			).toBe("3");
+			expect(await guard(3)).toEqual({ allowed: false });
+			await sync(3);
+			expect(await guard(3)).toEqual({ allowed: true });
+			const join = (name: string) =>
+				db.query(
+					`INSERT INTO "${schema}".member VALUES ($1,'tiered','member')`,
+					[name],
+				);
+			await Promise.all([join("third"), join("fourth")]);
+			expect(await guard(3)).toEqual({ allowed: false });
+			expect(await (await browser("state")).json()).toMatchObject({
+				canPreviewSeats: true,
+				status: "insufficient_seats",
+				requiredSeats: 4,
+			});
+			await expect(browser("previewSeats", { quantity: 2 })).rejects.toThrow();
+			await expect(
+				tenantCustomerRequest(
+					jsonRequest({ ...subject, action: "previewSeats" }),
+					{
+						readPrincipal: async () => ({
+							user: { ...user, id: "two" },
+							session: { ...session, userId: "two" },
+						}),
+					},
+					env,
+					alternate,
+				),
+			).rejects.toMatchObject({ statusCode: 403 });
+			const offer = (during?: () => Promise<unknown>) =>
+				fetchFixture
+					.mockResolvedValueOnce(Response.json(subscription(3)))
+					.mockResolvedValueOnce(Response.json(price))
+					.mockImplementationOnce(async () => {
+						await during?.();
+						return Response.json({
+							id: "upcoming_in_tiered",
+							object: "invoice",
+							status: "draft",
+							livemode: false,
+							customer,
+							parent,
+							amount_due: 487,
+							lines: invoice(4).lines,
+							currency: "usd",
+						});
+					});
+			offer();
+			expect(await (await browser("previewSeats")).json()).toMatchObject({
+				targetSeats: 4,
+				previousSeats: 3,
+				mode: "test",
+				amountDueMinor: 487,
+			});
+			expect(await guard(4)).toEqual({ allowed: false });
+			offer(() => join("joining"));
+			await expect(browser("previewSeats")).rejects.toMatchObject({
+				statusCode: 409,
+			});
+			await db.query(
+				`DELETE FROM "${schema}".member WHERE "organizationId"='tiered' AND "userId"='joining'`,
+			);
+			const setRole = (role: string) =>
+				db.query(
+					`UPDATE "${schema}".member SET role=$1 WHERE "organizationId"='tiered' AND "userId"=$2`,
+					[role, user.id],
+				);
+			offer(() => setRole("member"));
+			await expect(browser("previewSeats")).rejects.toMatchObject({
+				statusCode: 403,
+			});
+			await setRole("owner");
+			const config = activate(
+				await readIntegration(db, env, alternate),
+				alternate,
+			);
+			const time = Math.floor(Date.now() / 1000);
+			const raw = JSON.stringify({
+				id: "evt_late",
+				livemode: false,
+				data: { object: { customer, quantity: 5, status: "active" } },
+			});
+			const sig = createHmac("sha256", secrets.webhookSecret)
+				.update(time + "." + raw)
+				.digest("hex");
+			const notice = () =>
+				receiveNotice(
+					new Request("https://example.test/hook", {
+						method: "POST",
+						headers: { "stripe-signature": "t=" + time + ",v1=" + sig },
+						body: raw,
+					}),
+					db,
+					alternate,
+					config,
+				);
+			await notice();
+			await notice();
+			expect(
+				(
+					await db.query(
+						`SELECT 1 FROM public."allauthTenantEvent" WHERE "projectId"=$1 AND kind='webhook'`,
+						[alternate.id],
+					)
+				).rowCount,
+			).toBe(1);
+			expect(await guard(4)).toEqual({ allowed: false });
+			await sync(4, "open");
+			expect(await guard(4)).toEqual({ allowed: false });
+			await sync(4);
+			expect(await guard(4)).toEqual({ allowed: true });
+			await save(1, 4);
+			expect(await guard(4)).toEqual({ allowed: false });
+			await sync(5);
+			expect(await guard(4)).toEqual({ allowed: true });
+			expect(await guard(5)).toEqual({ allowed: false });
+			await join("fifth");
+			expect(await (await browser("state")).json()).toMatchObject({
+				active: false,
+				status: "seat_limit_exceeded",
+				seatLimit: 4,
+			});
+			expect(await guard(4)).toEqual({ allowed: false });
+			await expect(browser("previewSeats")).rejects.toMatchObject({
+				statusCode: 409,
+			});
 		});
 
 		it("serializes exact seat changes even after retries and rejects unsigned subject substitutions", async () => {
