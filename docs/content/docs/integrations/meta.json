@@ -25,6 +25,7 @@
     "allauth-invitation-import",
     "allauth-commercial-plans",
     "allauth-authentication-analytics",
+    "allauth-operator-reports",
     "allauth-tenant-billing",
     "hono",
     "fastify",

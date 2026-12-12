@@ -54,6 +54,7 @@ export async function workspaceAudit(
 	type: string,
 	targetId: string,
 	workspaceId: string,
+	context?: { contextId: string; fields: string[] },
 ) {
 	await database.query(
 		'INSERT INTO public."allauthAudit" (id,"actorId",action,"targetId","createdAt") VALUES ($1,$2,$3,$4,NOW())',
@@ -61,7 +62,13 @@ export async function workspaceAudit(
 	);
 	await database.query(
 		'INSERT INTO public."allauthEvent" (id,type,outcome,"actorId","targetId","createdAt",metadata) VALUES ($1,$2,\'success\',$3,$4,NOW(),$5::jsonb)',
-		[randomUUID(), type, actorId, targetId, JSON.stringify({ workspaceId })],
+		[
+			randomUUID(),
+			type,
+			actorId,
+			targetId,
+			JSON.stringify({ workspaceId, ...context }),
+		],
 	);
 }
 async function ownerQuota(

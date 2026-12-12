@@ -20,4 +20,5 @@ export const webhookEventTypes = /** @type {const} */ ([
 	"sso.*",
 	"api-key.*",
 	"legacy.audit",
+	"audit.redacted",
 ]);

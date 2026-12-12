@@ -113,6 +113,29 @@ export function publicWebhookEnvelope(value: unknown): ControlWebhookEnvelope {
 	return result;
 }
 
+/** Re-project queued messages before signing, even if a stored payload has extra fields. */
+export function redactedWebhookEnvelope(
+	value: unknown,
+): ControlWebhookEnvelope {
+	const {
+		data: { event },
+	} = publicWebhookEnvelope(value);
+	if (
+		!/^[a-f0-9]{64}$/.test(event.id) ||
+		!/^(?:(?:auth|session|user|organization|admin|security|account|configuration|api-key|oauth2|mfa|directory|passkey|sso|workspace|machine|other)\.event|auth\.sign-in|security\.sign-in-failed|user\.(?:created|updated|deleted)|session\.(?:created|deleted|revoked|signed-out)|configuration\.updated|legacy\.audit|workspace\.reports\.updated)$/.test(
+			event.type,
+		)
+	)
+		throw new Error("INVALID_PAYLOAD");
+	const { id, type, createdAt, outcome } = event;
+	return {
+		id,
+		type,
+		timestamp: createdAt,
+		data: { event: { id, type, createdAt, outcome, metadata: {} } },
+	};
+}
+
 /**
  * Claim durable deliveries atomically, then send only saved endpoints with signed safe payloads.
  * Node's pinned HTTPS transport is required; no cloud service or additional secret is involved.
@@ -155,7 +178,8 @@ export async function deliverPendingWebhooks(options: {
 				await sql<{
 					url: string;
 					encryptedSecret: string;
-				}>`SELECT url,"encryptedSecret" FROM "allauthWebhookEndpoint" WHERE id=${delivery.endpointId} AND enabled=true`.execute(
+					redacted: boolean;
+				}>`SELECT url,"encryptedSecret","eventTypes" ? 'audit.redacted' AS redacted FROM "allauthWebhookEndpoint" WHERE id=${delivery.endpointId} AND enabled=true`.execute(
 					database,
 				)
 			).rows[0];
@@ -167,7 +191,9 @@ export async function deliverPendingWebhooks(options: {
 				endpoint.url,
 				options.resolver,
 			);
-			const payload = publicWebhookEnvelope(delivery.payload);
+			const payload = endpoint.redacted
+				? redactedWebhookEnvelope(delivery.payload)
+				: publicWebhookEnvelope(delivery.payload);
 			const body = JSON.stringify(payload);
 			if (new TextEncoder().encode(body).byteLength > 262144) {
 				permanent = true;

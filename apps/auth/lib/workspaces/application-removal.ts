@@ -186,7 +186,7 @@ async function blocker(
 		 AND (source.relnamespace <> 'public'::regnamespace OR source.relname NOT IN
 		  ('allauthProjectEngineWriter','allauthProjectEngineProduction','allauthProjectEngineDevelopment',
 		   'allauthProjectGoogleProvider','allauthProjectBackendCredential','allauthSdkVersionObservation',
-		   'allauthTenantIntegration','oauthClientResource','oauthRefreshToken','oauthAccessToken','oauthConsent'))
+		   'allauthTenantIntegration','allauthWorkspaceReportGrant','oauthClientResource','oauthRefreshToken','oauthAccessToken','oauthConsent'))
 		LIMIT 1`);
 	if (dependency.rowCount)
 		return "An additional database dependency prevents safe removal.";
@@ -211,6 +211,7 @@ async function blocker(
 			 OR EXISTS (SELECT 1 FROM public."allauthProjectGoogleProvider" WHERE "projectId"=$1)
 			 OR EXISTS (SELECT 1 FROM public."allauthDomainPair" WHERE "projectId"=$1)
 			 OR EXISTS (SELECT 1 FROM public."allauthTenantIntegration" WHERE "projectId"=$1)
+			 OR EXISTS (SELECT 1 FROM public."allauthWorkspaceReportGrant" WHERE "projectId"=$1)
 			 OR EXISTS (SELECT 1 FROM public."allauthServicePolicy" WHERE "realmId"=$1)
 			 OR EXISTS (SELECT 1 FROM public.oauth_integration WHERE "realmId"=$1)
 			 OR EXISTS (SELECT 1 FROM public."allauthSdkVersionObservation" WHERE "projectId"=$1)
