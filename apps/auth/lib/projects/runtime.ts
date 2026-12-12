@@ -7,6 +7,8 @@ import { readAuthPolicy } from "../auth-policy/storage";
 import { ownedAvatarSelected } from "../avatars/lifecycle";
 import type { AuthEnvironment } from "../configuration";
 import { authOrigin, setting } from "../configuration";
+import { closeDeliveryPool } from "../managed/delivery";
+import { readOAuth } from "../managed/oauth-storage";
 import { projectEmailAliasVariable } from "../project-email-alias-config";
 import { selectedNativePasskeys } from "../project-native-passkeys";
 import {
@@ -45,7 +47,7 @@ import { projectEngineWriterConnectionOptions } from "./project-engine-writer-le
 import { localizeProjectErrors } from "./project-error-localization";
 import { projectSecret } from "./project-secret";
 import type { Project } from "./registry";
-import { getProject } from "./registry";
+import { getProject, projectRegistryPool } from "./registry";
 import { consumeProxySessionCheck } from "./session-introspection-admission";
 import { checkedProjectSchema } from "./validation";
 
@@ -268,9 +270,10 @@ async function withConfiguredProjectEntry<T>(
 	preparing = false,
 	nativeAgentHosts = false,
 ) {
-	const [configured, googleProvider] = await Promise.all([
+	const [configured, googleProvider, oauth] = await Promise.all([
 		readAuthPolicy(project.id, env),
 		readGoogleProvider(project.id, env),
+		readOAuth(projectRegistryPool(env), project.id),
 	]);
 	const apple = readProjectAppleProvider(env, project.slug);
 	const microsoft = readProjectMicrosoftProvider(env, project.slug);
@@ -299,7 +302,7 @@ async function withConfiguredProjectEntry<T>(
 	// Transport secrets can rotate while the native auth instance remains cached.
 	// Verification must receive the registry row read for this request.
 	return entries.use(
-		`${project.id}:${configured.version}:engine:${preparing ? "preflight:" : ""}${writer ? `${writer.writer}:${writer.revision}` : "owned-fixture"}:metrics:${projectEngineMetricsSelected(env, project.id)}:origins:${projectOriginFingerprint(project)}:owned-avatars:${ownedAvatarSelected(env, project.id)}:native-passkeys:${selectedNativePasskeys(env, project, publicOrigin).version}:google:${googleProvider.version}:microsoft:${microsoftConfigurationVersion(microsoft)}:apple:${appleConfigurationVersion(apple)}:${apple ? Math.floor(Date.now() / 86400000) : 0}:aliases:${aliasVersion}:saml:${samlApprovalVersion}:agent:${agentBridge}:${agentApprovalVersion}:${nativeAgentHosts}:${publicOrigin ?? ""}`,
+		`${project.id}:${configured.version}:engine:${preparing ? "preflight:" : ""}${writer ? `${writer.writer}:${writer.revision}` : "owned-fixture"}:metrics:${projectEngineMetricsSelected(env, project.id)}:origins:${projectOriginFingerprint(project)}:owned-avatars:${ownedAvatarSelected(env, project.id)}:native-passkeys:${selectedNativePasskeys(env, project, publicOrigin).version}:oauth:${oauth.version}:google:${googleProvider.version}:microsoft:${microsoftConfigurationVersion(microsoft)}:apple:${appleConfigurationVersion(apple)}:${apple ? Math.floor(Date.now() / 86400000) : 0}:aliases:${aliasVersion}:saml:${samlApprovalVersion}:agent:${agentBridge}:${agentApprovalVersion}:${nativeAgentHosts}:${publicOrigin ?? ""}`,
 		() => build(project, env, configured.policy, publicOrigin, owned, writer),
 		(entry) => callback(entry, project),
 	);
@@ -371,7 +374,7 @@ export function withProjectApplicationConsole(
 
 export async function closeProjectInstances() {
 	await entries.close();
-	await closeProjectWriterPool();
+	await Promise.all([closeProjectWriterPool(), closeDeliveryPool()]);
 }
 
 /** Pair dispatch and admission with the same checked PostgreSQL project schema. */

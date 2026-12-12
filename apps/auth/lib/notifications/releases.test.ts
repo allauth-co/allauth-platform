@@ -7,6 +7,7 @@ import {
 	activeSdkAnnouncements,
 	normalizedSdkVersion,
 	platformReleases,
+	sdkReleaseIdentity,
 	sdkReleases,
 	sdkUpdateAvailable,
 } from "./releases";
@@ -36,18 +37,56 @@ describe("SDK release observations", () => {
 });
 
 describe("verified public release history", () => {
+	it("keeps the original React identifiers and disambiguates equal versions across packages", () => {
+		const version = "1.0.0";
+		expect(sdkReleaseIdentity({ version })).toMatchObject({
+			family: "react",
+			packageName: "@allauth/react",
+			tag: "v1.0.0",
+			filename: "allauth-react-1.0.0.tgz",
+			id: "sdk-1.0.0",
+			slug: "sdk-1-0-0",
+		});
+		expect(sdkReleaseIdentity({ version, package: "@allauth/react" })).toEqual(
+			sdkReleaseIdentity({ version }),
+		);
+		for (const family of ["js", "server"] as const) {
+			const packageName = `@allauth/${family}` as const;
+			expect(
+				sdkReleaseIdentity({ version, package: packageName }),
+			).toMatchObject({
+				family,
+				packageName,
+				tag: `${family}-v1.0.0`,
+				filename: `allauth-${family}-1.0.0.tgz`,
+				id: `sdk-${family}-1.0.0`,
+				slug: `sdk-${family}-1-0-0`,
+			});
+		}
+	});
+	it("rejects unrecognized SDK packages and invalid versions", () => {
+		for (const value of ["@allauth/unknown", "constructor", null, ""]) {
+			expect(() =>
+				sdkReleaseIdentity({
+					package: value as "@allauth/react",
+					version: "1.0.0",
+				}),
+			).toThrow(/package/);
+		}
+		expect(() => sdkReleaseIdentity({ version: "../1.0.0" })).toThrow(
+			/version/,
+		);
+	});
 	it("covers every allowlisted immutable SDK archive with grounded notes and its real checksum", () => {
 		expect(
-			sdkReleases
-				.map((release) => `allauth-react-${release.version}.tgz`)
-				.sort(),
+			sdkReleases.map((release) => sdkReleaseIdentity(release).filename).sort(),
 		).toEqual(Object.keys(integrity).sort());
-		expect(sdkReleases.some((release) => release.version === "1.0.0")).toBe(
+		expect(sdkReleases.some((release) => release.id === "sdk-1.0.0")).toBe(
 			true,
 		);
 		for (const release of sdkReleases) {
-			const filename =
-				`allauth-react-${release.version}.tgz` as keyof typeof integrity;
+			const identity = sdkReleaseIdentity(release);
+			const filename = identity.filename as keyof typeof integrity;
 			const archive = readFileSync(
 				new URL(`../../public/sdk/${filename}`, import.meta.url),
 			);
@@ -58,7 +97,8 @@ describe("verified public release history", () => {
 			expect(release.notes.length).toBeGreaterThanOrEqual(2);
 			expect(release.summary.length).toBeGreaterThan(20);
 			expect(release.provenance.length).toBeGreaterThan(0);
-			expect(release.slug).toBe(`sdk-${release.version.replaceAll(".", "-")}`);
+			expect(release.id).toBe(identity.id);
+			expect(release.slug).toBe(identity.slug);
 			if (release.publishedAt === null)
 				expect(release.dateConfidence).toBe("unknown");
 		}
@@ -100,21 +140,44 @@ describe("verified public release history", () => {
 			Object.assign(platformReleases[0], original);
 		}
 	});
+	it("keeps a portable announcement separate from React version advice", () => {
+		const retained = sdkReleases.find((release) => release.id === "sdk-1.4.7")!;
+		const original = { ...retained };
+		const now = new Date("2025-01-01T00:00:00Z");
+		try {
+			Object.assign(retained, {
+				package: "@allauth/js",
+				id: "sdk-js-1.4.7",
+				announce: true,
+				publishedAt: now.toISOString(),
+			});
+			expect(activeSdkAnnouncements(now, "@allauth/react")).toEqual([]);
+			expect(activeSdkAnnouncements(now, "@allauth/js")).toEqual([retained]);
+			expect(activeReleaseAnnouncements(now)).toContain(retained);
+		} finally {
+			Reflect.deleteProperty(retained, "package");
+			Object.assign(retained, original);
+		}
+	});
 	it("keeps retained releases and historical backfills out of dashboard unread counts and release email announcements", () => {
 		const announcements = activeReleaseAnnouncements();
-		expect(activeSdkAnnouncements().map((release) => release.version)).toEqual([
-			sdkReleases[0].version,
-		]);
+		const packages = new Set<string>();
+		const latest = sdkReleases.filter((release) => {
+			const { packageName } = sdkReleaseIdentity(release);
+			if (packages.has(packageName)) return false;
+			packages.add(packageName);
+			return true;
+		});
+		expect(activeSdkAnnouncements()).toEqual(latest);
 		expect(
 			announcements
 				.filter((release) => release.kind === "sdk")
-				.map((release) => release.id),
-		).toEqual([sdkReleases[0].id]);
-		expect(sdkReleases.slice(1).every((release) => !release.announce)).toBe(
-			true,
-		);
+				.map((release) => release.id)
+				.sort(),
+		).toEqual(latest.map((release) => release.id).sort());
+		expect(sdkReleases.filter((release) => release.announce)).toEqual(latest);
 		expect(
-			sdkReleases.find((release) => release.version === "1.4.6"),
+			sdkReleases.find((release) => release.id === "sdk-1.4.6"),
 		).toMatchObject({
 			announce: false,
 			compatibility: "backward-compatible",

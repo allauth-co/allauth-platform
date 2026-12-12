@@ -10,9 +10,12 @@ const suffix = randomUUID().slice(0, 8);
 const network = `allauth-container-check-${suffix}`;
 const database = `${network}-db`;
 const application = `${network}-app`;
+const recovery = `${network}-recovery`;
 const password = randomUUID();
 const authSecret = randomUUID();
 const variables = [
+	"-e",
+	"ALLAUTH_DEPLOYMENT_MODE=self-hosted",
 	"-e",
 	`DATABASE_URL=postgresql://postgres:${password}@${database}:5432/allauth`,
 	"-e",
@@ -50,7 +53,7 @@ async function waitForDatabase() {
 	}
 	throw new Error("The isolated test database did not start");
 }
-async function query(sql) {
+async function query(sql, target = "allauth") {
 	return docker([
 		"exec",
 		database,
@@ -58,13 +61,190 @@ async function query(sql) {
 		"-U",
 		"postgres",
 		"-d",
-		"allauth",
+		target,
 		"-v",
 		"ON_ERROR_STOP=1",
 		"-tAX",
 		"-c",
 		sql,
 	]);
+}
+
+async function startApplication(name, environment) {
+	await docker([
+		"run",
+		"-d",
+		"--name",
+		name,
+		"--network",
+		network,
+		"-p",
+		"127.0.0.1::3000",
+		...environment,
+		image,
+	]);
+	const origin = `http://${await docker(["port", name, "3000/tcp"])}`;
+	for (let attempt = 0; attempt < 30; attempt++) {
+		try {
+			await fetch(`${origin}/api/health`, {
+				signal: AbortSignal.timeout(5000),
+			});
+			return origin;
+		} catch {
+			await setTimeout(1000);
+		}
+	}
+	throw new Error("The standalone server did not start");
+}
+
+// All source records, the archive, and the restored copy belong only to this run.
+async function checkRecovery({
+	headers,
+	userId,
+	workspaceId,
+	schema,
+	developmentSchema,
+}) {
+	const target = "allauth_restorecheck";
+	const archive = "/tmp/allauth-fixture.dump";
+	const admin = ["exec", database];
+	await docker([
+		...admin,
+		"pg_dump",
+		"-U",
+		"postgres",
+		"-d",
+		"allauth",
+		"-Fc",
+		"-f",
+		archive,
+	]);
+	await docker([
+		...admin,
+		"createdb",
+		"-U",
+		"postgres",
+		"-T",
+		"template0",
+		target,
+	]);
+	await docker([
+		...admin,
+		"pg_restore",
+		"-U",
+		"postgres",
+		"-d",
+		target,
+		"--single-transaction",
+		"--exit-on-error",
+		archive,
+	]);
+	const restored = variables.map((value) =>
+		value.startsWith("DATABASE_URL=")
+			? value.replace(/\/allauth$/, "/" + target)
+			: value,
+	);
+	await docker([
+		"run",
+		"--rm",
+		"--network",
+		network,
+		...restored,
+		image,
+		"node",
+		"scripts/database.mjs",
+		"migrate",
+	]);
+	const origin = await startApplication(recovery, restored);
+	assert.equal(
+		(await fetch(origin + "/api/health")).status,
+		200,
+		"Restored migrations must be ready",
+	);
+	const session = await fetch(origin + "/api/auth/get-session", { headers });
+	assert.equal(session.status, 200);
+	assert.equal(
+		(await session.json())?.user.id,
+		userId,
+		"The recovered session must still validate",
+	);
+	assert.equal(
+		await query(
+			`SELECT COUNT(*) FROM public."allauthProject" p
+		 JOIN public."allauthWorkspaceMember" m ON m."workspaceId"=p."workspaceId"
+		 WHERE p."workspaceId"='${workspaceId}' AND m."userId"='${userId}' AND m.role='owner'
+		 AND p."schemaName" IN ('${schema}', '${developmentSchema}')`,
+			target,
+		),
+		"2",
+		"Both restored environments must still belong to the original owner",
+	);
+	for (const realm of [schema, developmentSchema]) {
+		assert.equal(
+			await query(`SELECT count(*) FROM "${realm}"."user"`, target),
+			"0",
+		);
+		assert.equal(
+			await query(
+				`SELECT count(*) FROM "${realm}"."allauthMigrations"
+			WHERE name IN ('030-auth-methods.sql', '031-travel.sql')`,
+				target,
+			),
+			"2",
+		);
+	}
+	// Exercise writes only on the disposable recovered copy. Reading reports
+	// creates management throttle counters but no end-user records.
+	const jsonHeaders = { ...headers, "content-type": "application/json" };
+	const name = "Recovery trial";
+	const created = await fetch(origin + "/api/admin/projects", {
+		method: "POST",
+		headers: jsonHeaders,
+		body: JSON.stringify({
+			name,
+			slug: "recovery-" + suffix,
+			primaryOrigin: "https://recovery.fixture.example",
+			origins: [],
+			workspaceId,
+		}),
+	});
+	assert.equal(created.status, 201);
+	const { project } = await created.json();
+	for (const route of [
+		"overview",
+		"security",
+		"logs/delivery?channel=email",
+		"logs/delivery?channel=sms",
+	]) {
+		const report = await fetch(
+			`${origin}${project.authPath}/control/${route}`,
+			{ headers },
+		);
+		assert.equal(report.status, 200, "Packaged report " + route);
+	}
+	const removal = `${origin}/api/workspaces/${workspaceId}/applications/${project.applicationId}`;
+	const preview = await fetch(removal, { headers });
+	assert.equal(preview.status, 200);
+	const { blocked, revision } = await preview.json();
+	assert.equal(
+		blocked,
+		null,
+		"Browsing reports must leave an empty application removable",
+	);
+	const removed = await fetch(removal, {
+		method: "DELETE",
+		headers: jsonHeaders,
+		body: JSON.stringify({ confirmation: name, revision }),
+	});
+	assert.equal(removed.status, 200);
+	assert.equal(
+		await query('SELECT COUNT(*) FROM public."allauthProject"', target),
+		"2",
+	);
+	assert.equal(
+		await query('SELECT COUNT(*) FROM public."allauthProject"'),
+		"2",
+	);
 }
 async function checkProjectProvisioning(origin) {
 	// Bootstrap and sign in against this run's disposable PostgreSQL database.
@@ -76,8 +256,6 @@ async function checkProjectProvisioning(origin) {
 		"--network",
 		network,
 		...variables,
-		"-e",
-		"ALLAUTH_DEPLOYMENT_MODE=self-hosted",
 		"-e",
 		"ALLAUTH_INITIAL_ADMIN_EMAIL=" + email,
 		"-e",
@@ -188,6 +366,8 @@ async function checkProjectProvisioning(origin) {
 		"006-analytics.sql",
 		"007-auth-configuration.sql",
 		"008-application-environments.sql",
+		"030-auth-methods.sql",
+		"031-travel.sql",
 	]) {
 		assert.equal(
 			await query(
@@ -195,6 +375,25 @@ async function checkProjectProvisioning(origin) {
 			),
 			"1",
 			`${name} must be packaged for a fresh environment`,
+		);
+	}
+	for (const name of [
+		"027-application-removal.sql",
+		"028-tenant-billing.sql",
+		"029-managed-services.sql",
+		"032-oauth-integrations.sql",
+	]) {
+		assert.equal(
+			await query(
+				`SELECT COUNT(*) FROM public."allauthMigrations" WHERE name='${name}'`,
+			),
+			"1",
+		);
+		assert.equal(
+			await query(
+				`SELECT COUNT(*) FROM "${schema}"."allauthMigrations" WHERE name='${name}'`,
+			),
+			"0",
 		);
 	}
 	const developmentResponse = await fetch(`${origin}/api/admin/projects`, {
@@ -222,6 +421,7 @@ async function checkProjectProvisioning(origin) {
 		`SELECT "schemaName" FROM public."allauthProject" WHERE id='${development.id}'`,
 	);
 	assert.notEqual(developmentSchema, schema);
+	assert.match(developmentSchema, /^allauth_project_[a-f\d]{32}$/);
 	assert.equal(
 		await query(`SELECT COUNT(*) FROM "${developmentSchema}"."user"`),
 		"0",
@@ -362,6 +562,18 @@ async function checkProjectProvisioning(origin) {
 		userId,
 		"Realm initialization must preserve platform authentication",
 	);
+	assert.equal(
+		(await fetch(origin + "/api/health")).status,
+		200,
+		"Provisioned environments must be ready before backup",
+	);
+	await checkRecovery({
+		headers: { ...browser, cookie: previousCookie },
+		userId,
+		workspaceId: workspace.id,
+		schema,
+		developmentSchema,
+	});
 }
 try {
 	const bundled = await docker([
@@ -406,31 +618,7 @@ try {
 		"postgres:18-alpine",
 	]);
 	await waitForDatabase();
-	await docker([
-		"run",
-		"-d",
-		"--name",
-		application,
-		"--network",
-		network,
-		"-p",
-		"127.0.0.1::3000",
-		...variables,
-		image,
-	]);
-	const origin = `http://${await docker(["port", application, "3000/tcp"])}`;
-	for (let attempt = 0; attempt < 30; attempt++) {
-		try {
-			await fetch(`${origin}/api/health`, {
-				signal: AbortSignal.timeout(5000),
-			});
-			break;
-		} catch {
-			if (attempt === 29)
-				throw new Error("The standalone server did not start");
-			await setTimeout(1000);
-		}
-	}
+	const origin = await startApplication(application, variables);
 	const notMigrated = await fetch(`${origin}/api/health`);
 	assert.equal(
 		notMigrated.status,
@@ -488,9 +676,11 @@ try {
 		"A mismatched schema must not be ready",
 	);
 	console.log(
-		"Container checks passed: readiness before/after migration, checksum mismatch, hosted sign-in, static asset, AllAuth runtime, self-host administrator bootstrap and sign-in, existing session compatibility, workspace ownership, packaged migrations, isolated application environments, duplicate-environment rollback, scoped configuration and analytics.",
+		"Self-hosted container checks passed for readiness before/after migration, checksum mismatch, sign-in page, static asset, AllAuth runtime, administrator bootstrap and sign-in, existing session compatibility, workspace ownership, packaged migrations, isolated application environments, duplicate-environment rollback, scoped configuration, analytics, backup and restore with migration replay, and owner removal of an empty application after browsing reports.",
 	);
 } finally {
-	await docker(["rm", "-f", "-v", application, database]).catch(() => {});
+	await docker(["rm", "-f", "-v", recovery, application, database]).catch(
+		() => {},
+	);
 	await docker(["network", "rm", network]).catch(() => {});
 }

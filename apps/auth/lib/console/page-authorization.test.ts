@@ -8,8 +8,12 @@ const state = vi.hoisted(() => ({
 	storedPrincipal: vi.fn(),
 	requireActor: vi.fn(),
 	getProject: vi.fn(),
+	inventory: vi.fn(),
 	headers: new Headers({ cookie: "fixture-cookie" }),
 	env: { BETTER_AUTH_URL: "https://allauth.example" },
+}));
+vi.mock("@/lib/features/runtime-status", () => ({
+	runtimeInventory: state.inventory,
 }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 vi.mock("next/navigation", () => ({
@@ -50,6 +54,7 @@ import UsersPage from "../../app/admin/users/page";
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	state.inventory.mockResolvedValue([]);
 	const principal = {
 		user: { id: "owner", role: "user", emailVerified: true },
 		session: { id: "session", userId: "owner" },
@@ -113,6 +118,34 @@ describe("console page workspace authority", () => {
 				searchParams: Promise.resolve({ project: "example-app" }),
 			}),
 		).rejects.toThrow("redirect:/admin/workspaces");
+	});
+	it("preserves environment and workspace when linking from the feature list", async () => {
+		const markup = renderToStaticMarkup(
+			await PluginsPage({
+				searchParams: Promise.resolve({
+					project: "example-app",
+					workspace: "workspace",
+				}),
+			}),
+		);
+		expect(markup).toContain(
+			"/admin/integrations?project=example-app&amp;workspace=workspace",
+		);
+		expect(state.inventory).toHaveBeenCalledWith(
+			state.env,
+			expect.objectContaining({ id: "project" }),
+		);
+	});
+	it("declines mismatched workspace navigation before reading integration settings", async () => {
+		await expect(
+			PluginsPage({
+				searchParams: Promise.resolve({
+					project: "example-app",
+					workspace: "wrong",
+				}),
+			}),
+		).rejects.toThrow("redirect:/admin/workspaces");
+		expect(state.inventory).not.toHaveBeenCalled();
 	});
 	it("keeps authorized platform feature inspection available", async () => {
 		state.storedPrincipal.mockResolvedValue({ platformAdmin: true });

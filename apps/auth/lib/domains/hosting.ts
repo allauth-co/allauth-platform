@@ -37,7 +37,7 @@ export async function resolveHostedBinding(
 	)
 		return null;
 	const base = hostingBaseDomain(env);
-	if (hostname.endsWith(`.${base}`)) {
+	if (base && hostname.endsWith(`.${base}`)) {
 		const label = hostname.slice(0, -base.length - 1);
 		const match = /^([a-z][a-z0-9-]{1,47})-(accounts|api)$/.exec(label);
 		if (!match) return null;

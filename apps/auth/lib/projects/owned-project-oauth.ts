@@ -13,6 +13,7 @@ import { validAvatarPath } from "../avatars/protocol";
 import type { ControlEventInput } from "../control/types";
 import { hostedSocialSignInRequests } from "../domains/hosted-oauth-requests";
 import { isServerTokenRequest } from "../features/helpers";
+import type { Discovery } from "../managed/oauth-documents";
 import { reservedProjectEmailError } from "../project-email-alias-config";
 import { githubMetadata, githubProfile } from "./github-provider";
 import type { LegacyMfaKeys } from "./legacy-mfa-record";
@@ -30,6 +31,7 @@ import {
 	markOwnedCallbackFailure,
 	ownedCallbackFailureCode,
 } from "./owned-project-callback-failure";
+import { fetchPublicProjectHttps } from "./owned-project-https";
 import type {
 	AuthorizeLinkedAccounts,
 	LinkedAccountGrant,
@@ -201,6 +203,13 @@ export interface OwnedProjectOAuthOptions {
 		hintGoogle?: boolean;
 	};
 	google?: Credentials;
+	allauth_oidc?: Credentials & {
+		metadata: Discovery;
+		label: string;
+		version: number;
+	};
+	oauthPopup?: boolean;
+	previewOrigins?: readonly string[];
 	github?: Credentials;
 	microsoft?: Credentials & { tenantId: string };
 	apple?: AppleCredentials;
@@ -380,6 +389,23 @@ export function createOwnedProjectOAuth(
 		(options.fetch ?? globalThis.fetch)(input, init);
 	const providerNetwork: ProjectOAuthFetch = (input, init) =>
 		network(input, { ...init, redirect: "error" });
+	const managedNetwork: ProjectOAuthFetch = (input, init) =>
+		fetchPublicProjectHttps(
+			new Request(input, { ...init, redirect: "error" }),
+			{
+				timeoutMs: 7000,
+				maximumResponseBytes: 128 * 1024,
+			},
+		);
+	const providerTransport = (provider: ProjectOAuthProvider) =>
+		provider === "allauth_oidc" ? managedNetwork : providerNetwork;
+	const usesBasic = (provider: ProjectOAuthProvider) =>
+		provider === "allauth" ||
+		(provider === "allauth_oidc" &&
+			(
+				options.allauth_oidc?.metadata
+					.token_endpoint_auth_methods_supported ?? ["client_secret_basic"]
+			).includes("client_secret_basic"));
 	const appleKeys =
 		options.apple &&
 		createRemoteJWKSet(new URL(appleMetadata.jwks_uri!), {
@@ -446,6 +472,8 @@ export function createOwnedProjectOAuth(
 			throw new Error("Invalid project OAuth provider configuration.");
 	}
 	if (options.broker) checkCredentials("allauth", options.broker);
+	if (options.allauth_oidc)
+		checkCredentials("allauth_oidc", options.allauth_oidc);
 	if (options.google) checkCredentials("google", options.google);
 	if (options.github) {
 		if (options.project.schemaName !== "public")
@@ -491,6 +519,11 @@ export function createOwnedProjectOAuth(
 	}
 
 	function metadata(provider: ProjectOAuthProvider) {
+		if (provider === "allauth_oidc") {
+			if (!options.allauth_oidc)
+				throw new Error("OpenID Connect is unavailable.");
+			return Promise.resolve(options.allauth_oidc.metadata);
+		}
 		if (provider === "google") return Promise.resolve(googleMetadata);
 		if (provider === "github") return Promise.resolve(githubMetadata);
 		if (provider === "apple") return Promise.resolve(appleMetadata);
@@ -659,6 +692,31 @@ export function createOwnedProjectOAuth(
 				},
 				403,
 			);
+		const proxy = request.headers.get("allauth-proxy-origin");
+		const preview =
+			proxy &&
+			proxy === requestOrigin &&
+			options.previewOrigins?.includes(proxy) &&
+			options.basePath !== "/api/auth"
+				? proxy
+				: undefined;
+		if (
+			(preview &&
+				(destination.origin !== preview ||
+					(newUser && newUser.origin !== preview) ||
+					(error && error.origin !== preview) ||
+					(body.provider === "apple" && !preview.startsWith("https://")))) ||
+			(body.provider === "allauth_oidc" &&
+				(body.scopes?.length || body.additionalParams))
+		)
+			return publicFailure(
+				"FORBIDDEN",
+				"This provider request is not permitted.",
+				403,
+			);
+		const redirectURI = preview
+			? preview + "/api/allauth/callback/" + body.provider
+			: client.redirectURI;
 		const state = oauth.generateRandomState();
 		const codeVerifier = oauth.generateRandomCodeVerifier();
 		const nonce = oauth.generateRandomNonce();
@@ -667,7 +725,7 @@ export function createOwnedProjectOAuth(
 			const provider = await metadata(body.provider);
 			authorization = new URL(provider.authorization_endpoint!);
 			authorization.searchParams.set("client_id", client.clientId);
-			authorization.searchParams.set("redirect_uri", client.redirectURI);
+			authorization.searchParams.set("redirect_uri", redirectURI);
 			const apple = body.provider === "apple";
 			authorization.searchParams.set(
 				"response_type",
@@ -719,6 +777,11 @@ export function createOwnedProjectOAuth(
 				requestSignUp: body.requestSignUp,
 				serverContext: {
 					ownedProjectProvider: body.provider,
+					previewOrigin: preview,
+					providerVersion:
+						body.provider === "allauth_oidc"
+							? options.allauth_oidc?.version
+							: undefined,
 					anonymousUserId: linking
 						? undefined
 						: await options.readGuestUserId?.(request),
@@ -740,7 +803,7 @@ export function createOwnedProjectOAuth(
 							...flow,
 							link: { userId: authority.user.id, email: authority.user.email },
 							serverContext: {
-								ownedProjectProvider: body.provider,
+								...flow.serverContext,
 								linkedSessionId: authority.session.id,
 							},
 						},
@@ -1218,7 +1281,7 @@ export function createOwnedProjectOAuth(
 									),
 								});
 							}
-						: providerNetwork,
+						: providerTransport(provider),
 				timeoutDuration: 7000,
 			});
 			resolvers.set(resolverKey, resolver);
@@ -1305,17 +1368,16 @@ export function createOwnedProjectOAuth(
 			typeof config.clientSecret === "string"
 				? config.clientSecret
 				: await config.clientSecret(clientId);
-		const authenticate =
-			provider === "allauth"
-				? oauth.ClientSecretBasic(secret)
-				: oauth.ClientSecretPost(secret);
+		const authenticate = usesBasic(provider)
+			? oauth.ClientSecretBasic(secret)
+			: oauth.ClientSecretPost(secret);
 		const response = await oauth.refreshTokenGrantRequest(
 			as,
 			client,
 			authenticate,
 			refreshToken,
 			{
-				[oauth.customFetch]: providerNetwork,
+				[oauth.customFetch]: providerTransport(provider),
 				[oauth.allowInsecureRequests]: provider === "allauth" && loopbackBroker,
 				signal: AbortSignal.timeout(7000),
 				...(provider === "microsoft" && {
@@ -1604,7 +1666,7 @@ export function createOwnedProjectOAuth(
 							)
 						: undefined;
 			if (
-				provider.data === "allauth" &&
+				(provider.data === "allauth" || provider.data === "allauth_oidc") &&
 				!profile?.email &&
 				as.userinfo_endpoint
 			) {
@@ -1614,8 +1676,9 @@ export function createOwnedProjectOAuth(
 					client,
 					account.accountId,
 					await oauth.userInfoRequest(as, client, accessToken, {
-						[oauth.customFetch]: providerNetwork,
-						[oauth.allowInsecureRequests]: loopbackBroker,
+						[oauth.customFetch]: providerTransport(provider.data),
+						[oauth.allowInsecureRequests]:
+							provider.data === "allauth" && loopbackBroker,
 						signal: AbortSignal.any([
 							request.signal,
 							AbortSignal.timeout(7000),
@@ -1672,10 +1735,9 @@ export function createOwnedProjectOAuth(
 			typeof config.clientSecret === "string"
 				? config.clientSecret
 				: await config.clientSecret(config.clientId);
-		const auth =
-			provider === "allauth"
-				? oauth.ClientSecretBasic(secret)
-				: oauth.ClientSecretPost(secret);
+		const auth = usesBasic(provider)
+			? oauth.ClientSecretBasic(secret)
+			: oauth.ClientSecretPost(secret);
 		const response = await oauth.authorizationCodeGrantRequest(
 			as,
 			client,
@@ -1684,7 +1746,7 @@ export function createOwnedProjectOAuth(
 			config.redirectURI,
 			flow.codeVerifier,
 			{
-				[oauth.customFetch]: providerNetwork,
+				[oauth.customFetch]: providerTransport(provider),
 				[oauth.allowInsecureRequests]: provider === "allauth" && loopbackBroker,
 				signal: AbortSignal.timeout(7000),
 			},
@@ -1769,7 +1831,7 @@ export function createOwnedProjectOAuth(
 						client,
 						payload.sub!,
 						await oauth.userInfoRequest(as, client, tokens.access_token, {
-							[oauth.customFetch]: network,
+							[oauth.customFetch]: providerTransport(provider),
 							[oauth.allowInsecureRequests]:
 								provider === "allauth" && loopbackBroker,
 							signal: AbortSignal.timeout(7000),
@@ -1787,6 +1849,8 @@ export function createOwnedProjectOAuth(
 				? microsoftEmailVerified(profile)
 				: profile.email_verified === true ||
 					(provider === "apple" && profile.email_verified === "true");
+		if (provider === "allauth_oidc" && !emailVerified)
+			throw new Error("The provider must return a verified email.");
 		const displayName =
 			(provider === "apple"
 				? appleDisplayName(url.searchParams.get("user"))
@@ -1863,6 +1927,18 @@ export function createOwnedProjectOAuth(
 				return target !== null && signedHostedContinuation(target, true);
 			});
 			if (!flow) return errorRedirect("state_mismatch", undefined, true);
+			const preview = flow.serverContext?.previewOrigin;
+			if (
+				(provider === "allauth_oidc" &&
+					flow.serverContext?.providerVersion !==
+						options.allauth_oidc?.version) ||
+				(preview &&
+					(!options.previewOrigins?.includes(preview) ||
+						!origins.has(preview) ||
+						preview !== request.headers.get("allauth-proxy-origin") ||
+						preview !== request.headers.get("origin")))
+			)
+				return errorRedirect("invalid_callback_request", undefined, true);
 			const destination = safeURL(flow.callbackURL, origin, origins);
 			const newUser =
 				flow.newUserURL === undefined
@@ -1881,7 +1957,18 @@ export function createOwnedProjectOAuth(
 				);
 			let identity: Awaited<ReturnType<typeof getIdentity>>;
 			try {
-				identity = await getIdentity(provider, config, url, state, flow);
+				identity = await getIdentity(
+					provider,
+					preview
+						? {
+								...config,
+								redirectURI: preview + "/api/allauth/callback/" + provider,
+							}
+						: config,
+					url,
+					state,
+					flow,
+				);
 			} catch {
 				return errorRedirect("invalid_code", flow, true);
 			}

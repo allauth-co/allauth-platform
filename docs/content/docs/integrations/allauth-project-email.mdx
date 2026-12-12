@@ -38,3 +38,23 @@ Configuring a sender establishes availability; it does not prove inbox delivery.
 
 See the [Resend send API](https://resend.com/docs/api-reference/emails/send-email)
 and [domain setup](https://resend.com/docs/api-reference/domains/create-domain).
+
+## Reviewing delivery logs
+
+Open **Logs** and choose **Email** or **SMS** for the selected environment.
+An administrator can filter attempts by status. **Accepted** means the
+provider took the request. **Delivered** requires explicit provider confirmation.
+**Failed** means the send did not complete successfully. A timeout can leave the
+actual delivery uncertain. Logging starts when this feature is installed.
+A logging outage does not retry a send.
+
+Logs show the time, provider, status and a masked recipient hint. They exclude
+message contents, verification codes, complete addresses and phone numbers.
+The environment's audit retention setting applies to delivery records.
+
+The console uses a verified administrator session to read
+`GET /api/projects/{slug}/auth/control/logs/delivery?channel=email`.
+For platform logs, use `/api/auth/control/logs/delivery`. The required
+`channel` is `email` or `sms`. Optional query fields are `status` (`accepted`,
+`delivered`, `failed`), `limit` (1–100, default 25) and `offset` (0–100,000).
+The response contains `deliveries`, `total` and `retentionDays`.

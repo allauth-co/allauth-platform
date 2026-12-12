@@ -28,6 +28,7 @@ const applicationPaths = new Set([
 	"/admin/webhooks",
 	"/admin/domains",
 	"/admin/setup-guide",
+	"/admin/integrations",
 ]);
 
 interface NavigationProject {

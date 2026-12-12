@@ -1,7 +1,10 @@
 import { httpError } from "../http-error";
 
 /** Small management forms have bounded JSON bodies; malformed/oversized inputs never reach a mutation. */
-export async function consoleBody(request: Request): Promise<unknown> {
+export async function consoleBody(
+	request: Request,
+	maximumBytes = 16_384,
+): Promise<unknown> {
 	if (
 		!request.headers
 			.get("content-type")
@@ -19,7 +22,7 @@ export async function consoleBody(request: Request): Promise<unknown> {
 			const next = await reader.read();
 			if (next.done) break;
 			bytes += next.value.length;
-			if (bytes > 16_384) {
+			if (bytes > maximumBytes) {
 				await reader.cancel();
 				throw httpError("PAYLOAD_TOO_LARGE");
 			}

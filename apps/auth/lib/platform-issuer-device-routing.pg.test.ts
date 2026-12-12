@@ -106,6 +106,10 @@ describe.skipIf(!existsSync(fixture))(
 				"005-free-plugins.sql",
 				"006-analytics.sql",
 				"007-auth-configuration.sql",
+				"029-managed-services.sql",
+				"030-auth-methods.sql",
+				"031-travel.sql",
+				"032-oauth-integrations.sql",
 			])
 				await database.query(
 					readFileSync(
@@ -779,7 +783,14 @@ describe.skipIf(!existsSync(fixture))(
 				paths: Record<string, unknown>;
 			};
 			expect(Object.keys(schema.paths).sort()).toEqual(
-				Object.keys(oldSchema.paths).sort(),
+				[
+					...Object.keys(oldSchema.paths),
+					"/phone-number/status",
+					"/phone-number/remove",
+					"/phone-number/send-otp",
+					"/phone-number/verify",
+					"/sign-in/phone-number",
+				].sort(),
 			);
 			expect(schema).toMatchObject({
 				info: { title: "AllAuth" },

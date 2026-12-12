@@ -234,6 +234,7 @@ export function HostedSecurityPassword({
 
 const providerNames = {
 	allauth: "AllAuth",
+	allauth_oidc: "OpenID Connect",
 	apple: "Apple",
 	github: "GitHub",
 	google: "Google",
@@ -242,7 +243,7 @@ const providerNames = {
 type Provider = keyof typeof providerNames;
 
 export function hostedLinkedProviders(config: Configuration): Provider[] {
-	return config.broker
+	const providers: Provider[] = config.broker
 		? [
 				"allauth",
 				...(["apple", "microsoft"] as const).filter(
@@ -252,6 +253,8 @@ export function hostedLinkedProviders(config: Configuration): Provider[] {
 		: (["google", "apple", "microsoft", "github"] as const).filter(
 				(provider) => config[provider],
 			);
+	if (config.oidcLabel) providers.push("allauth_oidc");
+	return providers;
 }
 
 const linkedDisplay = z.object({
@@ -299,14 +302,20 @@ export function HostedLinkedAccounts({
 	userId,
 	accounts,
 	providers,
+	oidcLabel,
 	refresh,
 }: {
 	client: AllAuthClient;
 	userId: string;
 	accounts: LinkedAccount[];
 	providers: Provider[];
+	oidcLabel?: string;
 	refresh(): Promise<unknown>;
 }) {
+	const nameFor = (provider: Provider) =>
+		provider === "allauth_oidc" && oidcLabel
+			? oidcLabel
+			: providerNames[provider];
 	const action = useHostedOrganizationAction();
 	const [reauth, setReauth] = useState(false);
 	const accountRequest = useAccountRequest();
@@ -348,7 +357,7 @@ export function HostedLinkedAccounts({
 			<CardContent className="space-y-4">
 				{linked.map((account) => {
 					const name = Object.hasOwn(providerNames, account.providerId)
-						? providerNames[account.providerId as Provider]
+						? nameFor(account.providerId as Provider)
 						: account.providerId;
 					return (
 						<div
@@ -382,12 +391,12 @@ export function HostedLinkedAccounts({
 						key={provider}
 						className="flex flex-wrap items-center justify-between gap-3"
 					>
-						<p className="text-sm font-medium">{providerNames[provider]}</p>
+						<p className="text-sm font-medium">{nameFor(provider)}</p>
 						<Button
 							type="button"
 							size="sm"
 							variant="outline"
-							aria-label={`Link ${providerNames[provider]}`}
+							aria-label={`Link ${nameFor(provider)}`}
 							disabled={action.busy}
 							onClick={() => link(provider)}
 						>

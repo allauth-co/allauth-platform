@@ -121,12 +121,18 @@ function common(path: string) {
 }
 
 async function settled(assertion: () => void) {
-	await vi.waitFor(async () => {
+	// Keep debounce timers and successive query notifications inside act.
+	const deadline = Date.now() + 2_000;
+	for (;;) {
 		await act(
-			async () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
+			async () => new Promise<void>((resolve) => setTimeout(resolve, 10)),
 		);
-		assertion();
-	});
+		try {
+			return assertion();
+		} catch (error) {
+			if (Date.now() >= deadline) throw error;
+		}
+	}
 }
 
 type ButtonContainer = Pick<ParentNode, "querySelectorAll">;
@@ -169,7 +175,40 @@ function dialogForm() {
 	return form;
 }
 
+/** @see ../../../../docs/content/docs/integrations/allauth-managed-oauth.mdx */
+it.each([
+	true,
+	false,
+])("links an existing signed-in account to managed OIDC with broker=%s", async (broker) => {
+	const link = vi.fn();
+	const assign = vi
+		.spyOn(window.location, "assign")
+		.mockImplementation(() => {});
+	const { container } = await render(async (path, request) => {
+		if (path === "/api/config")
+			return { ...config, broker, oidcLabel: "Example Identity" };
+		if (path === "link-social") {
+			link(await request.json());
+			return { redirect: true, url: "https://provider.example.com/authorize" };
+		}
+		return common(path);
+	});
+	await settled(() =>
+		expect(container.textContent).toContain("Linked accounts"),
+	);
+	await click(container, "Link Example Identity");
+	expect(link).toHaveBeenCalledExactlyOnceWith({
+		provider: "allauth_oidc",
+		callbackURL: `${origin}/account/security`,
+	});
+	expect(assign).toHaveBeenCalledExactlyOnceWith(
+		"https://provider.example.com/authorize",
+	);
+});
+
+/** @see https://react.dev/reference/react/act */
 it("preserves password policy, device revoke, linked-provider operations and verified deletion", async () => {
+	const warnings = vi.spyOn(console, "error");
 	const unlink = vi.fn();
 	const change = vi.fn();
 	const revoke = vi.fn();
@@ -257,6 +296,9 @@ it("preserves password policy, device revoke, linked-provider operations and ver
 	);
 	expect(unlink).toHaveBeenCalledExactlyOnceWith({ accountId: google.id });
 	await click(container, "Link Google");
+	expect(warnings.mock.calls.map(([message]) => message)).not.toContainEqual(
+		expect.stringContaining("not wrapped in act"),
+	);
 	expect(link).toHaveBeenCalledExactlyOnceWith({
 		provider: "google",
 		callbackURL: `${origin}/account/security`,

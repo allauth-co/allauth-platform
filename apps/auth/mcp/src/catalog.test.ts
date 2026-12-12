@@ -127,6 +127,26 @@ function example(entry: AllAuthTool): Record<string, unknown> {
 }
 
 describe("AllAuth management tool catalog", () => {
+	it("keeps organization write credentials explicit, project-bound and sensitive", () => {
+		const issue = getTool("backend_credential_create");
+		const request = { project, name: "Application worker" };
+		expect(issue.sensitive).toBe(true);
+		expect(issue.readOnly).toBe(false);
+		expect(issue.buildRequest(request).body).not.toHaveProperty("scope");
+		expect(
+			issue.buildRequest({ ...request, scope: "organizations:manage" }),
+		).toEqual({
+			method: "POST",
+			path: `/api/admin/projects/${project}/backend-credentials`,
+			body: {
+				name: request.name,
+				scope: "organizations:manage",
+				expiresInDays: 90,
+			},
+		});
+		expect(() => issue.buildRequest({ ...request, scope: "admin" })).toThrow();
+	});
+
 	it("scopes sensitive Clerk imports to one native environment and defaults to dry run", () => {
 		const tool = getTool("users_import_clerk");
 		const user = {
@@ -286,6 +306,41 @@ describe("AllAuth management tool catalog", () => {
 			if (entry.destructive || entry.sensitive)
 				expect(entry.readOnly).toBe(false);
 		}
+	});
+
+	/** @see ../../../../../docs/content/docs/integrations/allauth-clerk-import.mdx */
+	it("excludes server-owned provenance and nonmetadata fields from user updates", () => {
+		const tool = getTool("user_metadata_update");
+		const input = { project, userId: "user_1" };
+		expect(() =>
+			tool.buildRequest({
+				...input,
+				privateMetadata: { allauthClerkMigration: {} },
+			}),
+		).toThrow();
+		expect(() =>
+			tool.buildRequest({ ...input, publicMetadata: {}, role: "admin" }),
+		).toThrow();
+		expect(() =>
+			tool.buildRequest({
+				...input,
+				publicMetadata: { comment: "x".repeat(65_000) },
+			}),
+		).toThrow();
+		expect(tool.buildRequest({ ...input, privateMetadata: {} })).toMatchObject({
+			method: "PATCH",
+			query: { project },
+			body: { privateMetadata: {} },
+		});
+		const clerk = getTool("users_import_clerk");
+		const sample = example(clerk);
+		const [user] = sample.users as Record<string, unknown>[];
+		expect(() =>
+			clerk.buildRequest({
+				...sample,
+				users: [{ ...user, privateMetadata: { allauthClerkMigration: {} } }],
+			}),
+		).toThrow();
 	});
 
 	it("requires an explicit tenant environment for every tenant operation", () => {
@@ -528,6 +583,30 @@ describe("AllAuth management tool catalog", () => {
 		expect(getTool("organization_get").description).toContain(
 			"bounded summary",
 		);
+	});
+
+	/** @see ../../lib/console/users.ts */
+	it("retains the user MFA filter and selected detail page", () => {
+		expect(
+			getTool("users_list").buildRequest({ project, mfa: "enrolled" }).query,
+		).toMatchObject({ mfa: "enrolled" });
+		const detail = {
+			project,
+			collection: "sessions",
+			search: "browser",
+			limit: 25,
+			offset: 25,
+		};
+		expect(
+			getTool("user_get").buildRequest({ ...detail, userId: "user_1" }).query,
+		).toEqual(detail);
+		expect(() =>
+			getTool("user_get").buildRequest({
+				...detail,
+				userId: "user_1",
+				limit: 101,
+			}),
+		).toThrow();
 	});
 
 	it("bounds pagination and preserves versioned policy bodies", () => {

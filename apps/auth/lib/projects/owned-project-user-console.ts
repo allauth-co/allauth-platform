@@ -2,9 +2,11 @@ import { CompiledQuery, Kysely, PostgresDialect, sql } from "kysely";
 import type { Pool } from "pg";
 import { ConsoleRequestError } from "../console/request-error";
 import {
+	consoleUserDetailQuery,
 	consoleUserListQuery,
 	getConsoleUser,
 	listConsoleUsers,
+	privateMetadataAssignment,
 	readConsoleUserMetadata,
 } from "../console/users";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
@@ -94,7 +96,11 @@ export function createOwnedProjectUserConsole(options: {
 					consoleUserListQuery(url.searchParams),
 				);
 			if (route.operation === "get")
-				return getConsoleUser(transaction, route.userId);
+				return getConsoleUser(
+					transaction,
+					route.userId,
+					consoleUserDetailQuery(url.searchParams),
+				);
 			const body = await readConsoleUserMetadata(request);
 			const changes = [sql`"updatedAt" = CURRENT_TIMESTAMP`];
 			if (body.publicMetadata !== undefined)
@@ -102,9 +108,7 @@ export function createOwnedProjectUserConsole(options: {
 					sql`"publicMetadata" = ${JSON.stringify(body.publicMetadata)}::jsonb`,
 				);
 			if (body.privateMetadata !== undefined)
-				changes.push(
-					sql`"privateMetadata" = ${JSON.stringify(body.privateMetadata)}::jsonb`,
-				);
+				changes.push(privateMetadataAssignment(body.privateMetadata));
 			const result = await sql`UPDATE "user" SET ${sql.join(changes)}
 				WHERE id = ${route.userId} RETURNING id`.execute(transaction);
 			if (!result.rows.length) throw new ConsoleRequestError(404);

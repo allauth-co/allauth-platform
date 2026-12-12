@@ -66,6 +66,12 @@ const project = z
 	);
 const tenant = { project };
 const clerkSourceId = z.string().regex(/^[A-Za-z0-9_.:-]{1,160}$/);
+const privateMetadata = z
+	.record(z.string(), z.json())
+	.refine(
+		(value) => !Object.hasOwn(value, "allauthClerkMigration"),
+		"Migration provenance is server-owned.",
+	);
 const clerkImportUser = z
 	.object({
 		sourceUserId: clerkSourceId,
@@ -102,7 +108,7 @@ const clerkImportUser = z
 		locked: z.boolean().default(false),
 		twoFactorEnabled: z.boolean().default(false),
 		publicMetadata: z.record(z.string(), z.json()).optional(),
-		privateMetadata: z.record(z.string(), z.json()).optional(),
+		privateMetadata: privateMetadata.optional(),
 	})
 	.strict();
 const workspaceId = uuid;
@@ -559,7 +565,7 @@ export const tools: AllAuthTool[] = [
 	),
 	tool(
 		"backend_credentials_list",
-		"List scoped read-only backend credentials; keys and hashes are excluded.",
+		"List scoped backend credentials. Keys and hashes are excluded.",
 		tenant,
 		true,
 		(v) => ({
@@ -569,11 +575,12 @@ export const tools: AllAuthTool[] = [
 	),
 	tool(
 		"backend_credential_create",
-		"Issue a project-bound directory:read backend credential once. It never grants sessions, writes or workspace administration.",
+		"Issue a project-bound backend credential once. Directory reads and managed organization writes use separate scopes. Neither grants sessions or workspace administration.",
 		{
 			...tenant,
 			name,
 			expiresInDays: z.number().int().min(1).max(90).default(90),
+			scope: z.enum(["directory:read", "organizations:manage"]).optional(),
 		},
 		false,
 		({ project: selected, ...body }) => ({
@@ -646,6 +653,7 @@ export const tools: AllAuthTool[] = [
 				.enum(["all", "verified", "unverified", "banned"])
 				.default("all"),
 			role: z.enum(["all", "admin", "user"]).default("all"),
+			mfa: z.enum(["all", "enrolled", "unenrolled"]).optional(),
 			sort: z
 				.enum(["createdAt", "name", "email", "lastSignInAt"])
 				.default("createdAt"),
@@ -658,13 +666,22 @@ export const tools: AllAuthTool[] = [
 	),
 	tool(
 		"user_get",
-		"Read one user from the selected environment, including directory details and metadata.",
-		{ ...tenant, userId: id },
+		"Read one user and public metadata. Choose a collection to search and page its rows. See pagination for totals and offsets.",
+		{
+			...tenant,
+			userId: id,
+			collection: z
+				.enum(["accounts", "sessions", "memberships", "recentEvents"])
+				.optional(),
+			search: search.removeDefault().optional(),
+			limit: page.limit.removeDefault().optional(),
+			offset: z.number().int().min(0).max(2147483647).optional(),
+		},
 		true,
-		({ project: selected, userId }) => ({
+		({ userId, ...query }) => ({
 			method: "GET",
 			path: `/api/admin/users/${segment(userId)}`,
-			query: { project: selected },
+			query,
 		}),
 	),
 	tool(
@@ -805,12 +822,12 @@ export const tools: AllAuthTool[] = [
 	),
 	tool(
 		"user_metadata_update",
-		"Replace supplied public and/or private metadata for one environment user. Omitted metadata is preserved.",
+		"Replace supplied public and/or private metadata for one environment user. Omitted metadata and server-owned import provenance are preserved.",
 		{
 			...tenant,
 			userId: id,
-			publicMetadata: z.record(z.string(), z.unknown()).optional(),
-			privateMetadata: z.record(z.string(), z.unknown()).optional(),
+			publicMetadata: z.record(z.string(), z.json()).optional(),
+			privateMetadata: privateMetadata.optional(),
 		},
 		false,
 		({ project: selected, userId, ...body }) => {
@@ -819,6 +836,8 @@ export const tools: AllAuthTool[] = [
 				body.privateMetadata === undefined
 			)
 				throw new Error("Supply publicMetadata or privateMetadata.");
+			if (JSON.stringify(body).length > 64_000)
+				throw new Error("Keep serialized metadata within 64,000 characters.");
 			return {
 				method: "PATCH",
 				path: `/api/admin/users/${segment(userId)}/metadata`,

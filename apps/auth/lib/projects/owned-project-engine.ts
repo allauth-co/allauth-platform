@@ -8,6 +8,7 @@ import type { AuthPolicy } from "../auth-policy/policy";
 import { authPolicySchema } from "../auth-policy/policy";
 import type { ApplicationBranding } from "../branding/types";
 import { clerkCompatiblePasswords } from "../clerk-password";
+import type { AuthEnvironment } from "../configuration";
 import { isPlatformAdmin } from "../configuration";
 import type { ActivitySource } from "../control/analytics-activity";
 import {
@@ -22,6 +23,11 @@ import {
 } from "../domains/hosted-oauth-requests";
 import { emailConfigured } from "../email/send";
 import { freshFeatureSession, isServerTokenRequest } from "../features/helpers";
+import { rememberLoginMethod } from "../features/last-login-method";
+import type { ManagedOptions } from "../managed/phone";
+import { checkChallenge, handlePhone, phonePaths } from "../managed/phone";
+import { publicServiceFlags } from "../managed/storage";
+import { observeSignInTravel } from "../managed/travel";
 import { applicationMfaCallback } from "../mfa-continuation";
 import { oauthBrowserReturnPath } from "../oauth-browser";
 import type { ProjectEmailAliasMap } from "../project-email-alias-config";
@@ -84,6 +90,7 @@ import {
 } from "./owned-project-issuer-authorization-query";
 import { ProjectOAuthError } from "./owned-project-issuer-http";
 import { ownedProjectIssuerMetadata } from "./owned-project-issuer-metadata";
+import { createManagedOrganizationService } from "./owned-project-managed-organizations";
 import { admitOwnedProjectNativeRoute } from "./owned-project-native-admission";
 import type { OwnedProjectOAuthOptions } from "./owned-project-oauth";
 import {
@@ -195,6 +202,7 @@ const maximumBodyBytes = 8192;
 const passwordLimit = { max: 20, window: 900, burst: 5 };
 
 interface OwnedProjectEngineOptions {
+	managedServices?: ManagedOptions;
 	database: Pool;
 	project: Pick<Project, "schemaName" | "slug">;
 	baseURL: string;
@@ -278,7 +286,13 @@ interface OwnedProjectEngineOptions {
 	platformDeviceNotifications?: boolean;
 	platformOAuth?: Pick<
 		OwnedProjectOAuthOptions,
-		"google" | "github" | "microsoft" | "tokenKeys" | "defaultErrorURL"
+		| "google"
+		| "github"
+		| "microsoft"
+		| "allauth_oidc"
+		| "oauthPopup"
+		| "tokenKeys"
+		| "defaultErrorURL"
 	>;
 	sso?: Omit<
 		OwnedProjectSsoOptions,
@@ -322,6 +336,7 @@ interface OwnedProjectEngineOptions {
 	>;
 	brokerTwoFactor?: AuthorizeProjectBrokerMfa;
 	security?: {
+		services?: { env: AuthEnvironment; realmId: string };
 		secret?: string;
 		requireTrustedIP?: boolean;
 		management?: boolean;
@@ -845,6 +860,7 @@ export function createOwnedProjectEngine(
 		const readsIncomingBrowser =
 			path === "/sign-in/email" ||
 			path === "/sign-in/username" ||
+			path === "/sign-in/phone-number" ||
 			path === "/sign-in/social" ||
 			eventMetadata.path === "/callback/:id" ||
 			path === "/verify-email" ||
@@ -942,6 +958,15 @@ export function createOwnedProjectEngine(
 				...browserEventContext(request),
 				metadata: eventMetadata,
 			});
+			const scope = options.security?.services;
+			if (scope && !user.isAnonymous)
+				await observeSignInTravel(
+					client,
+					scope.env,
+					scope.realmId,
+					user.id,
+					security.trustedIP(request),
+				);
 		}
 		// The audit trigger records ordinary primary sign-ins. Rotation and
 		// organization attribution use the surviving replacement session.
@@ -966,6 +991,13 @@ export function createOwnedProjectEngine(
 			);
 		}
 		rememberPreference(headers, rememberMe);
+		if (
+			!prior &&
+			primaryPath &&
+			realm !== platformCredentialRealm &&
+			!request.headers.has("authorization")
+		)
+			rememberLoginMethod(headers, prefix, path, secure);
 		if (!prior && primaryPath && user.emailVerified) {
 			const name = `${prefix}control_device`;
 			const known = await security.registerDevice(
@@ -1162,7 +1194,11 @@ export function createOwnedProjectEngine(
 				);
 		}
 		if (device?.setCookie) headers.append("Set-Cookie", device.setCookie);
-		if (path === "/sign-in/email" || path === "/sign-in/username") {
+		if (
+			path === "/sign-in/email" ||
+			path === "/sign-in/username" ||
+			path === "/sign-in/phone-number"
+		) {
 			if (callback) headers.set("Location", callback);
 			return json(
 				{
@@ -2611,7 +2647,21 @@ export function createOwnedProjectEngine(
 					);
 					if (denied) return securityBlocked();
 				}
-				return signUp.admit(request, operation, identity);
+				const decision = await signUp.admit(request, operation, identity);
+				if (
+					operation === "sign-up/email" &&
+					options.managedServices &&
+					!(decision instanceof Response) &&
+					(decision.allowed || !decision.retryAfter)
+				) {
+					const failure = await checkChallenge(
+						{ ...options.managedServices, store },
+						request,
+						"register",
+					);
+					if (failure) return failure;
+				}
+				return decision;
 			},
 		});
 	const emailSignIn = options.emailSignIn;
@@ -3158,6 +3208,10 @@ export function createOwnedProjectEngine(
 			trustedIP: options.trustedIP,
 			readBody: requestBody,
 		});
+	const passwordSafety =
+		options.passwordChange?.checkPasswordSafety ??
+		options.recovery?.checkPasswordSafety ??
+		options.signUp?.checkPasswordSafety;
 	const securityManagement =
 		options.security?.management &&
 		adminScope &&
@@ -3168,6 +3222,8 @@ export function createOwnedProjectEngine(
 			basePath: options.basePath,
 			trustedIP: options.trustedIP,
 			readBody: requestBody,
+			services: options.security.services,
+			breachedPasswords: Boolean(passwordSafety),
 			newDeviceNotifications: Boolean(
 				options.security.newDevice ||
 					(platformAuthority && options.platformDeviceNotifications),
@@ -3490,10 +3546,6 @@ export function createOwnedProjectEngine(
 			schemaName: options.project.schemaName,
 			project: options.project.slug,
 		});
-	const passwordSafety =
-		options.passwordChange?.checkPasswordSafety ??
-		options.recovery?.checkPasswordSafety ??
-		options.signUp?.checkPasswordSafety;
 	const passwordChange =
 		passwordSafety &&
 		createOwnedProjectPasswordChange({
@@ -3821,6 +3873,15 @@ export function createOwnedProjectEngine(
 
 	async function publicSDKConfiguration() {
 		const providerOptions = options.oauth;
+		const services = options.managedServices;
+		const billing =
+			services &&
+			(
+				await options.database.query(
+					`SELECT 1 FROM public."allauthTenantIntegration" WHERE "projectId"=$1 AND settings->>'enabled'='true'`,
+					[services.scope.realmId],
+				)
+			).rowCount;
 		const googleProvider = providerOptions?.google
 			? "google"
 			: providerOptions?.broker.hintGoogle
@@ -3829,6 +3890,14 @@ export function createOwnedProjectEngine(
 		const apple = Boolean(providerOptions?.apple);
 		const microsoft = Boolean(providerOptions?.microsoft);
 		return json({
+			...(billing ? { tenantBilling: true } : {}),
+			...(services
+				? await publicServiceFlags(
+						options.database,
+						services.env,
+						services.scope.realmId,
+					)
+				: {}),
 			nativePasskeys: (options.passkeys && options.sdk?.nativePasskeys) || {
 				enabled: false,
 				ios: false,
@@ -3838,6 +3907,10 @@ export function createOwnedProjectEngine(
 			signUpEnabled: policy.signUpEnabled,
 			emailVerificationRequired: policy.requireEmailVerification,
 			passwordPolicy: policy.passwordPolicy,
+			...(providerOptions?.allauth_oidc
+				? { oidcLabel: providerOptions.allauth_oidc.label }
+				: {}),
+			...(providerOptions?.oauthPopup ? { oauthPopup: true } : {}),
 			google: googleProvider !== null,
 			googleProvider,
 			apple,
@@ -3866,6 +3939,32 @@ export function createOwnedProjectEngine(
 		)
 			return forbidden();
 		const path = url.pathname.slice(options.basePath.length);
+		if (options.managedServices && phonePaths.has(path)) {
+			if (request.method !== "POST" || !trustedRequest(request.headers, true))
+				return forbidden();
+			if (
+				(path === "/phone-number/send-otp" ||
+					path === "/sign-in/phone-number") &&
+				(await store.transaction((tx) =>
+					security.admit(tx, request, {
+						message: path === "/phone-number/send-otp",
+					}),
+				))
+			)
+				return securityBlocked();
+			return handlePhone({
+				...options.managedServices,
+				store,
+				request,
+				path,
+				body: await requestBody(request),
+				signingSecret: securitySecret,
+				trustedIP: security.trustedIP(request),
+				current: (tx) => currentSession(request.headers, tx),
+				finish: async (tx, id) =>
+					primaryResult(tx, await store.lockUser(tx, id), request, true, path),
+			});
+		}
 		// These management methods are internal calls on the shared platform broker.
 		if (
 			path === "/admin/oauth2/create-client" ||
@@ -3896,6 +3995,7 @@ export function createOwnedProjectEngine(
 				ownedProjectOpenApi({
 					serverURL: `${origin}${options.basePath}`,
 					cookieName: sessionCookie,
+					managedServices: !!options.managedServices,
 					passwordMaxLength:
 						policy.emailAndPasswordEnabled && !missingSupportAdapter
 							? defaultPasswordPolicy.maxLength
@@ -4506,6 +4606,15 @@ export function createOwnedProjectEngine(
 			: undefined,
 		manageSCIMConsole: options.manageSCIMConsole,
 		manageOrganizationConsole: options.manageOrganizationConsole,
+		manageOrganization:
+			options.project.schemaName !== "public"
+				? createManagedOrganizationService({
+						database: options.database,
+						project: options.project,
+						membershipLimit: options.organization?.membershipLimit,
+						invitationEmail: options.organization?.invitationEmail,
+					})
+				: undefined,
 		manageUserConsole: options.manageUserConsole,
 		listAccountSessions,
 		revokeAccountSession,

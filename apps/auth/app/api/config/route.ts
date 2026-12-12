@@ -10,9 +10,16 @@ import {
 } from "@/lib/configuration";
 import { withPortalAuthDispatch } from "@/lib/domains/hosting";
 import { emailConfigured } from "@/lib/email/send";
+import { readOAuth } from "@/lib/managed/oauth-storage";
+import { publicServiceFlags } from "@/lib/managed/storage";
+import { projectRegistryPool } from "@/lib/projects/registry";
 import { publicBranding } from "@/sdk/branding";
 
 const projectCapabilities = z.object({
+	sms: z.boolean().optional(),
+	botChallenge: z.boolean().optional(),
+	oidcLabel: z.string().max(48).optional(),
+	oauthPopup: z.boolean().optional(),
 	apple: z.boolean(),
 	microsoft: z.boolean(),
 	googleProvider: z.enum(["google", "allauth"]).nullable(),
@@ -33,8 +40,21 @@ export function GET(request: Request) {
 			const available = authConfiguration(env);
 			if (!binding) {
 				const { policy } = await readAuthPolicy("platform", env);
+				const { policy: provider } = await readOAuth(
+					projectRegistryPool(env),
+					"platform",
+				);
 				return json({
 					...available,
+					...(await publicServiceFlags(
+						projectRegistryPool(env),
+						env,
+						"platform",
+					)),
+					...(provider.provider?.enabled
+						? { oidcLabel: provider.provider.label }
+						: {}),
+					...(provider.popup ? { oauthPopup: true } : {}),
 					apple: false,
 					appleProvider: null,
 					microsoftProvider: available.microsoft ? "microsoft" : null,
@@ -74,6 +94,10 @@ export function GET(request: Request) {
 				apiKeys: capability.apiKeys ?? available.apiKeys,
 				enterpriseSSO: capability.enterpriseSSO ?? available.enterpriseSSO,
 				scim: capability.scim ?? available.scim,
+				...(capability.sms ? { sms: true } : {}),
+				...(capability.botChallenge ? { botChallenge: true } : {}),
+				...(capability.oidcLabel ? { oidcLabel: capability.oidcLabel } : {}),
+				...(capability.oauthPopup ? { oauthPopup: true } : {}),
 				apple: capability.apple,
 				appleProvider: capability.apple ? "apple" : null,
 				microsoft: capability.microsoft,

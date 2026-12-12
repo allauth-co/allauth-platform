@@ -13,12 +13,16 @@ export type AllAuthPublicBranding = {
 };
 
 const uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
-const assetPath = new RegExp(`^/branding/${uuid}/${uuid}/${uuid}\\.(?:png|jpg|webp|ico)$`, "i");
+const assetPath = new RegExp(
+	`^/branding/${uuid}/${uuid}/${uuid}\\.(?:png|jpg|webp|ico)$`,
+	"i",
+);
 const controlCharacters = /[\u0000-\u001f\u007f]/;
 
 function nullableString(value: unknown): string | null {
 	if (value === undefined || value === null || value === "") return null;
-	if (typeof value !== "string" || controlCharacters.test(value)) throw new Error("Application branding could not be loaded.");
+	if (typeof value !== "string" || controlCharacters.test(value))
+		throw new Error("Application branding could not be loaded.");
 	return value.trim() || null;
 }
 function asset(value: unknown): string | null {
@@ -26,7 +30,16 @@ function asset(value: unknown): string | null {
 	if (!text) return null;
 	try {
 		const url = new URL(text);
-		if (text.length > 1024 || url.origin !== "https://assets.allauth.co" || url.username || url.password || url.search || url.hash || !assetPath.test(url.pathname)) throw new Error();
+		if (
+			text.length > 1024 ||
+			url.origin !== "https://assets.allauth.co" ||
+			url.username ||
+			url.password ||
+			url.search ||
+			url.hash ||
+			!assetPath.test(url.pathname)
+		)
+			throw new Error();
 		return url.href;
 	} catch {
 		throw new Error("Application branding could not be loaded.");
@@ -35,7 +48,8 @@ function asset(value: unknown): string | null {
 function color(value: unknown): string | null {
 	const text = nullableString(value);
 	if (!text) return null;
-	if (!/^#[a-f\d]{6}$/i.test(text)) throw new Error("Application branding could not be loaded.");
+	if (!/^#[a-f\d]{6}$/i.test(text))
+		throw new Error("Application branding could not be loaded.");
 	return text.toLowerCase();
 }
 
@@ -43,13 +57,26 @@ function color(value: unknown): string | null {
 export function publicBranding(value: unknown): AllAuthPublicBranding | null {
 	// Older servers return only the four capability flags.
 	if (value === undefined) return null;
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Application branding could not be loaded.");
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw new Error("Application branding could not be loaded.");
 	const fields = value as Record<string, unknown>;
 	const name = nullableString(fields.name);
 	const supportEmail = nullableString(fields.supportEmail);
-	if (!name || name.length > 200) throw new Error("Application branding could not be loaded.");
-	if (supportEmail && (supportEmail.length > 254 || !/^[^\s<>@]+@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?$/i.test(supportEmail))) throw new Error("Application branding could not be loaded.");
-	if (fields.showPoweredBy !== undefined && typeof fields.showPoweredBy !== "boolean") throw new Error("Application branding could not be loaded.");
+	if (!name || name.length > 200)
+		throw new Error("Application branding could not be loaded.");
+	if (
+		supportEmail &&
+		(supportEmail.length > 254 ||
+			!/^[^\s<>@]+@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?$/i.test(
+				supportEmail,
+			))
+	)
+		throw new Error("Application branding could not be loaded.");
+	if (
+		fields.showPoweredBy !== undefined &&
+		typeof fields.showPoweredBy !== "boolean"
+	)
+		throw new Error("Application branding could not be loaded.");
 	return {
 		name,
 		supportEmail,
@@ -64,28 +91,150 @@ export function publicBranding(value: unknown): AllAuthPublicBranding | null {
 
 /** Accept the original capability contract and optional centrally managed application branding. */
 export function publicSDKConfiguration(value: unknown) {
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Sign-in options could not be loaded.");
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw new Error("Sign-in options could not be loaded.");
 	const fields = value as Record<string, unknown>;
-	const { emailPassword, google, googleProvider, apple, appleProvider, microsoft, microsoftProvider, organizations, twoFactor, profileImageUpload, profileImageOwnershipAndDeletion, signUpEnabled, emailVerificationRequired, passwordPolicy } = fields;
-	if (typeof emailPassword !== "boolean" || typeof google !== "boolean" || typeof organizations !== "boolean" || typeof twoFactor !== "boolean") throw new Error("Sign-in options could not be loaded.");
-	if (googleProvider !== undefined && ((googleProvider !== null && googleProvider !== "google" && googleProvider !== "allauth") || Boolean(googleProvider) !== google)) throw new Error("Sign-in options could not be loaded.");
-	if (apple !== undefined && typeof apple !== "boolean") throw new Error("Sign-in options could not be loaded.");
-	if (appleProvider !== undefined && ((appleProvider !== null && appleProvider !== "apple") || Boolean(appleProvider) !== Boolean(apple))) throw new Error("Sign-in options could not be loaded.");
-	if (microsoft !== undefined && typeof microsoft !== "boolean") throw new Error("Sign-in options could not be loaded.");
-	if (microsoftProvider !== undefined && ((microsoftProvider !== null && microsoftProvider !== "microsoft") || Boolean(microsoftProvider) !== Boolean(microsoft))) throw new Error("Sign-in options could not be loaded.");
-	if (profileImageOwnershipAndDeletion !== undefined && typeof profileImageOwnershipAndDeletion !== "boolean") throw new Error("Sign-in options could not be loaded.");
-	if (profileImageUpload !== undefined && typeof profileImageUpload !== "boolean") throw new Error("Sign-in options could not be loaded.");
-	if (signUpEnabled !== undefined && typeof signUpEnabled !== "boolean") throw new Error("Sign-in options could not be loaded.");
-	if (emailVerificationRequired !== undefined && typeof emailVerificationRequired !== "boolean") throw new Error("Sign-in options could not be loaded.");
+	const {
+		oidcLabel,
+		oauthPopup,
+		sms,
+		botChallenge,
+		phoneSettings,
+		tenantBilling,
+		enterpriseSSO,
+	} = fields;
+	if (
+		[sms, botChallenge, phoneSettings, tenantBilling, enterpriseSSO].some(
+			(value) => value !== undefined && typeof value !== "boolean",
+		)
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (
+		oidcLabel !== undefined &&
+		(typeof oidcLabel !== "string" ||
+			!oidcLabel.trim() ||
+			oidcLabel.length > 48)
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (oauthPopup !== undefined && typeof oauthPopup !== "boolean")
+		throw new Error("Sign-in options could not be loaded.");
+	const {
+		emailPassword,
+		google,
+		googleProvider,
+		apple,
+		appleProvider,
+		microsoft,
+		microsoftProvider,
+		organizations,
+		twoFactor,
+		profileImageUpload,
+		profileImageOwnershipAndDeletion,
+		signUpEnabled,
+		emailVerificationRequired,
+		passwordPolicy,
+	} = fields;
+	if (
+		typeof emailPassword !== "boolean" ||
+		typeof google !== "boolean" ||
+		typeof organizations !== "boolean" ||
+		typeof twoFactor !== "boolean"
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (
+		googleProvider !== undefined &&
+		((googleProvider !== null &&
+			googleProvider !== "google" &&
+			googleProvider !== "allauth") ||
+			Boolean(googleProvider) !== google)
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (apple !== undefined && typeof apple !== "boolean")
+		throw new Error("Sign-in options could not be loaded.");
+	if (
+		appleProvider !== undefined &&
+		((appleProvider !== null && appleProvider !== "apple") ||
+			Boolean(appleProvider) !== Boolean(apple))
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (microsoft !== undefined && typeof microsoft !== "boolean")
+		throw new Error("Sign-in options could not be loaded.");
+	if (
+		microsoftProvider !== undefined &&
+		((microsoftProvider !== null && microsoftProvider !== "microsoft") ||
+			Boolean(microsoftProvider) !== Boolean(microsoft))
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (
+		profileImageOwnershipAndDeletion !== undefined &&
+		typeof profileImageOwnershipAndDeletion !== "boolean"
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (
+		profileImageUpload !== undefined &&
+		typeof profileImageUpload !== "boolean"
+	)
+		throw new Error("Sign-in options could not be loaded.");
+	if (signUpEnabled !== undefined && typeof signUpEnabled !== "boolean")
+		throw new Error("Sign-in options could not be loaded.");
+	if (
+		emailVerificationRequired !== undefined &&
+		typeof emailVerificationRequired !== "boolean"
+	)
+		throw new Error("Sign-in options could not be loaded.");
 	return {
-		capabilities: { emailPassword, google, ...(apple === undefined ? {} : { apple, ...(appleProvider === undefined ? {} : { appleProvider: appleProvider as "apple" | null }) }), ...(microsoft === undefined ? {} : { microsoft, ...(microsoftProvider === undefined ? {} : { microsoftProvider: microsoftProvider as "microsoft" | null }) }), ...(googleProvider === undefined ? {} : { googleProvider: googleProvider as "google" | "allauth" | null }), organizations, twoFactor, profileImageUpload: profileImageUpload === true, profileImageOwnershipAndDeletion: profileImageOwnershipAndDeletion === true, ...(signUpEnabled === undefined ? {} : { signUpEnabled }), ...(emailVerificationRequired === undefined ? {} : { emailVerificationRequired }), ...(passwordPolicy === undefined ? {} : { passwordPolicy: publicPasswordPolicy(passwordPolicy) }) },
+		capabilities: {
+			...(typeof enterpriseSSO === "boolean" ? { enterpriseSSO } : {}),
+			...(tenantBilling === true ? { tenantBilling } : {}),
+			...(phoneSettings === true ? { phoneSettings } : {}),
+			...(sms === true ? { sms } : {}),
+			...(botChallenge === true ? { botChallenge } : {}),
+			...(oidcLabel ? { oidcLabel } : {}),
+			...(oauthPopup ? { oauthPopup } : {}),
+			emailPassword,
+			google,
+			...(apple === undefined
+				? {}
+				: {
+						apple,
+						...(appleProvider === undefined
+							? {}
+							: { appleProvider: appleProvider as "apple" | null }),
+					}),
+			...(microsoft === undefined
+				? {}
+				: {
+						microsoft,
+						...(microsoftProvider === undefined
+							? {}
+							: { microsoftProvider: microsoftProvider as "microsoft" | null }),
+					}),
+			...(googleProvider === undefined
+				? {}
+				: { googleProvider: googleProvider as "google" | "allauth" | null }),
+			organizations,
+			twoFactor,
+			profileImageUpload: profileImageUpload === true,
+			profileImageOwnershipAndDeletion:
+				profileImageOwnershipAndDeletion === true,
+			...(signUpEnabled === undefined ? {} : { signUpEnabled }),
+			...(emailVerificationRequired === undefined
+				? {}
+				: { emailVerificationRequired }),
+			...(passwordPolicy === undefined
+				? {}
+				: { passwordPolicy: publicPasswordPolicy(passwordPolicy) }),
+		},
 		branding: publicBranding(fields.branding),
 	};
 }
 
 function channels(hex: string): number[] {
-	if (!/^#[a-f\d]{6}$/i.test(hex)) throw new Error("A six-digit color is required.");
-	return [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16));
+	if (!/^#[a-f\d]{6}$/i.test(hex))
+		throw new Error("A six-digit color is required.");
+	return [1, 3, 5].map((start) =>
+		Number.parseInt(hex.slice(start, start + 2), 16),
+	);
 }
 function luminance(values: number[]): number {
 	const linear = values.map((channel) => {
@@ -107,9 +256,15 @@ export function brandLinkColor(hex: string, mode: "light" | "dark"): string {
 	const background = mode === "light" ? 1 : luminance(channels("#1c1d20"));
 	const target = mode === "light" ? 0 : 255;
 	for (let step = 0; step <= 100; step++) {
-		const adjusted = original.map((channel) => Math.round(channel + (target - channel) * step / 100));
+		const adjusted = original.map((channel) =>
+			Math.round(channel + ((target - channel) * step) / 100),
+		);
 		const value = luminance(adjusted);
-		if ((Math.max(value, background) + 0.05) / (Math.min(value, background) + 0.05) >= 4.5) {
+		if (
+			(Math.max(value, background) + 0.05) /
+				(Math.min(value, background) + 0.05) >=
+			4.5
+		) {
 			return `#${adjusted.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
 		}
 	}

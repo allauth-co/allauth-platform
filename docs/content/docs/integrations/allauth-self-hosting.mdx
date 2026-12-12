@@ -10,3 +10,26 @@ The repository’s [self-hosting guide](https://github.com/allauth-co/allauth-pl
 Keep your application’s signed same-origin proxy and set `allauthURL` on `createAllAuthProxy` to your instance’s HTTPS origin. Its console setup guide supplies the project slug, proxy secret, application origin and provider callbacks. Keep credentials server-side.
 
 Self-hosting includes attribution removal and no monthly organization-member or impersonation quotas. Authorization, security protections and auditing remain active. Optional email, storage, custom-domain routing, SSO and SCIM need their matching provider configuration. SMS delivery is not provisioned by the deployment stack.
+
+The admin integration guide uses your configured `ALLAUTH_AUTH_URL` for
+the SDK download command and the server proxy’s `allauthURL`. Keep
+`APP_ORIGIN` set to the selected application environment’s primary origin.
+Provider return URLs point to the application’s proxy.
+
+## Optional sign-in location monitoring
+
+Mount an operator-managed GeoLite2-City or GeoIP2-City MMDB file read-only
+on each server. Set `ALLAUTH_GEOIP_DATABASE` to its absolute path inside
+the service. Keep the database current and under 256 MiB. The server checks
+for a replacement at most once every five minutes. Enable **Impossible travel
+alerts** separately for each environment. A trusted client IP is required.
+Location lookups run locally.
+
+Following a successful primary sign-in, AllAuth keeps the latest position
+rounded to whole degrees and the lookup's accuracy radius. It ignores uncertain
+locations and observations at least 24 hours old. Maintenance prunes expired
+positions. Turning off the feature clears that environment's positions.
+A large, unexpectedly fast change creates a `security.impossible-travel` event
+in **Logs** without locations or IP addresses in that event. The alert never
+blocks a sign-in. A VPN or a mobile network can change the apparent location.
+Investigate the user's session history before taking action.

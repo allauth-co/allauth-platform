@@ -4,7 +4,7 @@ import { getAuthEnvironment } from "../auth-environment";
 import { withProjectSettingsWrite } from "../auth-policy/serialization";
 import { authPolicyRepository } from "../auth-policy/storage";
 import { authConfiguration, authOrigin } from "../configuration";
-import { domainDefaults } from "../domains/validation";
+import { projectAccountsOrigins } from "../domains/repository";
 import { isHttpError } from "../http-error";
 import { getProject, projectRegistryPool } from "../projects/registry";
 import {
@@ -58,19 +58,11 @@ export async function googleProviderRoute(
 						return work(dependencies(transaction));
 					}),
 				callbackUrls: async (project) => {
-					const hosted = (
-						await database.query<{ hostname: string }>(
-							'SELECT h.hostname FROM public."allauthCustomHostname" h JOIN public."allauthDomainPair" d ON d.id=h."pairId" WHERE h."projectId"=$1 AND h.kind=\'accounts\' AND d.deleting=false AND (SELECT COUNT(*) FROM public."allauthCustomHostname" s WHERE s."pairId"=d.id AND s."ownershipVerifiedAt" IS NOT NULL AND s."providerStatus"=\'active\' AND s."sslStatus"=\'active\' AND s."routingVerifiedAt" IS NOT NULL AND s."lastIssue" IS NULL)=2 ORDER BY h.hostname',
-							[project.id],
-						)
-					).rows;
+					const hosted = await projectAccountsOrigins(project, env, database);
 					return [
 						...new Set([
 							`${project.primaryOrigin}/api/allauth/callback/google`,
-							`${domainDefaults(project.slug, env).accounts}/api/auth/callback/google`,
-							...hosted.map(
-								(host) => `https://${host.hostname}/api/auth/callback/google`,
-							),
+							...hosted.map((origin) => `${origin}/api/auth/callback/google`),
 						]),
 					];
 				},

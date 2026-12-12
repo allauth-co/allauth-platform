@@ -1,5 +1,3 @@
-import { useSyncExternalStore } from "react";
-
 /** A safe, public error returned by the app's AllAuth proxy. */
 export type AllAuthClientError = {
 	code?: string;
@@ -23,7 +21,7 @@ export type ClientQueryOptions<Q = ClientQuery> = {
 	signal?: AbortSignal;
 };
 
-type QueryState<T, Q> = {
+export type QueryState<T, Q> = {
 	data: T | null;
 	error: AllAuthClientError | null;
 	isPending: boolean;
@@ -126,6 +124,8 @@ export function createClientQuery<T, Q extends ClientQuery = ClientQuery>(
 
 	return {
 		invalidate,
-		useQuery: () => useSyncExternalStore(subscribe, read, readServer),
+		subscribe,
+		read,
+		readServer,
 	};
 }

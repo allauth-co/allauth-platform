@@ -150,6 +150,7 @@ function SecurityCards({
 								userId={user.id}
 								accounts={accounts.data}
 								providers={providers}
+								oidcLabel={config.oidcLabel}
 								refresh={accounts.refetch}
 							/>
 						)}

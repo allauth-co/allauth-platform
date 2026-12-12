@@ -1,9 +1,13 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
-import { publicBranding } from "@/sdk/branding";
 import type { PasswordPolicy } from "@/lib/auth-policy/password";
 import type { AllAuthPublicBranding } from "@/sdk/branding";
+import { publicBranding } from "@/sdk/branding";
 export interface Configuration {
+	sms?: boolean;
+	botChallenge?: boolean;
+	oidcLabel?: string;
+	oauthPopup?: boolean;
 	google: boolean;
 	apple?: boolean;
 	appleProvider?: "apple" | null;
@@ -32,7 +36,12 @@ export function useConfiguration() {
 			if (!response.ok)
 				throw new Error("Unable to load authentication configuration");
 			const data: Configuration = await response.json();
-			return { ...data, ...(data.branding === undefined ? {} : { branding: publicBranding(data.branding) }) };
+			return {
+				...data,
+				...(data.branding === undefined
+					? {}
+					: { branding: publicBranding(data.branding) }),
+			};
 		},
 		staleTime: 60_000,
 	});

@@ -3,6 +3,7 @@ import * as z from "zod";
 import { json } from "@/lib/api";
 import { getAuthEnvironment } from "@/lib/auth";
 import { setting } from "@/lib/configuration";
+import { consoleBody } from "@/lib/console/database";
 import { recordSdkVersionObservation } from "@/lib/notifications/repository";
 import { backendCredentialRepository } from "@/lib/projects/backend-credentials";
 import { readLegacyProjectKeyring } from "@/lib/projects/legacy-project-keyring";
@@ -54,6 +55,71 @@ async function handle(
 			return json({ error: "Project authentication route not found." }, 404);
 		const environment = await getAuthEnvironment();
 		const project = await getProject(slug, environment);
+		const pathname = new URL(request.url).pathname;
+		if (
+			pathname === `/api/projects/${project.slug}/auth/managed-organizations`
+		) {
+			const headers = { "Cache-Control": "no-store" };
+			if (request.method !== "POST")
+				return new Response(null, {
+					status: 405,
+					headers: { ...headers, Allow: "POST" },
+				});
+			if (
+				[
+					"origin",
+					"cookie",
+					"authorization",
+					"sec-fetch-site",
+					"allauth-proxy-signature",
+				].some((name) => request.headers.has(name))
+			)
+				return Response.json(
+					{
+						code: "UNAUTHORIZED",
+						message: "A server-scoped organization credential is required.",
+					},
+					{ status: 401, headers },
+				);
+			const credentialId = await backendCredentialRepository(
+				projectRegistryPool(environment),
+			).authorizeManaged(project.id, request.headers);
+			const body = await consoleBody(request);
+			return await withResolvedProjectAuthEngine(
+				project,
+				async ({ engine, consumeAdmission }) => {
+					if (!engine.manageOrganization)
+						return Response.json(
+							{
+								code: "MANAGED_ORGANIZATIONS_UNAVAILABLE",
+								message:
+									"Managed organizations are unavailable in this environment.",
+							},
+							{ status: 503, headers },
+						);
+					const admission = await consumeAdmission(
+						`managed-organizations:v1:${project.id}:${credentialId}`,
+					);
+					if (!admission.allowed)
+						return Response.json(
+							{ code: "RATE_LIMITED", message: "Try again shortly." },
+							{
+								status: 429,
+								headers: {
+									...headers,
+									"Retry-After": String(
+										Math.max(1, Math.ceil(admission.retryAfter)),
+									),
+								},
+							},
+						);
+					const result = await engine.manageOrganization(body, credentialId);
+					result.headers.set("Cache-Control", "no-store");
+					return result;
+				},
+				environment,
+			);
+		}
 		if (
 			!request.headers.get("allauth-proxy-signature") &&
 			projectEngineSelected(environment, project)
@@ -84,10 +150,11 @@ async function handle(
 						request,
 						project,
 						{
-							authorize: (headers) =>
-								backendCredentialRepository(
+							authorize: async (headers) => {
+								await backendCredentialRepository(
 									projectRegistryPool(environment),
-								).authorize(project.id, headers),
+								).authorize(project.id, headers);
+							},
 							consume: consumeAdmission,
 							read: (operation, headers, query) =>
 								engine.readDirectory(operation, headers, query),

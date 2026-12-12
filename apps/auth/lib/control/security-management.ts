@@ -84,24 +84,28 @@ export function controlSecurityManagementRepository(
 	}
 
 	async function report(capabilities: {
+		botChallenge?: boolean;
+		impossibleTravel?: boolean;
 		newDeviceNotifications: boolean;
 		breachedPasswords: boolean;
 	}) {
 		const current = now();
-		const [policy, rules, stats] = await Promise.all([
-			getPolicy(),
-			database.query<SecurityRuleRow>(
-				`SELECT id,type,value,reason,"expiresAt","createdAt" FROM "allauthSecurityRule"
-				 WHERE "expiresAt" IS NULL OR "expiresAt" > $1 ORDER BY "createdAt" DESC LIMIT 500`,
-				[current],
-			),
-			database.query<{ blockedRequests: string; last24hFailures: string }>(
-				`SELECT COUNT(*) FILTER (WHERE type='security.blocked' AND outcome='blocked') AS "blockedRequests",
-				 COUNT(*) FILTER (WHERE type='security.sign-in-failed') AS "last24hFailures"
-				 FROM "allauthEvent" WHERE "createdAt" >= $1`,
-				[new Date(current.getTime() - 86_400_000)],
-			),
-		]);
+		// These reads share the transaction client holding the administrator locks.
+		const policy = await getPolicy();
+		const rules = await database.query<SecurityRuleRow>(
+			`SELECT id,type,value,reason,"expiresAt","createdAt" FROM "allauthSecurityRule"
+			 WHERE "expiresAt" IS NULL OR "expiresAt" > $1 ORDER BY "createdAt" DESC LIMIT 500`,
+			[current],
+		);
+		const stats = await database.query<{
+			blockedRequests: string;
+			last24hFailures: string;
+		}>(
+			`SELECT COUNT(*) FILTER (WHERE type='security.blocked' AND outcome='blocked') AS "blockedRequests",
+			 COUNT(*) FILTER (WHERE type='security.sign-in-failed') AS "last24hFailures"
+			 FROM "allauthEvent" WHERE "createdAt" >= $1`,
+			[new Date(current.getTime() - 86_400_000)],
+		);
 		return {
 			policy,
 			rules: rules.rows.map(publicRule),
@@ -115,8 +119,8 @@ export function controlSecurityManagementRepository(
 				velocity: true,
 				blockRules: true,
 				newDeviceNotifications: capabilities.newDeviceNotifications,
-				botChallenge: false,
-				impossibleTravel: false,
+				botChallenge: capabilities.botChallenge ?? false,
+				impossibleTravel: capabilities.impossibleTravel ?? false,
 				breachedPasswords: capabilities.breachedPasswords,
 			},
 		};

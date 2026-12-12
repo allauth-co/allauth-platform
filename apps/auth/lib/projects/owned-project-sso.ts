@@ -91,6 +91,7 @@ export const ownedProjectSsoInput = z.strictObject({
 	domain: z.string().min(1).max(253).optional(),
 	email: z.email().max(320).optional(),
 	providerType: z.enum(["oidc", "saml"]).optional(),
+	sdkProxy: z.literal(true).optional(),
 	callbackURL: z.string().max(2048).optional(),
 	newUserCallbackURL: z.string().max(2048).optional(),
 	errorCallbackURL: z.string().max(2048).optional(),
@@ -111,6 +112,8 @@ export interface OwnedProjectSsoOptions extends ProjectSsoAdmission {
 	baseURL: string;
 	basePath: string;
 	trustedOrigins: readonly string[];
+	/** The canonical registered application origin for signed SDK OIDC callbacks. */
+	sdkOrigin?: string;
 	signingSecret: string;
 	tokenKeys?: LegacyMfaKeys;
 	defaultErrorURL: string;
@@ -241,8 +244,23 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 			...init,
 			redirect: "error",
 		});
-	const redirectURI = (providerId: string) =>
-		`${origin}${options.basePath}/sso/callback/${providerId}`;
+	const redirectURI = (providerId: string, sdkOrigin?: string) =>
+		`${sdkOrigin ? `${sdkOrigin}/api/allauth` : `${origin}${options.basePath}`}/sso/callback/${providerId}`;
+
+	// prepareProjectAuthentication verifies signed requests and removes unsigned
+	// proxy assertions before dispatch. Hosted and platform callbacks stay native.
+	function signedApp(request: Request, candidate: string) {
+		return (
+			!platform &&
+			options.basePath === `/api/projects/${slug}/auth` &&
+			candidate === options.sdkOrigin &&
+			candidate !== origin &&
+			origins.has(candidate) &&
+			request.headers.get("origin") === candidate &&
+			request.headers.get("allauth-proxy-origin") === candidate &&
+			!!request.headers.get("allauth-proxy-signature")
+		);
+	}
 	const resolvers = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 	function route(request: Request, path: string) {
@@ -369,7 +387,17 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 			body.errorCallbackURL === undefined
 				? undefined
 				: allowedSsoDestination(body.errorCallbackURL, caller, origins);
-		if (!destination || newUser === null || error === null)
+		if (
+			!destination ||
+			newUser === null ||
+			error === null ||
+			(body.sdkProxy &&
+				(body.providerType !== "oidc" ||
+					!signedApp(request, caller) ||
+					destination.origin !== caller ||
+					(newUser && newUser.origin !== caller) ||
+					(error && error.origin !== caller)))
+		)
 			return json(
 				{
 					code: "FORBIDDEN",
@@ -448,7 +476,10 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 			if (!scopes.includes("openid")) throw new Error("OpenID scope required.");
 			for (const [name, value] of Object.entries({
 				client_id: config.clientId,
-				redirect_uri: redirectURI(provider.providerId),
+				redirect_uri: redirectURI(
+					provider.providerId,
+					body.sdkProxy ? caller : undefined,
+				),
 				response_type: "code",
 				scope: scopes.join(" "),
 				state,
@@ -475,7 +506,10 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 				codeVerifier: verifier,
 				idTokenNonce: nonce,
 				requestSignUp: body.requestSignUp,
-				serverContext: { ssoProviderReference: ssoProviderReference(provider) },
+				serverContext: {
+					ssoProviderReference: ssoProviderReference(provider),
+					...(body.sdkProxy && { sdkOrigin: caller }),
+				},
 			});
 			const signature = createHmac("sha256", options.signingSecret)
 				.update(state)
@@ -534,7 +568,7 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 			client,
 			auth,
 			query,
-			redirectURI(provider.providerId),
+			redirectURI(provider.providerId, flow.serverContext.sdkOrigin),
 			config.pkce ? flow.codeVerifier : oauth.nopkce, // cspell:ignore nopkce
 			requestOptions,
 		);
@@ -650,6 +684,11 @@ export function createOwnedProjectSso(options: OwnedProjectSsoOptions) {
 		try {
 			flow = await store.consume(state, providerId);
 			if (!flow) return failure("invalid_state", undefined, true);
+			if (
+				flow.serverContext.sdkOrigin &&
+				!signedApp(request, flow.serverContext.sdkOrigin)
+			)
+				return failure("invalid_state", undefined, true);
 			const destination = allowedSsoDestination(
 				flow.callbackURL,
 				origin,

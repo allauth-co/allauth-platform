@@ -132,6 +132,14 @@ export async function writeApplicationSettings(
 			database: client,
 			lock: true,
 		});
+		// A waiting settings save must not recreate branding after an application
+		// owner has removed the last environment under this workspace lock.
+		const current = await applicationScope(projectId, client);
+		if (
+			current.applicationId !== scope.applicationId ||
+			current.workspaceId !== scope.workspaceId
+		)
+			throw httpError("CONFLICT", { message: settingsConflict });
 		let row = await readRow(scope, client, true);
 		if (!row)
 			row = (

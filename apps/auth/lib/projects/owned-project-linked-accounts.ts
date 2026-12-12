@@ -7,6 +7,7 @@ import { checkedProjectSchema } from "./validation";
 
 const supportedProvider = z.enum([
 	"allauth",
+	"allauth_oidc",
 	"google",
 	"github",
 	"microsoft",

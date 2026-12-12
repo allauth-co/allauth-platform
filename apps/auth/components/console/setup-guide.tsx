@@ -12,10 +12,12 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
 import { managementHref } from "@/components/control/helpers";
 import { Button } from "@/components/ui/button";
-import { publishedSdkInstallPeers, publishedSdkVersion } from "@/lib/published-sdk";
+import {
+	publishedSdkInstallPeers,
+	publishedSdkVersion,
+} from "@/lib/published-sdk";
 import {
 	Badge,
 	CopyValue,
@@ -35,12 +37,12 @@ import "./domains.css";
 export function ConsoleSetupGuide({
 	project,
 	workspace,
+	serviceOrigin,
 }: {
 	project?: string;
 	workspace?: string;
+	serviceOrigin: string;
 }) {
-	const [downloadOrigin, setDownloadOrigin] = useState("https://allauth.co");
-	useEffect(() => setDownloadOrigin(window.location.origin), []);
 	const archiveName = `allauth-react-${publishedSdkVersion}.tgz`;
 	const downloadPath = `/sdk/${archiveName}`;
 	const workspaces = useConsoleWorkspaces();
@@ -171,10 +173,7 @@ export function ConsoleSetupGuide({
 							<div className="guide-sdk-download">
 								<Badge>Direct download · {publishedSdkVersion}</Badge>
 								<Button asChild variant="outline" size="sm">
-									<a
-										href={downloadPath}
-										download={archiveName}
-									>
+									<a href={downloadPath} download={archiveName}>
 										Download SDK
 										<Package size={14} className="ml-2" />
 									</a>
@@ -182,7 +181,11 @@ export function ConsoleSetupGuide({
 							</div>
 							<CodeBlock
 								label="Install in your application"
-								value={["pnpm add", downloadOrigin + downloadPath, ...publishedSdkInstallPeers].join(" ")}
+								value={[
+									"pnpm add",
+									serviceOrigin + downloadPath,
+									...publishedSdkInstallPeers,
+								].join(" ")}
 							/>
 							<p className="guide-note">
 								Direct download, not published to npm. The package exports
@@ -196,7 +199,11 @@ export function ConsoleSetupGuide({
 								/>
 								<CodeBlock
 									label="Install your local tarball"
-									value={["pnpm add", `/path/to/${archiveName}`, ...publishedSdkInstallPeers].join(" ")}
+									value={[
+										"pnpm add",
+										`/path/to/${archiveName}`,
+										...publishedSdkInstallPeers,
+									].join(" ")}
 								/>
 							</details>
 							<CodeBlock
@@ -237,7 +244,7 @@ export function ConsoleSetupGuide({
 							</p>
 							<CodeBlock
 								label="app/api/allauth/[...all]/route.ts"
-								value={`import { createAllAuthProxy } from "@allauth/react/next";\n\nexport const runtime = "nodejs";\nexport const dynamic = "force-dynamic";\n\nconst proxy = createAllAuthProxy({\n  project: process.env.ALLAUTH_PROJECT!,\n  proxySecret: process.env.ALLAUTH_PROXY_SECRET!,\n  appOrigin: process.env.APP_ORIGIN!,\n  allauthURL: "https://allauth.co",\n});\n\nexport const GET = proxy;\nexport const POST = proxy;`}
+								value={`import { createAllAuthProxy } from "@allauth/react/next";\n\nexport const runtime = "nodejs";\nexport const dynamic = "force-dynamic";\n\nconst proxy = createAllAuthProxy({\n  project: process.env.ALLAUTH_PROJECT!,\n  proxySecret: process.env.ALLAUTH_PROXY_SECRET!,\n  appOrigin: process.env.APP_ORIGIN!,\n  allauthURL: ${JSON.stringify(serviceOrigin)},\n});\n\nexport const GET = proxy;\nexport const POST = proxy;`}
 							/>
 						</GuideStep>
 						<GuideStep
@@ -328,27 +335,40 @@ export function ConsoleSetupGuide({
 							icon={<KeyRound size={18} />}
 						>
 							<p>
-								Google, Apple and Microsoft are included in the standard
-								sign-in and sign-up components. Each button appears when its
-								connection is configured for this environment.
+								Google, Apple and Microsoft are included in the standard sign-in
+								and sign-up components. Each button appears when its connection
+								is configured for this environment.
 							</p>
 							<p>
 								Connect Google under User &amp; authentication → Social
-								connections. Your operator connects Apple with an Apple
-								Services ID and Microsoft with a Microsoft Entra app registration.
+								connections. Your operator connects Apple with an Apple Services
+								ID and Microsoft with a Microsoft Entra app registration.
 								Register the exact return URLs below with each provider.
 							</p>
-							<CodeBlock label="Google return URL" value={`${selected.primaryOrigin}/api/allauth/callback/google`} />
+							<CodeBlock
+								label="Google return URL"
+								value={`${selected.primaryOrigin}/api/allauth/callback/google`}
+							/>
 							{selected.primaryOrigin.startsWith("https:") ? (
-								<CodeBlock label="Apple return URL" value={`${selected.primaryOrigin}/api/allauth/callback/apple`} />
+								<CodeBlock
+									label="Apple return URL"
+									value={`${selected.primaryOrigin}/api/allauth/callback/apple`}
+								/>
 							) : (
-								<p className="guide-note">Apple requires an HTTPS app origin. Use a separate environment with an HTTPS origin to test Apple sign-in.</p>
+								<p className="guide-note">
+									Apple requires an HTTPS app origin. Use a separate environment
+									with an HTTPS origin to test Apple sign-in.
+								</p>
 							)}
-							<CodeBlock label="Microsoft return URL" value={`${selected.primaryOrigin}/api/allauth/callback/microsoft`} />
+							<CodeBlock
+								label="Microsoft return URL"
+								value={`${selected.primaryOrigin}/api/allauth/callback/microsoft`}
+							/>
 							<p className="guide-note">
-								Use separate Development and Production connections. Install this
-								SDK in existing apps to receive the provider buttons automatically,
-								then test each enabled provider through sign-in, sign-up and sign-out.
+								Use separate Development and Production connections. Install
+								this SDK in existing apps to receive the provider buttons
+								automatically, then test each enabled provider through sign-in,
+								sign-up and sign-out.
 							</p>
 						</GuideStep>
 						<GuideStep
@@ -409,12 +429,41 @@ export function ConsoleSetupGuide({
 								</Button>
 							</div>
 						</GuideStep>
-						<GuideStep id="support" number={8} title="Enable connected-app support" icon={<Code2 size={18} />}>
-							<p>Add <code>supportAccess: {"{ enabled: true }"}</code> to the server proxy options and <code>supportAccess</code> to the shared <code>AllAuthProvider</code> or <code>AllAuthUIProvider</code>. Keep the provider mounted across your app so the support banner and end action stay visible.</p>
-							<CodeBlock label="Support callback URL" value={`${selected.primaryOrigin}/api/allauth/support/callback`} />
-							<p>Register this exact URL under User &amp; authentication → Support access, then enable it. If your proxy uses a different mount, set the same <code>basePath</code> in its support options and provider, and update the callback path.</p>
-							<p className="guide-note">For local support testing, use different hostnames for the app and AllAuth, such as localhost and 127.0.0.1. Different ports on one hostname share cookies.</p>
-							<p>Start impersonation from Users and select Open connected app. Test the target banner, account restrictions and End support session using a test account. Ending support restores a still-valid prior app sign-in; support access keeps its original 15-minute expiry.</p>
+						<GuideStep
+							id="support"
+							number={8}
+							title="Enable connected-app support"
+							icon={<Code2 size={18} />}
+						>
+							<p>
+								Add <code>supportAccess: {"{ enabled: true }"}</code> to the
+								server proxy options and <code>supportAccess</code> to the
+								shared <code>AllAuthProvider</code> or{" "}
+								<code>AllAuthUIProvider</code>. Keep the provider mounted across
+								your app so the support banner and end action stay visible.
+							</p>
+							<CodeBlock
+								label="Support callback URL"
+								value={`${selected.primaryOrigin}/api/allauth/support/callback`}
+							/>
+							<p>
+								Register this exact URL under User &amp; authentication →
+								Support access, then enable it. If your proxy uses a different
+								mount, set the same <code>basePath</code> in its support options
+								and provider, and update the callback path.
+							</p>
+							<p className="guide-note">
+								For local support testing, use different hostnames for the app
+								and AllAuth, such as localhost and 127.0.0.1. Different ports on
+								one hostname share cookies.
+							</p>
+							<p>
+								Start impersonation from Users and select Open connected app.
+								Test the target banner, account restrictions and End support
+								session using a test account. Ending support restores a
+								still-valid prior app sign-in; support access keeps its original
+								15-minute expiry.
+							</p>
 						</GuideStep>
 					</div>
 				</div>

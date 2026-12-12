@@ -2551,6 +2551,10 @@ describe.skipIf(!existsSync(fixture))(
 						expect(
 							sessions.every(({ userId: selected }) => selected === userId),
 						).toBe(true);
+						if (!legacy) {
+							expect(sessions[0]!.id).toBe(current!.id);
+							expect(sessions.at(-1)!.id).toBe("sdk-list-99");
+						}
 						expect(sessions.map(({ id }) => id).sort()).toEqual(
 							[
 								current!.id,
@@ -2744,7 +2748,16 @@ describe.skipIf(!existsSync(fixture))(
 					return data;
 				}
 				const native = await expectList(service);
+				// The pinned legacy native route used LIMIT without ORDER BY. PostgreSQL can
+				// return a different subset after renewal. Compare membership at the bound,
+				// then test overflow on the current native writer and on both SDK endpoints.
+				await database.query(
+					`UPDATE "${alpha.schemaName}"."session" SET "expiresAt"=now()-interval '1 minute' WHERE id='sdk-list-100'`,
+				);
 				const nativeSessions = await expectNativeList(service, true);
+				await database.query(
+					`UPDATE "${alpha.schemaName}"."session" SET "expiresAt"=now()+interval '1 hour' WHERE id='sdk-list-100'`,
+				);
 				await service.stop();
 				service = undefined;
 				service = await openProcess(databaseURL, alpha, true);
@@ -3520,7 +3533,7 @@ describe.skipIf(!existsSync(fixture))(
 						blockRules: true,
 						botChallenge: false,
 						impossibleTravel: false,
-						breachedPasswords: false,
+						breachedPasswords: true,
 					},
 				});
 				expect(await runtimeSecurity(service, securityPath, {}, 403)).toEqual(

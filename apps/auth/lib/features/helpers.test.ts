@@ -235,7 +235,7 @@ describe("honest public feature inventory", () => {
 		);
 		expect(inventory.find((row) => row.id === "stripe")?.installed).toBe(false);
 		expect(inventory.find((row) => row.id === "oauth-popup")?.status).toBe(
-			"incompatible",
+			"optional",
 		);
 	});
 	it("distinguishes project-only guests, optional libraries and the broker", () => {
@@ -244,12 +244,12 @@ describe("honest public feature inventory", () => {
 			"enabled",
 		);
 		expect(inventory.find((row) => row.id === "one-tap")?.status).toBe(
-			"provider-required",
+			"optional",
 		);
 		expect(inventory.find((row) => row.id === "generic-oauth")?.status).toBe(
 			"enabled",
 		);
-		expect(inventory.find((row) => row.id === "stripe")?.installed).toBe(false);
+		expect(inventory.find((row) => row.id === "stripe")?.installed).toBe(true);
 		expect(inventory.find((row) => row.id === "stripe")?.status).toBe(
 			"provider-required",
 		);

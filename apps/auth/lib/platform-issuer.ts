@@ -284,6 +284,7 @@ export function createPlatformIssuer(database: Pool, env: AuthEnvironment) {
 	const trustedIP = (request: Request) =>
 		request.headers.get(isNodeRuntime(env) ? "x-real-ip" : "cf-connecting-ip");
 	const sessions = createPlatformSessionIssuer({
+		env,
 		issuer,
 		signingSecret,
 		trustedIP,

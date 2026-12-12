@@ -632,6 +632,22 @@ export async function listStoredActiveProjectHostnames(
 	return rows;
 }
 
+/** Advertise only the configured account service and this project's fully activated custom account hosts. */
+export async function projectAccountsOrigins(
+	project: Pick<Project, "id" | "slug">,
+	env: AuthEnvironment,
+	database: WorkspaceDatabase,
+) {
+	const defaults = domainDefaults(project.slug, env);
+	const hosts = await listStoredActiveProjectHostnames(project.id, database);
+	return [
+		...(defaults ? [defaults.accounts] : []),
+		...hosts
+			.filter((host) => host.kind === "accounts")
+			.map((host) => `https://${host.hostname}`),
+	];
+}
+
 /** Only a completely active pair can select a tenant; caller-supplied origin headers are not authority. */
 export async function lookupActiveHostname(
 	hostname: string,

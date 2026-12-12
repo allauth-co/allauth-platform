@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ConsoleNavigationGroup } from "./workspace-navigation";
 import {
 	managementHref,
 	projectFromSearch,
 } from "@/components/control/helpers";
+import type { ConsoleNavigationGroup } from "./workspace-navigation";
 import {
 	canChangeWorkspaceMember,
 	canManageWorkspace,
@@ -81,19 +81,29 @@ describe("workspace console boundaries", () => {
 		);
 	});
 	it("separates the platform directories from the application user view", () => {
-		const platform = primaryConsoleNavigationGroup(consoleNavigationGroups({
-			platformAdmin: true,
-			platform: true,
-		}));
+		const platform = primaryConsoleNavigationGroup(
+			consoleNavigationGroups({
+				platformAdmin: true,
+				platform: true,
+			}),
+		);
 		expect(platform.links).toContainEqual(["/admin/users", "AllAuth accounts"]);
-		expect(platform.links).toContainEqual(["/admin/platform/workspaces", "Workspace directory"]);
-		const application = primaryConsoleNavigationGroup(consoleNavigationGroups({
-			workspace: { name: "Store workspace", role: "platform-admin" },
-			application: { name: "Store" },
-			platformAdmin: true,
-		}));
+		expect(platform.links).toContainEqual([
+			"/admin/platform/workspaces",
+			"Workspace directory",
+		]);
+		const application = primaryConsoleNavigationGroup(
+			consoleNavigationGroups({
+				workspace: { name: "Store workspace", role: "platform-admin" },
+				application: { name: "Store" },
+				platformAdmin: true,
+			}),
+		);
 		expect(application.links).toContainEqual(["/admin/users", "Users"]);
-		expect(application.links).not.toContainEqual(["/admin/platform/workspaces", "Workspace directory"]);
+		expect(application.links).not.toContainEqual([
+			"/admin/platform/workspaces",
+			"Workspace directory",
+		]);
 	});
 	it("uses only safe global navigation when no context is available", () => {
 		expect(primaryConsoleNavigationGroup([])).toEqual({
@@ -170,6 +180,21 @@ describe("workspace console boundaries", () => {
 				selectedConsoleProject([project], "dev-app", workspace),
 			).toBeUndefined();
 	});
+	it("preserves the integrations section across environments of the same application", () => {
+		const dev = {
+			slug: "dev-app",
+			workspaceId: "workspace-a",
+			applicationId: "app-a",
+		};
+		expect(
+			consoleProjectSelectionHref(
+				"/admin/integrations",
+				{ ...dev, slug: "prod-app" },
+				dev,
+			),
+		).toBe("/admin/integrations?project=prod-app&workspace=workspace-a");
+	});
+
 	it("opens a different application at overview without carrying its predecessor's filters", () => {
 		const selected = {
 			slug: "first-dev",

@@ -10,9 +10,11 @@ import { withProjectUserConsole } from "../projects/runtime";
 import { requirePlatformDirectoryAdmin } from "../workspaces/authorization";
 import { ConsoleRequestError } from "./request-error";
 import {
+	consoleUserDetailQuery,
 	consoleUserListQuery,
 	getConsoleUser,
 	listConsoleUsers,
+	privateMetadataAssignment,
 	readConsoleUserMetadata,
 } from "./users";
 
@@ -37,7 +39,13 @@ export function consoleUserRoute(
 						),
 					);
 				case "get":
-					return json(await getConsoleUser(db, route.userId));
+					return json(
+						await getConsoleUser(
+							db,
+							route.userId,
+							consoleUserDetailQuery(new URL(request.url).searchParams),
+						),
+					);
 				case "metadata": {
 					const { publicMetadata, privateMetadata } =
 						await readConsoleUserMetadata(request);
@@ -47,9 +55,7 @@ export function consoleUserRoute(
 							sql`"publicMetadata" = ${JSON.stringify(publicMetadata)}::jsonb`,
 						);
 					if (privateMetadata !== undefined)
-						changes.push(
-							sql`"privateMetadata" = ${JSON.stringify(privateMetadata)}::jsonb`,
-						);
+						changes.push(privateMetadataAssignment(privateMetadata));
 					await db.transaction().execute(async (tx) => {
 						const updated =
 							await sql`UPDATE public."user" SET ${sql.join(changes)} WHERE id = ${route.userId} RETURNING id`.execute(

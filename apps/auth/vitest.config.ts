@@ -5,12 +5,12 @@ export default defineConfig({
 	resolve: { alias: { "@": fileURLToPath(new URL(".", import.meta.url)) } },
 	test: {
 		include: [
-			"components/management/**/*.test.ts",
-			"lib/**/*.test.ts",
-			"components/control/**/*.test.ts",
-			"lib/control/**/*.test.ts",
-			"sdk/**/*.test.ts",
-			"workers/**/*.test.ts",
+			"components/**/*.test.{ts,tsx}",
+			"lib/**/*.test.{ts,tsx}",
+			"sdk/**/*.test.{ts,tsx}",
+			"sdk-js/**/*.test.{ts,tsx}",
+			"sdk-server/**/*.test.{ts,tsx}",
+			"workers/**/*.test.{ts,tsx}",
 		],
 		environment: "node",
 	},

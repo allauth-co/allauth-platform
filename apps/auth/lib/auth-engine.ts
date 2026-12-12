@@ -26,6 +26,7 @@ export interface AuthEngine {
 	deleteAllExpiredApiKeys?(): Promise<Response>;
 	manageSCIMConsole?: OwnedProjectSCIMConsole;
 	manageOrganizationConsole?: OwnedProjectOrganizationConsole;
+	manageOrganization?(input: unknown, credentialId: string): Promise<Response>;
 	manageUserConsole?: OwnedProjectUserConsole;
 	manageApplicationConsole?: OwnedProjectApplicationConsole;
 	/** Resolve live identity without trusting the cookie cache. Callers enforce role policy. */

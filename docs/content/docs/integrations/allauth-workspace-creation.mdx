@@ -82,3 +82,28 @@ identity and creation date, the protected flag, current owners and counts for
 applications, environments and members. `membershipRole` gives the selected
 account's stored role when `accountId` is supplied. Team counts include accepted
 memberships. Application end-user directories remain scoped to their environments.
+
+## Removing an unused application
+
+Open **Applications** in the workspace and choose **Remove** on the application
+card. The workspace owner can check all its environments together. A platform
+administrator must also hold an owner membership. The protected platform
+workspace does not support removal.
+
+Only unused applications qualify. AllAuth checks each environment for records,
+activity, configuration, integrations and credentials, including retained
+history. Rate limits recorded solely by opening console reports are ignored.
+Sign-in attempts, saved branding or custom domains prevent removal. If AllAuth
+cannot establish that every environment is empty, it keeps the application.
+
+Review the environment identifiers and type the exact application name to
+confirm. This permanently removes all listed environments and their integration
+keys. Old environment identifiers remain reserved. Workspace audit records
+remain available. The workspace and its subscription are separate.
+
+The console uses `GET /api/workspaces/{workspaceId}/applications/{applicationId}`
+to obtain the name, environments, revision and any blocking reason. A same-origin
+`DELETE` at the same URL takes a JSON body containing `confirmation` (the exact
+name) and `revision` (from the preview). AllAuth checks ownership and emptiness
+again before removing anything. HTTP 409 means the application changed, has
+dependencies or could not be removed safely. Refresh the preview before retrying.

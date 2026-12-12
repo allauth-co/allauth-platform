@@ -1,0 +1,50 @@
+---
+title: SMS sign-in and bot challenges
+description: Configure Twilio Verify and Turnstile, set monthly limits and verify an existing account's phone number.
+---
+
+These features start off in every environment. Hosted customers use AllAuth's provider accounts. Self-hosted operators supply their own credentials. Keep a second sign-in method available and check account recovery before turning on SMS.
+
+## Configure the operator services
+
+1. Configure a dedicated [Twilio Verify service](https://www.twilio.com/docs/verify/api/verification) and set `ALLAUTH_TWILIO_ACCOUNT_SID`, `ALLAUTH_TWILIO_AUTH_TOKEN` and `ALLAUTH_TWILIO_VERIFY_SERVICE_SID` in the server's secret store. Check destination permissions, fraud controls and provider spending limits.
+2. For bot checks, create a [Turnstile widget](https://developers.cloudflare.com/turnstile/get-started/) and register the exact browser hosts that will render it. Set `ALLAUTH_TURNSTILE_SITE_KEY` and `ALLAUTH_TURNSTILE_SECRET_KEY` on the server. Only the site key goes to browsers. Allow the widget's script and frame from `https://challenges.cloudflare.com` in your app's content security policy.
+3. Apply the service migrations and restart instances with the same settings. Use **Managed services** in platform admin to check availability. A configured badge confirms that settings are present. Verify delivery separately with a controlled account.
+4. On hosted deployments set **Hosted service budgets** for each service. Set requests per Free workspace, per Pro workspace and across the deployment. Pro must cover Free. All values default to zero. Keep them at zero until the operator approves usage. Self-hosted operators manage costs directly with the provider.
+5. Upgrade custom apps to the matching React SDK and proxy first. The 2.1.0 source is a candidate. Published 2.0.0 clients do not provide these controls. Open **Integrations** in the selected environment as an owner or administrator and enable the required options. The platform's own sign-in switches are separate. Test in Development before enabling Production.
+
+## Limits and availability
+
+A workspace shares its monthly allowance across applications and environments. The platform's own sign-in attempts also consume the deployment total. New provider requests stop when either applicable limit is reached. Attempts count even if the provider subsequently fails. These are request counts. Actual costs depend on the provider and destination. AllAuth does not automatically bill for overages.
+
+Counters reset on the first of each month at midnight UTC. Review **Monthly usage** before raising a cap. A required bot check that cannot run stops new email registrations and SMS requests. Users can still use other enabled sign-in methods. An already issued code can be checked until expiry. A policy change invalidates pending phone proofs. If another administrator saved first, reload the current settings before editing again.
+
+## Verify an existing account
+
+Sign in with an existing account that has a verified email, then open account security within ten minutes. Enter an E.164 number with a country code, such as `+12025550123`. Enter the received code in the same session. A number can belong to one user per environment. Remove it before enrolling a replacement. Anonymous, suspended, directory-managed and impersonated sessions cannot enrol a phone.
+
+On a later sign-in, choose SMS and enter the verified phone number. The service continues the normal MFA and trusted-device checks. SMS does not create accounts, verify email, replace an authenticator or reset passwords. Use the existing recovery flow if the phone is lost.
+
+## Custom clients
+
+The React SDK provides `PhoneSignIn`, `PhoneSettings` and `useRegistrationChallenge`. Pass the same-origin proxy base path. Follow the standard sign-in continuation when `twoFactorRedirect` is set. Check the resulting session before showing private content.
+
+Use JSON POSTs under the existing browser auth base path. Preserve the browser origin and the normal proxy signing and cookie rules.
+
+| Operation                | Body and result                                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `/phone-number/status`   | Send an empty object. Read `sms`, `challenge`, the optional site key and the signed-in account's masked suffix. |
+| `/phone-number/send-otp` | Send `phone` and `purpose` of `enroll` or `sign-in`. The opaque `id` does not confirm registration or delivery. |
+| `/phone-number/verify`   | Send `id` and string `code` with the original enrolment session.                                                |
+| `/sign-in/phone-number`  | Send `id` and string `code`. Handle a session or pending MFA.                                                   |
+| `/phone-number/remove`   | Send an empty object from a recent verified session. This clears pending phone challenges too.                  |
+
+When bot checks are required, send a fresh Turnstile token in `x-allauth-challenge` on `/sign-up/email` with action `register` and on `/phone-number/send-otp` with action `sms`. The server verifies both the hostname and the action. Reset the widget after each submission. On HTTP 429 offer another sign-in method. Never automatically retry SMS sends.
+
+## Data and maintenance
+
+The server sends the number to Twilio and checks the code against the specific verification. AllAuth keeps a keyed, environment-specific digest and the last four digits for the link. Codes are never stored. Each challenge allows up to five attempts over five minutes and is consumed once. A hashed provider reference binds repeat requests to the same context for 24 hours. Rotating the key used for phone lookups requires a plan for users to sign in another way and re-enrol.
+
+Run the production maintenance worker. It prunes expired challenges and bindings, masked delivery records according to log retention, and usage buckets older than twelve months. An accepted request in the delivery log means the provider accepted it. The provider's own delivery and retention rules also apply.
+
+See also [managed OAuth](/docs/integrations/allauth-managed-oauth) and [tenant billing](/docs/integrations/allauth-tenant-billing).

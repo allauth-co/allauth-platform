@@ -9,6 +9,7 @@ import {
 	setting,
 	trustedOrigins,
 } from "./configuration";
+import { phoneOperations } from "./managed/schema";
 import { readPlatformHttpSession } from "./platform-get-session";
 import type { createPlatformIssuerSessionReader } from "./platform-issuer-session";
 import type { createPlatformIssuerStore } from "./platform-issuer-store";
@@ -86,7 +87,10 @@ export function createPlatformUtilities(options: {
 			const { default: specification } = await import(
 				"./platform-api-schema.json"
 			);
-			const paths = { ...specification.paths };
+			const paths = {
+				...specification.paths,
+				...phoneOperations("apiKeyCookie"),
+			};
 			if (
 				!setting(env, "GOOGLE_CLIENT_ID") ||
 				!setting(env, "GOOGLE_CLIENT_SECRET")

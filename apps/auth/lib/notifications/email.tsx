@@ -6,6 +6,7 @@ import {
 	emailTextStyle,
 } from "../email/layout";
 import type { AnnouncedRelease } from "./releases";
+import { sdkReleaseIdentity } from "./releases";
 
 /** Platform update mail contains public release notes and links; no tenant or repository data. */
 export function ReleaseNotificationEmail({
@@ -15,6 +16,7 @@ export function ReleaseNotificationEmail({
 	release: AnnouncedRelease;
 	notificationsUrl: string;
 }) {
+	const sdk = release.kind === "sdk" ? sdkReleaseIdentity(release) : null;
 	return (
 		<EmailLayout
 			title={release.title}
@@ -27,8 +29,27 @@ export function ReleaseNotificationEmail({
 				</Text>
 			}
 		>
+			{release.kind === "sdk" && sdk && (
+				<Text style={emailTextStyle}>
+					{sdk.packageName} {release.version}
+					{" · "}
+					<Link href={release.upgradeUrl}>
+						{sdk.family === "react"
+							? "Install and upgrade guide"
+							: "Package README"}
+					</Link>
+				</Text>
+			)}
 			<Text style={emailTextStyle}>{release.summary}</Text>
-			{release.kind === "sdk" ? (
+			{release.kind === "sdk" &&
+			sdk?.family !== "react" &&
+			release.compatibility !== "migration-required" ? (
+				<Text style={emailTextStyle}>
+					To use this package, review its README, pin the versioned download and
+					test your app before deploying. AllAuth does not change your
+					application dependencies automatically.
+				</Text>
+			) : release.kind === "sdk" ? (
 				<Text style={emailTextStyle}>
 					{release.compatibility === "migration-required"
 						? "This major SDK upgrade requires application changes. Your installed version keeps working. Follow the upgrade guide, test your app and deploy when ready. AllAuth does not change your application dependencies automatically."
@@ -50,11 +71,11 @@ export function ReleaseNotificationEmail({
 				</Text>
 			)}
 			<EmailAction url={release.changelogUrl} label="Read release notes" />
-			{release.kind === "sdk" && (
+			{sdk?.family === "react" && (
 				<Text style={emailMutedTextStyle}>
 					The dashboard can show a version reported by a recent SDK request.
-					Older SDKs may not report a version; no access to your application's
-					source code is required to receive these notices.
+					Older SDKs may omit this detail. You can receive these notices without
+					sharing your application's source code.
 				</Text>
 			)}
 		</EmailLayout>

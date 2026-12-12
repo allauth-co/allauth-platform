@@ -101,12 +101,18 @@ async function render(
 }
 
 async function settled(assertion: () => void) {
-	await vi.waitFor(async () => {
+	// Keep debounce timers and successive query notifications inside act.
+	const deadline = Date.now() + 2_000;
+	for (;;) {
 		await act(
-			async () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
+			async () => new Promise<void>((resolve) => setTimeout(resolve, 10)),
 		);
-		assertion();
-	});
+		try {
+			return assertion();
+		} catch (error) {
+			if (Date.now() >= deadline) throw error;
+		}
+	}
 }
 
 function setInput(input: HTMLInputElement, value: string) {
@@ -125,7 +131,9 @@ async function submit(form: HTMLFormElement) {
 	);
 }
 
+/** @see https://react.dev/learn/rendering-lists#rules-of-keys */
 it("updates and clears the profile username and retains verified email change", async () => {
+	const warnings = vi.spyOn(console, "error");
 	let current: Omit<typeof user, "username"> & { username: string | null } = {
 		...user,
 	};
@@ -192,6 +200,9 @@ it("updates and clears the profile username and retains verified email change", 
 	});
 	expect(container.textContent).toContain(
 		"Check your email for a confirmation link.",
+	);
+	expect(warnings.mock.calls.map(([message]) => message)).not.toContainEqual(
+		expect.stringMatching(/same key|not wrapped in act/),
 	);
 });
 

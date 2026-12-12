@@ -142,6 +142,12 @@ export async function listProjectOrganizationMembers(
 			"YOU_ARE_NOT_A_MEMBER_OF_THIS_ORGANIZATION",
 			"You are not a member of this organization",
 		);
+	if (await realm.managedPolicy(organizationId))
+		return failure(
+			403,
+			"MANAGED_ORGANIZATION",
+			"Member lists are available through the application.",
+		);
 
 	const filter = filterFor(query);
 	if (!filter)

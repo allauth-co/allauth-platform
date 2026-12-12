@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import { appPath } from "./helpers";
+import { sha256Hex } from "./proxy-transport";
 
 /** Enable only when the app renders the matching SDK SignIn challenge. */
 export interface AllAuthBrokerTwoFactorOptions {
@@ -64,7 +64,11 @@ export function createBrokerTwoFactorRoutes(
 				},
 			});
 		},
-		decorate(endpoint: string, data: unknown, headers: Headers): unknown {
+		async decorate(
+			endpoint: string,
+			data: unknown,
+			headers: Headers,
+		): Promise<unknown> {
 			if (
 				endpoint !== "sign-in/social" ||
 				!data ||
@@ -92,7 +96,7 @@ export function createBrokerTwoFactorRoutes(
 			destination.searchParams.set("allauth_mfa", "app-v1");
 			destination.searchParams.set(
 				"allauth_mfa_binding",
-				createHash("sha256").update(binding).digest("hex"),
+				await sha256Hex(new TextEncoder().encode(binding)),
 			);
 			headers.append(
 				"set-cookie",

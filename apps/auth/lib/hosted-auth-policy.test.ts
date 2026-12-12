@@ -27,6 +27,21 @@ vi.mock("./domains/hosting", () => ({
 		) => Promise<Response>,
 	) => callback(fixture.dispatch, fixture.env, request, fixture.binding),
 }));
+vi.mock("./projects/registry", () => ({ projectRegistryPool: () => ({}) }));
+vi.mock("./managed/storage", () => ({ publicServiceFlags: async () => ({}) }));
+vi.mock("./managed/oauth-storage", () => ({
+	readOAuth: async () => ({
+		policy: {
+			popup: true,
+			provider: {
+				enabled: true,
+				label: "Acme",
+				encryptedSecret: "encrypted-private",
+				clientId: "client-private",
+			},
+		},
+	}),
+}));
 vi.mock("./auth-policy/storage", () => ({
 	readAuthPolicy: async () => ({ policy: fixture.policy }),
 }));
@@ -63,6 +78,13 @@ describe("hosted sign-in advertises the effective authentication policy", () => 
 				passwordPolicy: defaultPasswordPolicy,
 			}),
 		);
+	});
+	it("publishes only the provider name and popup availability", async () => {
+		const data = await (
+			await GET(new Request("https://allauth.co/api/config"))
+		).json();
+		expect(data).toMatchObject({ oidcLabel: "Acme", oauthPopup: true });
+		expect(JSON.stringify(data)).not.toContain("private");
 	});
 	it("exposes the applied platform policy instead of unconditional signup and password UI", async () => {
 		expect(

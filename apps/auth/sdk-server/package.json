@@ -1,0 +1,21 @@
+{
+  "name": "@allauth/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "dist/index.js",
+    "dist/index.d.ts",
+    "README.md"
+  ],
+  "sideEffects": false
+}

@@ -1,6 +1,9 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import type { AuthEnvironment } from "./configuration";
+import { isPrimaryAuthenticationPath } from "./control/event-contract";
 import { canonicalIP } from "./control/security-policy";
+import { observeSignInTravel } from "./managed/travel";
 import { recordOwnedProjectEvent } from "./projects/owned-project-engine-store";
 
 import {
@@ -42,6 +45,7 @@ export function platformMfaDestination(
 
 /** Use the installed platform session record and cookie contract across credential handlers. */
 export function createPlatformSessionIssuer(options: {
+	env?: AuthEnvironment;
 	issuer: string;
 	signingSecret: string;
 	trustedIP: (request: Request) => string | null;
@@ -90,6 +94,14 @@ export function createPlatformSessionIssuer(options: {
 			targetId: id,
 			metadata: { path: input.path },
 		});
+		if (options.env && isPrimaryAuthenticationPath(input.path))
+			await observeSignInTravel(
+				client,
+				options.env,
+				"platform",
+				input.userId,
+				options.trustedIP(input.request),
+			);
 		return { id, token, createdAt: inserted.rows[0]!.createdAt };
 	}
 

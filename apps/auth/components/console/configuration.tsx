@@ -370,8 +370,9 @@ function ScopedConfiguration({
 										{[
 											...(!project ? [["Google", data.providers.google]] : []),
 											...(project ? [["Apple", data.providers.apple]] : []),
-											["GitHub", data.providers.github],
+											...(!project ? [["GitHub", data.providers.github]] : []),
 											["Microsoft", data.providers.microsoft],
+											["OpenID Connect", data.providers.oidc],
 										].map(([name, enabled]) => (
 											<div key={String(name)} className="console-setting-row">
 												<div>
@@ -388,7 +389,9 @@ function ScopedConfiguration({
 											</div>
 										))}
 										<div className="console-card-body text-xs text-muted-foreground">
-											These provider secrets are managed by your operator.
+											Configure OpenID Connect in{" "}
+											{project ? "Integrations" : "Managed services"}. Your
+											operator manages the other provider secrets.
 										</div>
 									</div>
 								</div>
@@ -604,7 +607,7 @@ function ScopedConfiguration({
 									<div>
 										<h2>Organization creation</h2>
 										<p>
-											Control how new workspaces are created in this
+											Control how new organizations are created in this
 											environment.
 										</p>
 									</div>

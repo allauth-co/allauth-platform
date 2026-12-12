@@ -133,6 +133,7 @@ export async function queryControlOverview(
 	adapter: Pick<ControlReadAdapter, "findMany" | "count"> | undefined,
 	database: ControlDatabase | undefined,
 	retentionDays: number,
+	platform = false,
 ): Promise<ControlOverview> {
 	const today = new Date();
 	today.setUTCHours(0, 0, 0, 0);
@@ -161,12 +162,14 @@ export async function queryControlOverview(
 			users: string;
 			organizations: string;
 			applications: string;
+			managedApplications: string | null;
 			activeSessions: string;
 			mfaUsers: string;
 		}>`
 			SELECT (SELECT count(*) FROM "user")::text AS users,
 			       (SELECT count(*) FROM organization)::text AS organizations,
 			       (SELECT count(*) FROM "oauthClient")::text AS applications,
+			       ${platform ? sql`(SELECT count(*) FROM "oauthClient" WHERE "referenceId"='allauth:platform')::text` : sql`NULL`} AS "managedApplications",
 			       (SELECT count(*) FROM session WHERE "expiresAt" > ${now})::text AS "activeSessions",
 			       (SELECT count(*) FROM "user" WHERE "twoFactorEnabled" = true)::text AS "mfaUsers"
 		`.execute(database);
@@ -176,6 +179,9 @@ export async function queryControlOverview(
 			Number(totals.applications),
 			Number(totals.activeSessions),
 			Number(totals.mfaUsers),
+			...(totals.managedApplications != null
+				? [Number(totals.managedApplications)]
+				: []),
 		];
 	})();
 	const recentPromise = queryControlEvents(
@@ -284,6 +290,7 @@ export async function queryControlOverview(
 			applications: totals[2],
 			activeSessions: totals[3],
 			mfaUsers: totals[4],
+			...(totals[5] !== undefined ? { managedApplications: totals[5] } : {}),
 		},
 		today: {
 			signIns: series[6].signIns,

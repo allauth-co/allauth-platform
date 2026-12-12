@@ -1,0 +1,52 @@
+---
+title: Application-managed organizations
+description: Manage membership in a project-bound organization from a trusted application server.
+---
+
+Create one AllAuth organization for each application space that needs managed membership. Keep the returned organization ID with your own space record. AllAuth owns native memberships, native roles and invitations. Your application owns space content, branding, approval requests and product permissions.
+
+## Server credential and request
+
+A verified workspace owner or administrator issues a project backend credential by calling `POST /api/admin/projects/{exactProjectSlug}/backend-credentials` or the sensitive `allauth_backend_credential_create` management tool. For the API, use a same-origin management session and send the following JSON.
+
+```json
+{
+  "name": "Organization manager",
+  "expiresInDays": 90,
+  "scope": "organizations:manage"
+}
+```
+
+Store the returned key in your server's private environment. The key is shown once and expires in 1 to 90 days. Rotate before expiry. Omitting the scope creates a [directory reader](./allauth-service-directory). A reader cannot write memberships, and a managed organization key cannot read the service directory. Keep separate credentials for each scope and environment.
+
+Send JSON with `POST /api/projects/{exactProjectSlug}/auth/managed-organizations` and the `allauth-backend-key` header from your server. The endpoint rejects browser origins, cookies, bearer sessions and proxy signatures. It is available for the native AllAuth project engine.
+
+| Action             | Fields besides `action`                                                | Result                                  |
+| ------------------ | ---------------------------------------------------------------------- | --------------------------------------- |
+| `create`           | `externalId`, `name`, `slug`, `ownerId`, `joinPolicy`, optional `logo` | `{ organization }`                      |
+| `get`              | `organizationId`                                                       | `{ organization }`                      |
+| `update`           | `organizationId`, optional `name`, `logo`, `joinPolicy`                | `{ organization }`                      |
+| `list-invitations` | `organizationId`, `actorId`, optional `limit`, `offset`                | `{ invitations, total, limit, offset }` |
+| `invite`           | `organizationId`, `actorId`, `email`, `role`, optional `resend`        | `{ invitation }`                        |
+| `revoke-invite`    | `organizationId`, `actorId`, `invitationId`                            | `{ invitation }`                        |
+| `set-member-role`  | `organizationId`, `actorId`, `memberId`, `role`                        | `{ member }`                            |
+| `remove-member`    | `organizationId`, `actorId`, `memberId`                                | `{ member }`                            |
+| `transfer-owner`   | `organizationId`, `actorId`, `memberId`                                | `{ member, formerOwner }` on transfer   |
+
+An organization has `id`, `externalId`, `name`, `slug`, `logo` and `joinPolicy`. A member has `id`, `organizationId`, `userId`, `role` and `createdAt`. An invitation has `id`, `organizationId`, `email`, `role`, `status` and `expiresAt`. Directory reads are paginated independently using the existing project service directory.
+
+Creation requires the initial owner's verified, active AllAuth user ID from the exact project. Repeating a create with the same external ID, slug and initial owner returns the existing organization. A conflicting external ID, slug or initial owner returns a conflict. The external ID and slug are immutable. Roles offered for invitation and ordinary role changes are `member` and `admin`. Owners alone can grant or revoke administrator authority or transfer ownership. Transfer promotes the target and demotes the prior owner to administrator in one transaction.
+
+Use your application's authenticated, authorized actor as `actorId`. For an application-level operator acting without a native owner/admin role, actor-bearing actions accept `operator: true`. Derive both fields on the server. Never forward them directly from a browser request. AllAuth checks the actor's live identity and applies its native role checks unless the authenticated server requests the operator override. Successful mutations record the credential and, for actor-bearing actions, the actor.
+
+Use a stable `externalId` when retrying creation after a network interruption. A new organization returns HTTP 201 and a matching retry returns HTTP 200. A conflict returns HTTP 409. HTTP 401 indicates an invalid, revoked, expired or incorrectly scoped credential. For HTTP 429 respect `Retry-After`. After an ambiguous write, recheck current state before retrying.
+
+## Joining and invitations
+
+`joinPolicy` accepts `restricted` or `open`. Restricted organizations admit people by native invitation. An application may collect approval requests and issue an invitation after approval. An invitation expires after 48 hours. Acceptance requires a verified account at the destination email. The same pending invitation can be resent. Managed invitation email returns to the registered primary application origin at `/account?invitation=...`. Build this route to use native invitation retrieval and acceptance. After success, recheck membership and route to the mapped space. A successful invite request records an invitation. Inbox delivery is separate.
+
+For open self-join, submit `{ organizationId }` to `POST /api/projects/{exactProjectSlug}/auth/organization/join-managed` through the application's signed auth transport with the caller's project session. AllAuth checks the trusted origin, currently verified session, exact organization, join policy and membership entitlement. The response contains `{ member }`. Joining again returns the current membership. Removed people need a fresh invitation to rejoin, including in an open organization.
+
+With a [React client](./allauth-react-authentication) and matching proxy that support managed organizations, call `client.organization.joinManaged({ organizationId })` from a signed-in user action. Read the resulting membership from `data?.member` and handle `error` before granting access. The browser never receives the server's management credential.
+
+Managed organizations keep membership, team and invitation rosters private on the ordinary organization routes. Partner administration goes through the scoped server API. Organization-scoped SSO and SCIM cannot independently provision managed memberships. Use signed `organization.*` webhooks for reconciliation and live membership checks to authorize access. Webhooks may arrive late or more than once.

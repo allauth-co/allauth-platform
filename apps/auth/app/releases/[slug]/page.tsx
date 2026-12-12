@@ -6,12 +6,14 @@ import {
 	ReleaseCompatibility,
 	ReleaseDate,
 	ReleaseLinks,
+	releaseLabel,
 } from "@/components/marketing/public-docs";
 import {
 	jsonLd,
 	publicReleases,
 	publicSdkMetadata,
 	releaseStructuredData,
+	sdkReleaseIdentity,
 	verifiedReleaseDate,
 } from "@/lib/public-sdk";
 
@@ -57,20 +59,12 @@ export default async function ReleasePage({ params }: ReleasePageProps) {
 				<span aria-hidden="true">/</span>
 				<Link href="/releases">Releases</Link>
 				<span aria-hidden="true">/</span>
-				<span>
-					{release.kind === "sdk"
-						? `SDK ${release.version}`
-						: "Platform update"}
-				</span>
+				<span>{releaseLabel(release)}</span>
 			</nav>
 			<article>
 				<header className="public-docs-heading">
 					<div className="public-release-meta">
-						<span className="public-docs-version">
-							{release.kind === "sdk"
-								? `SDK ${release.version}`
-								: "Platform update"}
-						</span>
+						<span className="public-docs-version">{releaseLabel(release)}</span>
 						<ReleaseDate release={release} />
 						<ReleaseCompatibility release={release} />
 					</div>
@@ -104,7 +98,15 @@ export default async function ReleasePage({ params }: ReleasePageProps) {
 							aria-labelledby="release-compatibility"
 						>
 							<h2 id="release-compatibility">Compatibility and upgrading</h2>
-							{release.compatibility === "backward-compatible" ? (
+							{sdkReleaseIdentity(release).family !== "react" ? (
+								<p>
+									{release.compatibility === "migration-required" &&
+										"Upgrading requires application changes. "}
+									Use the package README for installation and configuration. Pin
+									the archive for your chosen version and test the integration
+									before deploying your application.
+								</p>
+							) : release.compatibility === "backward-compatible" ? (
 								<p>
 									This release preserves existing APIs, sign-in flows and
 									organisation permissions. Update the pinned SDK and its
@@ -126,7 +128,9 @@ export default async function ReleasePage({ params }: ReleasePageProps) {
 								</p>
 							)}
 							<div className="public-docs-links">
-								<Link href="/sdk/quickstart">Install and upgrade guide</Link>
+								{sdkReleaseIdentity(release).family === "react" && (
+									<Link href="/sdk/quickstart">Install and upgrade guide</Link>
+								)}
 								<Link href="/sdk">Compare SDK versions</Link>
 							</div>
 						</section>
@@ -143,6 +147,9 @@ export default async function ReleasePage({ params }: ReleasePageProps) {
 								<a href={release.downloadUrl}>{release.downloadUrl}</a>
 							</p>
 							<code className="public-docs-checksum">{release.sha256}</code>
+							<pre>
+								<code>{`pnpm add ${sdkReleaseIdentity(release).packageName}@${release.downloadUrl}`}</code>
+							</pre>
 						</section>
 					</>
 				)}

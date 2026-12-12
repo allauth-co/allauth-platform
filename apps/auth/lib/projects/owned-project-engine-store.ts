@@ -287,7 +287,7 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 			>(
 				`SELECT id, "createdAt", "expiresAt", "ipAddress", "userAgent" FROM "${schema}"."session"
 			WHERE "userId" = $1 AND "expiresAt" > statement_timestamp()
-			ORDER BY "createdAt" DESC LIMIT 100`,
+			ORDER BY "createdAt" DESC, id LIMIT 100`,
 				[userId],
 			)
 		).rows;
@@ -298,7 +298,8 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 		return (
 			await client.query<ProjectSession>(
 				`SELECT ${sessionFields} FROM "${schema}"."session" s
-				 WHERE s."userId" = $1 AND s."expiresAt" > statement_timestamp() LIMIT 100`,
+				 WHERE s."userId" = $1 AND s."expiresAt" > statement_timestamp()
+				 ORDER BY s."createdAt" DESC, s.id LIMIT 100`,
 				[userId],
 			)
 		).rows;
@@ -352,7 +353,7 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 				const upstream = await client.query(
 					`SELECT 1 FROM "account" a
 					 WHERE a."userId" = ANY($1::text[])
-					 AND a."providerId" NOT IN ('credential', 'allauth', 'google', 'microsoft', 'apple', 'siwe')
+					 AND a."providerId" NOT IN ('credential', 'allauth', 'allauth_oidc', 'google', 'microsoft', 'apple', 'siwe')
 					 AND NOT EXISTS (
 						SELECT 1 FROM "ssoProvider" p WHERE p."providerId" = a."providerId"
 						AND (NULLIF(trim(p."oidcConfig"), '') IS NOT NULL OR NULLIF(trim(p."samlConfig"), '') IS NOT NULL)

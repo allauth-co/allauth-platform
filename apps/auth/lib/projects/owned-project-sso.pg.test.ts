@@ -449,14 +449,18 @@ describe.skipIf(!existsSync(fixturePath))(
 		function owned(
 			namespace = schema,
 			keyResolver?: OwnedProjectSsoOptions["resolvePrivateKey"],
+			sdkOrigin?: string,
 		) {
 			const store = createProjectEngineStore(database, namespace);
 			return createOwnedProjectSso({
 				database,
 				project: { slug, schemaName: namespace },
 				baseURL: origin,
-				basePath: "/api/auth",
-				trustedOrigins: [],
+				basePath: sdkOrigin ? `/api/projects/${slug}/auth` : "/api/auth",
+				trustedOrigins: sdkOrigin
+					? [sdkOrigin, "https://secondary.example"]
+					: [],
+				sdkOrigin,
 				signingSecret: secret,
 				defaultErrorURL: `${origin}/auth-error`,
 				signUpEnabled: true,
@@ -701,6 +705,62 @@ describe.skipIf(!existsSync(fixturePath))(
 			await expect(
 				symmetricDecrypt({ key: secret, data: linked!.refreshToken }),
 			).resolves.toBe("synthetic-enterprise-refresh");
+		});
+
+		/** @see https://openid.net/specs/openid-connect-core-1_0.html#TokenRequest */
+		it("binds the enterprise SDK OIDC redirect and exchange to the same signed primary app", async () => {
+			const app = "https://application.example";
+			const other = "https://secondary.example";
+			const target = app + "/account?tab=team";
+			const candidate = owned(schema, undefined, app);
+			const projectBase = `${origin}/api/projects/${slug}/auth`;
+			const input = { ...body, callbackURL: target, sdkProxy: true as const };
+			function proxyHeaders(caller: string) {
+				return {
+					origin: caller,
+					"allauth-proxy-origin": caller,
+					"allauth-proxy-signature": "verified-at-project-ingress",
+				};
+			}
+			const start = (headers: Record<string, string>, entry = input) =>
+				candidate.start(
+					new Request(`${projectBase}/sign-in/sso`, {
+						method: "POST",
+						headers,
+						body: JSON.stringify(entry),
+					}),
+					entry,
+				);
+			expect((await start({ origin: app })).status).toBe(403);
+			expect((await start(proxyHeaders(other))).status).toBe(403);
+			expect(
+				(await start(proxyHeaders(app), { ...input, callbackURL: other }))
+					.status,
+			).toBe(403);
+			const finish = async (caller: string) => {
+				const callback = await authorize(
+					await start(proxyHeaders(app)),
+					`${app}/api/allauth/sso/callback/${providerId}`,
+				);
+				const url = `${projectBase}/sso/callback/${providerId}${new URL(callback.url).search}`;
+				const request = new Request(url, {
+					headers: {
+						...proxyHeaders(caller),
+						cookie: callback.headers.get("cookie")!,
+					},
+				});
+				return candidate.callback(request, providerId);
+			};
+			const before = tokenRequests;
+			const mismatch = await finish(other);
+			expect(
+				new URL(mismatch.headers.get("location")!).searchParams.get("error"),
+			).toBe("invalid_state");
+			expect(tokenRequests).toBe(before);
+			const result = await finish(app);
+			expect(result.headers.get("location")).toBe(target);
+			expect(tokenRequests).toBe(before + 1);
+			expect(cookies(result)).toContain(`${cookiePrefix}.session_token=`);
 		});
 
 		it.each([

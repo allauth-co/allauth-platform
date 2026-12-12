@@ -59,6 +59,7 @@ COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-agent-r
 COPY --from=build-input --chown=node:node /app/apps/auth/scripts/project-agent-stored-admission.mjs ./scripts/project-agent-stored-admission.mjs
 COPY --from=build-input --chown=node:node /operator-node-modules/ ./scripts/node_modules/
 COPY --from=build-input --chown=node:node /app/LICENSE.md /app/THIRD_PARTY_NOTICES.md /app/
+COPY --from=build-input --chown=node:node /app/apps/auth/node_modules/mmdb-lib/LICENSE /app/licenses/mmdb-lib/LICENSE
 COPY --from=build-input --chown=node:node /app/apps/auth/components/better-auth-ui/LICENSE /app/apps/auth/components/better-auth-ui/ATTRIBUTION.md ./components/better-auth-ui/
 COPY --from=build-input --chown=node:node /app/apps/auth/components/better-auth-ui/ui/LICENSE ./components/better-auth-ui/ui/
 COPY --from=build-input --chown=node:node /app/apps/auth/PLUGINS.md ./PLUGINS.md

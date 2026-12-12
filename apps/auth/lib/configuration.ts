@@ -45,6 +45,11 @@ export function projectEmailEnvironment(
 	projectSlug?: string,
 ): EmailEnvironment {
 	const shared: EmailEnvironment = {
+		onDelivery: async (input) => {
+			if (!env.DATABASE_URL && !env.HYPERDRIVE?.connectionString) return;
+			const { recordEmailDelivery } = await import("./managed/delivery");
+			await recordEmailDelivery(env, projectSlug, input);
+		},
 		EMAIL: env.EMAIL,
 		EMAIL_FROM:
 			env.EMAIL_FROM || setting(env, "EMAIL_FROM") || "security@allauth.co",
@@ -70,6 +75,7 @@ export function projectEmailEnvironment(
 	if (provider !== "resend")
 		throw new Error("The project's email provider is not supported.");
 	return {
+		onDelivery: shared.onDelivery,
 		EMAIL_PROVIDER: "resend",
 		EMAIL_FROM: setting(env, `${prefix}EMAIL_FROM`).trim(),
 		EMAIL_FROM_NAME: setting(env, `${prefix}EMAIL_FROM_NAME`).trim(),

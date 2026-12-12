@@ -1,3 +1,4 @@
+import type { AuthEnvironment } from "../configuration";
 import {
 	controlSecurityManagementRepository,
 	invalidSecurityRuleMessage,
@@ -7,6 +8,9 @@ import {
 } from "../control/security-management";
 import { canonicalIP } from "../control/security-policy";
 import type { ControlEventInput, ControlPrincipal } from "../control/types";
+import { providerReadiness } from "../managed/providers";
+import { readServicePolicy } from "../managed/storage";
+import { travelConfigured } from "../managed/travel";
 import type { ManagedRealm } from "./credential-realm";
 import { managementPath } from "./credential-realm";
 import { accountLinkJson } from "./owned-project-account-links";
@@ -36,6 +40,8 @@ export function createOwnedProjectSecurityManagement(options: {
 	readBody(request: Request): Promise<unknown>;
 	trustedIP(request: Request): string | null;
 	newDeviceNotifications: boolean;
+	breachedPasswords: boolean;
+	services?: { env: AuthEnvironment; realmId: string };
 }) {
 	const { store, project } = options;
 	const direct = managementPath(project);
@@ -111,14 +117,25 @@ export function createOwnedProjectSecurityManagement(options: {
 					ipAddress: ip ?? undefined,
 					userAgent: request.headers.get("user-agent") ?? undefined,
 				});
-			if (!parsed)
+			if (!parsed) {
+				const scope = options.services;
+				const services =
+					scope && (await readServicePolicy(client, scope.realmId)).policy;
 				return accountLinkJson(
 					await management.report({
+						botChallenge: Boolean(
+							scope &&
+								services?.challenge &&
+								providerReadiness(scope.env).challenge,
+						),
+						impossibleTravel: Boolean(
+							scope && services?.travel && (await travelConfigured(scope.env)),
+						),
 						newDeviceNotifications: options.newDeviceNotifications,
-						// The legacy platform has no separate breached-password plug-in.
-						breachedPasswords: false,
+						breachedPasswords: options.breachedPasswords,
 					}),
 				);
+			}
 			const body = parsed.data;
 			if ("policy" in body) {
 				const policy = await management.updatePolicy(body.policy);

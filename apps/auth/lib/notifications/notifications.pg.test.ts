@@ -34,13 +34,11 @@ describe.skipIf(!existsSync(fixturePath))(
 		let database: Pool;
 		let env: AuthEnvironment;
 		const emails: string[] = [];
-		const platformAnnouncements = platformReleases.map(
-			(release) => release.announce,
-		);
+		const otherReleases = [...platformReleases, ...sdkReleases.slice(1)];
+		const otherAnnouncements = otherReleases.map((release) => release.announce);
 		beforeAll(async () => {
-			// These SDK queue scenarios are independent of the current platform catalog;
-			// the mixed SDK/platform announcement is exercised explicitly below.
-			for (const release of platformReleases)
+			// Isolate the single-release queue scenarios from announcements for other packages.
+			for (const release of otherReleases)
 				Object.assign(release, { announce: false });
 			const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
 				container: string;
@@ -119,8 +117,8 @@ describe.skipIf(!existsSync(fixturePath))(
 			);
 		}, 30000);
 		afterAll(async () => {
-			platformReleases.forEach((release, index) =>
-				Object.assign(release, { announce: platformAnnouncements[index] }),
+			otherReleases.forEach((release, index) =>
+				Object.assign(release, { announce: otherAnnouncements[index] }),
 			);
 			if (database) await database.end();
 			if (administrator) {

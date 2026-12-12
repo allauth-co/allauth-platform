@@ -136,20 +136,34 @@ export function ConsoleDomains({
 							</div>
 						</div>
 					)}
-					<div className="domain-default-grid">
-						<DefaultDomain
-							title="Default account address"
-							description="Hosted sign-in, registration, recovery, and account management."
-							value={query.data.defaults.accounts}
-							configured={query.data.infrastructure.configured}
-						/>
-						<DefaultDomain
-							title="Default frontend API address"
-							description="Authentication API for this application environment."
-							value={query.data.defaults.frontendApi}
-							configured={query.data.infrastructure.configured}
-						/>
-					</div>
+					{query.data.defaults ? (
+						<div className="domain-default-grid">
+							<DefaultDomain
+								title="Default account address"
+								description="Hosted sign-in, registration, recovery, and account management."
+								value={query.data.defaults.accounts}
+								configured={query.data.infrastructure.configured}
+							/>
+							<DefaultDomain
+								title="Default frontend API address"
+								description="Authentication API for this application environment."
+								value={query.data.defaults.frontendApi}
+								configured={query.data.infrastructure.configured}
+							/>
+						</div>
+					) : (
+						<div className="console-notice domain-infrastructure-notice">
+							<ShieldCheck size={18} />
+							<div>
+								<strong>Direct self-hosted access</strong>
+								<p>
+									Use your application proxy. To offer default account and
+									frontend API addresses, configure a hosting base domain and
+									gateway.
+								</p>
+							</div>
+						</div>
+					)}
 					<div className="domain-section-heading">
 						<div>
 							<h2>Custom domains</h2>

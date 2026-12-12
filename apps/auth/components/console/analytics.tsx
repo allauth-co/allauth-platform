@@ -1,6 +1,5 @@
 "use client";
 
-import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 import { useQuery } from "@tanstack/react-query";
 import {
 	Activity,
@@ -23,13 +22,18 @@ import {
 	XAxis,
 	YAxis,
 } from "recharts";
-import { Button } from "@/components/ui/button";
 import { createControlRequest } from "@/components/control/api";
 import {
 	controlQueryScope,
 	managementHref,
 } from "@/components/control/helpers";
-import type { ControlOverview } from "@/lib/control/types";
+import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
+import { Button } from "@/components/ui/button";
+import {
+	analyticsChartPoints,
+	analyticsEntityQuery,
+	cohortPresentation,
+} from "@/lib/console/presentation";
 import type {
 	AnalyticsBucket,
 	AnalyticsCohort,
@@ -38,11 +42,7 @@ import type {
 	ControlAnalytics,
 	ControlAnalyticsEntities,
 } from "@/lib/control/analytics-types";
-import {
-	analyticsChartPoints,
-	analyticsEntityQuery,
-	cohortPresentation,
-} from "@/lib/console/presentation";
+import type { ControlOverview } from "@/lib/control/types";
 import {
 	Badge,
 	DateText,
@@ -53,6 +53,7 @@ import {
 	SearchField,
 	StateMessage,
 } from "./common";
+
 const cohorts = [
 	"active",
 	"new",
@@ -91,7 +92,13 @@ const day = (value: string) =>
 		day: "numeric",
 		timeZone: "UTC",
 	});
-export function ConsoleAnalytics({ project }: { project?: string }) {
+export function ConsoleAnalytics({
+	project,
+	workspace,
+}: {
+	project?: string;
+	workspace?: string;
+}) {
 	const request = createControlRequest(project);
 	const [entity, setEntity] = useState<AnalyticsEntity>("users");
 	const [range, setRange] = useState<AnalyticsRange>("30d");
@@ -140,9 +147,11 @@ export function ConsoleAnalytics({ project }: { project?: string }) {
 		<>
 			<PageHeading
 				title={project === undefined ? "Platform administration" : "Overview"}
-				description={project === undefined
-					? "Monitor the accounts and authentication activity used to manage AllAuth workspaces."
-					: "Understand how people sign in and use authentication across this environment."}
+				description={
+					project === undefined
+						? "Monitor the accounts and authentication activity used to manage AllAuth workspaces."
+						: "Understand how people sign in and use authentication across this environment."
+				}
 			>
 				<Button
 					type="button"
@@ -158,10 +167,15 @@ export function ConsoleAnalytics({ project }: { project?: string }) {
 					<RefreshCw size={14} />
 				</Button>
 			</PageHeading>
-			{overview.data && (
+			<StateMessage error={overview.error} />
+			{overview.data && !overview.isError && (
 				<div className="console-total-strip">
 					{[
-						[project === undefined ? "AllAuth accounts" : "Users", overview.data.totals.users, "/admin/users"],
+						[
+							project === undefined ? "AllAuth accounts" : "Users",
+							overview.data.totals.users,
+							"/admin/users",
+						],
 						[
 							"Organizations",
 							overview.data.totals.organizations,
@@ -169,7 +183,10 @@ export function ConsoleAnalytics({ project }: { project?: string }) {
 						],
 						[
 							"OAuth applications",
-							overview.data.totals.applications,
+							project === undefined
+								? (overview.data.totals.managedApplications ??
+									overview.data.totals.applications)
+								: overview.data.totals.applications,
 							"/admin/applications",
 						],
 						[
@@ -177,11 +194,15 @@ export function ConsoleAnalytics({ project }: { project?: string }) {
 							overview.data.totals.activeSessions,
 							"/admin/sessions",
 						],
-						["MFA enrolled", overview.data.totals.mfaUsers, "/admin/users"],
+						[
+							"MFA enrolled",
+							overview.data.totals.mfaUsers,
+							"/admin/users?mfa=enrolled",
+						],
 					].map(([label, value, path]) => (
 						<Link
 							className="console-stat"
-							href={managementHref(String(path), project)}
+							href={managementHref(String(path), project, workspace)}
 							key={String(label)}
 						>
 							<span className="flex justify-between">
@@ -446,6 +467,7 @@ export function ConsoleAnalytics({ project }: { project?: string }) {
 			)}
 			{drill && (
 				<AnalyticsDrill
+					workspace={workspace}
 					project={project}
 					entity={entity}
 					range={range}
@@ -548,6 +570,7 @@ function TrafficCard({
 	);
 }
 function AnalyticsDrill({
+	workspace,
 	project,
 	entity,
 	range,
@@ -557,6 +580,7 @@ function AnalyticsDrill({
 	onClose,
 }: {
 	project?: string;
+	workspace?: string;
 	entity: AnalyticsEntity;
 	range: AnalyticsRange;
 	from: string;
@@ -631,6 +655,7 @@ function AnalyticsDrill({
 													href={managementHref(
 														`${entity === "users" ? "/admin/users" : "/admin/organizations"}?selected=${encodeURIComponent(item.id)}`,
 														project,
+														workspace,
 													)}
 												>
 													<Identity

@@ -3,6 +3,7 @@ import type {
 	AnnouncedRelease,
 	AnnouncedSdkRelease,
 	PlatformRelease,
+	SdkPackage,
 	SdkRelease,
 } from "./catalog-types";
 import { sdkReleaseHistory } from "./history";
@@ -15,11 +16,52 @@ export type {
 	HistoricalSdkRelease,
 	PlatformRelease,
 	ReleaseProvenance,
+	SdkPackage,
 	SdkRelease,
 } from "./catalog-types";
 
-/** Active and retained SDK releases. Customers control the package version they install. */
-export const sdkReleases: readonly [AnnouncedSdkRelease, ...SdkRelease[]] = [
+const sdkPackages = {
+	"@allauth/react": { family: "react", label: "React", runtime: "React" },
+	"@allauth/js": { family: "js", label: "JavaScript", runtime: "Browser" },
+	"@allauth/server": {
+		family: "server",
+		label: "Server",
+		runtime: "JavaScript server",
+	},
+} as const satisfies Record<
+	SdkPackage,
+	{ family: string; label: string; runtime: string }
+>;
+
+/** Keep React URLs and inbox IDs stable while distinguishing equal versions of different SDKs. */
+export function sdkReleaseIdentity({
+	package: packageName = "@allauth/react",
+	version,
+}: Pick<SdkRelease, "package" | "version">) {
+	if (
+		typeof packageName !== "string" ||
+		!Object.hasOwn(sdkPackages, packageName)
+	)
+		throw new Error("Unknown SDK package.");
+	if (!normalizedSdkVersion(version)) throw new Error("Invalid SDK version.");
+	const details = sdkPackages[packageName];
+	const prefix = details.family === "react" ? "" : `${details.family}-`;
+	const id = `sdk-${prefix}${version}`;
+	return {
+		...details,
+		packageName,
+		id,
+		slug: id.replaceAll(".", "-"),
+		tag: `${prefix}v${version}`,
+		filename: `allauth-${details.family}-${version}.tgz`,
+	};
+}
+
+/** The default React release stays first. Each package's retained history follows its latest release. */
+export const sdkReleases: readonly [
+	AnnouncedSdkRelease & { package?: "@allauth/react" },
+	...SdkRelease[],
+] = [
 	{
 		kind: "sdk",
 		id: "sdk-2.0.0",
@@ -528,10 +570,13 @@ export const platformReleases: readonly PlatformRelease[] = [
 /** Historical archive backfills never create unread announcements or email jobs. */
 export function activeSdkAnnouncements(
 	now = new Date(),
+	packageName?: SdkPackage,
 ): AnnouncedSdkRelease[] {
 	return sdkReleases.filter(
 		(release): release is AnnouncedSdkRelease =>
-			release.announce && Date.parse(release.publishedAt) <= now.getTime(),
+			release.announce &&
+			Date.parse(release.publishedAt) <= now.getTime() &&
+			(!packageName || sdkReleaseIdentity(release).packageName === packageName),
 	);
 }
 

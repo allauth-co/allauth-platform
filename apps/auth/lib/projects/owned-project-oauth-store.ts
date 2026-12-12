@@ -13,6 +13,7 @@ export const standardProjectOAuthReturnLength = 2048;
 export const maximumProjectOAuthReturnLength = 16_384;
 export const projectOAuthProvider = z.enum([
 	"allauth",
+	"allauth_oidc",
 	"google",
 	"github",
 	"microsoft",
@@ -37,6 +38,8 @@ const stateData = z.object({
 	serverContext: z
 		.object({
 			ownedProjectProvider: projectOAuthProvider.optional(),
+			previewOrigin: z.string().max(2048).optional(),
+			providerVersion: z.number().int().positive().optional(),
 			linkedSessionId: z.string().min(1).max(512).optional(),
 			anonymousUserId: z.string().min(1).max(160).optional(),
 		})
@@ -271,6 +274,12 @@ export function createProjectOAuthStore(
 			}
 		}
 		if (!userId) return null;
+		// A custom issuer may only attach to an existing user via an explicit authenticated link.
+		if (
+			identity.provider === "allauth_oidc" &&
+			(!emailVerified || (!account && !link && !registered))
+		)
+			return null;
 		let user = await realm.lockUser(client, userId);
 		if (
 			!user ||

@@ -17,7 +17,8 @@ describe("project backend credentials", () => {
 		expect(result.key).toMatch(/^aabk_[a-f0-9-]{36}_[\w-]{43}$/);
 		const values = query.mock.calls[0][1] as unknown[];
 		expect(values).not.toContain(result.key);
-		expect(values[3]).toBe(
+		expect(values[3]).toBe("directory:read");
+		expect(values[4]).toBe(
 			createHash("sha256").update(result.key).digest("hex"),
 		);
 		await repository.authorize(
@@ -27,7 +28,22 @@ describe("project backend credentials", () => {
 		expect(query.mock.calls[1][0]).toContain(
 			'"revokedAt" IS NULL AND "expiresAt">NOW()',
 		);
-		expect(query.mock.calls[1][1]).toEqual(["project-a", values[3]]);
+		expect(query.mock.calls[1][1]).toEqual([
+			"project-a",
+			values[4],
+			"directory:read",
+		]);
+		await expect(
+			repository.authorizeManaged(
+				"project-a",
+				new Headers({ "allauth-backend-key": result.key }),
+			),
+		).resolves.toBe("credential-id");
+		expect(query.mock.calls[2][1]).toEqual([
+			"project-a",
+			values[4],
+			"organizations:manage",
+		]);
 		query.mockResolvedValueOnce({ rows: [] });
 		await expect(
 			repository.authorize(

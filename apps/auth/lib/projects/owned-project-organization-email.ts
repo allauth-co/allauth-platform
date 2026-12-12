@@ -10,6 +10,7 @@ export interface OwnedProjectInvitationNotification {
 	invitation: { id: string; email: string };
 	organization: { name: string; logo: string | null };
 	inviter: { name: string; email: string };
+	useApplicationOrigin?: boolean;
 }
 
 export interface OwnedProjectInvitationEmail {
@@ -30,16 +31,17 @@ export function createOwnedProjectInvitationEmail(options: {
 	const appOrigin = projectOrigin.parse(options.project.primaryOrigin);
 	const emailEnv = projectEmailEnvironment(options.env, options.project.slug);
 	return {
-		async send({ invitation, organization, inviter }) {
+		async send({ invitation, organization, inviter, useApplicationOrigin }) {
 			const branding = await options.readBranding();
 			const brand = branding?.name || "AllAuth";
-			const url = accountsOrigin
+			const host = useApplicationOrigin ? undefined : accountsOrigin;
+			const url = host
 				? new URL(
 						`/accept-invitation/${encodeURIComponent(invitation.id)}`,
-						accountsOrigin,
+						host,
 					)
 				: new URL("/account", appOrigin);
-			if (!accountsOrigin) url.searchParams.set("invitation", invitation.id);
+			if (!host) url.searchParams.set("invitation", invitation.id);
 			await sendAuthEmail(emailEnv, {
 				to: invitation.email.toLowerCase(),
 				fromName: brand,

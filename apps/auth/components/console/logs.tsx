@@ -1,18 +1,19 @@
 "use client";
 
-import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Filter, RefreshCw, X } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
-import { Button } from "@/components/ui/button";
 import { createControlRequest } from "@/components/control/api";
 import {
 	controlQueryScope,
 	dateToISO,
 	eventLabel,
 } from "@/components/control/helpers";
-import type { ControlEvent, ControlEventsResponse } from "@/lib/control/types";
+import { AppSelect, AppSelectOption } from "@/components/ui/app-select";
+import { Button } from "@/components/ui/button";
 import { controlLogDetailQuery } from "@/lib/console/presentation";
+import type { DeliveryPage } from "@/lib/control/delivery-queries";
+import type { ControlEvent, ControlEventsResponse } from "@/lib/control/types";
 import {
 	Badge,
 	CopyValue,
@@ -23,6 +24,7 @@ import {
 	SearchField,
 	StateMessage,
 } from "./common";
+
 type LogFilters = {
 	q: string;
 	type: string;
@@ -73,7 +75,134 @@ function subscribeCompactScreen(notify: () => void) {
 function compactScreenSnapshot() {
 	return window.matchMedia("(max-width: 1100px)").matches;
 }
+const tabs = {
+	application: "Application",
+	email: "Email",
+	sms: "SMS",
+} as const;
+type LogTab = keyof typeof tabs;
+
+function DeliveryLogs({
+	channel,
+	project,
+	children,
+}: {
+	channel: "email" | "sms";
+	project?: string;
+	children: React.ReactNode;
+}) {
+	const [status, setStatus] = useState("");
+	const [offset, setOffset] = useState(0);
+	const params = new URLSearchParams({
+		channel,
+		limit: "25",
+		offset: String(offset),
+	});
+	if (status) params.set("status", status);
+	const request = createControlRequest(project);
+	const query = useQuery({
+		queryKey: [...controlQueryScope(project), "deliveries", params.toString()],
+		queryFn: ({ signal }) =>
+			request<DeliveryPage>(`logs/delivery?${params}`, { signal }),
+		retry: false,
+	});
+	return (
+		<>
+			<PageHeading
+				title="Logs"
+				description="Review masked delivery attempts. Accepted means the provider took the request. Only explicit delivery confirmations appear as delivered."
+			>
+				<Button
+					type="button"
+					size="sm"
+					variant="outline"
+					aria-label="Refresh logs"
+					disabled={query.isFetching}
+					onClick={() => void query.refetch()}
+				>
+					<RefreshCw size={14} />
+				</Button>
+			</PageHeading>
+			{children}
+			<div className="console-toolbar">
+				<AppSelect
+					className="console-select"
+					aria-label="Delivery status"
+					value={status}
+					onValueChange={(value) => {
+						setStatus(value);
+						setOffset(0);
+					}}
+				>
+					<AppSelectOption value="">All statuses</AppSelectOption>
+					<AppSelectOption value="accepted">Accepted</AppSelectOption>
+					<AppSelectOption value="delivered">Delivered</AppSelectOption>
+					<AppSelectOption value="failed">Failed</AppSelectOption>
+				</AppSelect>
+				{query.data && (
+					<span className="text-xs text-muted-foreground">
+						Last {query.data.retentionDays} days
+					</span>
+				)}
+			</div>
+			<div className="console-table-wrap">
+				<table className="console-table">
+					<thead>
+						<tr>
+							<th>Recipient</th>
+							<th>Provider</th>
+							<th>Status</th>
+							<th>Timestamp</th>
+						</tr>
+					</thead>
+					<tbody>
+						{query.data?.deliveries.map((item) => (
+							<tr key={item.id}>
+								<td>{item.recipient}</td>
+								<td>{item.provider}</td>
+								<td>
+									<Badge
+										tone={
+											item.status === "failed"
+												? "danger"
+												: item.status === "delivered"
+													? "success"
+													: "neutral"
+										}
+									>
+										{item.status}
+									</Badge>
+								</td>
+								<td>
+									<DateText value={item.createdAt} time />
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+				<StateMessage
+					loading={query.isPending}
+					error={query.error}
+					empty={query.data?.deliveries.length === 0}
+				>
+					No {tabs[channel]} attempts match this view.
+				</StateMessage>
+			</div>
+			{query.data && (
+				<Pagination
+					total={query.data.total}
+					offset={offset}
+					count={query.data.deliveries.length}
+					onOffset={setOffset}
+					busy={query.isFetching}
+				/>
+			)}
+		</>
+	);
+}
+
 export function ConsoleLogs({ project }: { project?: string }) {
+	const [tab, setTab] = useState<LogTab>("application");
 	const compact = useSyncExternalStore(
 		subscribeCompactScreen,
 		compactScreenSnapshot,
@@ -112,7 +241,7 @@ export function ConsoleLogs({ project }: { project?: string }) {
 		queryFn: ({ signal }) =>
 			request<ControlEventsResponse>(`logs?${params}`, { signal }),
 		retry: false,
-		enabled: !dateError,
+		enabled: tab === "application" && !dateError,
 	});
 	const detail = useQuery({
 		queryKey: [...controlQueryScope(project), "log-detail", selected],
@@ -121,7 +250,7 @@ export function ConsoleLogs({ project }: { project?: string }) {
 				`logs/detail?${controlLogDetailQuery(selected!)}`,
 				{ signal },
 			),
-		enabled: !!selected,
+		enabled: tab === "application" && !!selected,
 		retry: false,
 	});
 	const set = (key: keyof LogFilters, value: string) => {
@@ -207,6 +336,27 @@ export function ConsoleLogs({ project }: { project?: string }) {
 		</div>
 	);
 
+	const navigation = (
+		<div className="console-subtabs">
+			{(Object.keys(tabs) as LogTab[]).map((key) => (
+				<button
+					key={key}
+					type="button"
+					data-active={tab === key}
+					aria-pressed={tab === key}
+					onClick={() => setTab(key)}
+				>
+					{tabs[key]}
+				</button>
+			))}
+		</div>
+	);
+	if (tab !== "application")
+		return (
+			<DeliveryLogs key={tab} project={project} channel={tab}>
+				{navigation}
+			</DeliveryLogs>
+		);
 	return (
 		<>
 			<PageHeading
@@ -224,21 +374,7 @@ export function ConsoleLogs({ project }: { project?: string }) {
 					<RefreshCw size={14} />
 				</Button>
 			</PageHeading>
-			<div className="console-subtabs">
-				<button type="button" data-active="true">
-					Application
-				</button>
-				<button
-					type="button"
-					disabled
-					title="Email delivery logs are not collected in the application"
-				>
-					Email <span className="text-[10px]">not collected</span>
-				</button>
-				<button type="button" disabled title="SMS is not configured">
-					SMS <span className="text-[10px]">not configured</span>
-				</button>
-			</div>
+			{navigation}
 			<div className="console-toolbar">
 				<div className="console-toolbar-group">
 					<SearchField

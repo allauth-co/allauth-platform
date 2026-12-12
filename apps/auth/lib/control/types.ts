@@ -53,6 +53,8 @@ export interface ControlOverview {
 		users: number;
 		organizations: number;
 		applications: number;
+		/** Platform clients shown on the managed applications page, excluding internal brokers. */
+		managedApplications?: number;
 		activeSessions: number;
 		mfaUsers: number;
 	};

@@ -1,0 +1,76 @@
+---
+title: Managed OAuth connections and clients
+description: Configure an OpenID Connect provider, optional popup sign-in, exact preview callbacks and reviewed public OAuth clients.
+---
+
+Select an environment and open **Integrations**. A platform administrator can use **Managed services** for the platform realm. Each setting starts off and applies to one realm. Use a verified administrator session. A project requires the current workspace owner or admin, or a platform administrator.
+
+## Add an OpenID Connect provider
+
+Register the exact callback URLs shown under **OAuth sign-in** in the provider’s console. Enable the provider, enter the display label, issuer URL, client ID and secret, then save. Each realm supports one managed connection alongside the existing built-in providers.
+
+Project callbacks include the primary proxy, configured account host, fully activated custom account domains and selected Development previews. A self-hosted service without a hosting base domain omits wildcard account addresses. Keep an alternative sign-in method enabled while adding or rotating the connection.
+
+AllAuth reads the issuer’s OpenID discovery document over public HTTPS. Authorization, token, key and optional user info endpoints must share the issuer origin. Supported connections use authorization code, PKCE with S256, a client secret sent with HTTP Basic or in the token request body, and an asymmetric RS256, ES256 or PS256 ID token. Enable the `openid profile email` scopes. The provider must supply a verified email address. A person who already has an account must link it from a signed-in session before signing in with that provider.
+
+The issuer and client ID identify linked accounts and remain fixed after activation. To rotate a secret, enter its replacement and save. An empty secret input preserves the encrypted credential. Saving an enabled provider refreshes discovery. Disabling the provider stops new sign-ins and retains the settings and linked accounts.
+
+To connect an existing account, sign in with the current method and open **Your account → Security → Linked accounts** on the hosted account page. Choose **Link** next to the provider name. A custom account page can call the SDK client’s `linkSocial` method with provider `allauth_oidc` and its own registered callback URL.
+
+## Offer a sign-in window
+
+Enable **Offer sign-in in a separate window**. The hosted forms and matching React SDK expose a checkbox alongside available provider buttons. Standard redirects remain the default. Use the matching SDK proxy so the local `popup-return` route is available. Embedded apps with custom buttons can invoke the helper directly from a click handler.
+
+```tsx
+import { signInWithPopup, useAllAuth } from "@allauth/react"
+
+function ProviderSignIn() {
+  const { client, capabilities, basePath } = useAllAuth()
+  if (!capabilities?.oidcLabel || !capabilities.oauthPopup) return null
+  return (
+    <button type="button" onClick={() =>
+      signInWithPopup(client, {
+        provider: "allauth_oidc",
+        callbackURL: "/account",
+      }, basePath).catch(() => window.alert("Please try signing in again."))
+    }>
+      Continue with {capabilities.oidcLabel}
+    </button>
+  )
+}
+```
+
+The helper accepts only same-origin destinations. It opens a separate browser window, removes its opener, and checks for the exact one-time completion URL. The original tab reloads the application session before continuing. No access tokens are passed between windows. Blocked windows fall back to redirect sign-in. If the provider isolates the popup or the user closes it, use the standard redirect instead.
+
+## Use registered previews
+
+Register the exact Development application origins first. Then select individual secondary origins under **Development preview origins**. Configure each app’s signed proxy with its own origin. Register `<origin>/api/allauth/callback/<provider>` at each direct provider, including `allauth_oidc` for the managed connection. Apple requires HTTPS. The shared broker uses the registered origin list. Keep the return destination on the selected preview. See [Project application origins](./allauth-project-origins).
+
+## Approve client ID metadata documents
+
+These documents let public web applications request sign-in through this issuer. Publish a JSON document on public HTTPS and enter its exact URL in **Client ID metadata documents**. Choose **Review document**, inspect the client ID, name, scopes and callback URLs, then choose **Approve client**. AllAuth checks the document again before saving. A changed document needs a new review.
+
+```json
+{
+  "client_id": "https://app.example.com/oauth-client.json",
+  "client_name": "Example app",
+  "redirect_uris": ["https://app.example.com/callback"],
+  "token_endpoint_auth_method": "none",
+  "response_types": ["code"],
+  "grant_types": ["authorization_code"],
+  "scope": "openid profile email"
+}
+```
+
+Use an exact document URL of up to 256 characters, one to ten HTTPS callbacks on its origin, and `openid` with optional `profile` or `email`. Omit credentials, queries, fragments and wildcards. Public clients require PKCE and consent. A document URL becomes the client ID only after explicit approval. The issuer does not discover or register clients from unauthenticated authorization requests. To refresh one, review its latest document and approve it again. **Disable client** stops new grants and removes saved consents and token records.
+
+## Management endpoints
+
+Use `GET` or same-origin JSON `PATCH` on `/api/admin/projects/:slug/oauth-integrations` or `/api/admin/platform/oauth-integrations`. Reads return the settings, version, available preview origins, provider callback URLs and reviewed clients. Secrets and raw discovery documents are excluded.
+
+* `settings` accepts a settings object containing the current `version`, `popup`, `previews` and `enabled`. Include `label`, `issuer`, `clientId` and an optional replacement `secret` only when enabled.
+* `inspect` takes a document `url` and returns the reviewed fields and fingerprint.
+* `approve` takes the same `url`, reviewed `fingerprint` and client `version`. Use version zero for a new client.
+* `disable` takes the approved client `url` and current `version`.
+
+Pass the operation name as `action`. Reload on a version conflict. Writes are audited.

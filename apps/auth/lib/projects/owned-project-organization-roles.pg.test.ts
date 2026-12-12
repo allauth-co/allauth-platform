@@ -168,6 +168,7 @@ describe.skipIf(!existsSync(fixture))(
 						"001-initial-auth",
 						"002-control-plane",
 						"005-free-plugins",
+						"026-managed-organizations",
 					])
 						await client.query(
 							readFileSync(

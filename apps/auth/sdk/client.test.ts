@@ -151,6 +151,58 @@ describe("first-party SDK client", () => {
 		expect(fetch).toHaveBeenCalledOnce();
 	});
 
+	it("starts enterprise OIDC through the signed application proxy and navigates once", async () => {
+		const assign = browser();
+		const url = "https://idp.example/authorize?state=fixture";
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(Response.json({ redirect: true, url }));
+		vi.stubGlobal("fetch", fetch);
+		const client = createAllAuthClient("/api/allauth", vi.fn());
+		const input = {
+			email: "user@example.test",
+			callbackURL: "https://customer.example/account",
+		};
+		await client.signIn.sso(input);
+		expect(fetch.mock.calls[0]?.[0]).toBe(
+			"https://customer.example/api/allauth/sign-in/sso",
+		);
+		expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+			...input,
+			providerType: "oidc",
+			sdkProxy: true,
+		});
+		expect(assign).toHaveBeenCalledExactlyOnceWith(url);
+	});
+
+	it("joins an open managed organization without sending operator credentials", async () => {
+		browser();
+		const member = {
+			id: "member",
+			organizationId: "org",
+			userId: "user",
+			role: "member",
+		};
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(Response.json({ member }));
+		vi.stubGlobal("fetch", fetch);
+		const client = createAllAuthClient("/api/allauth", vi.fn());
+		const response = await client.organization.joinManaged({
+			organizationId: "org",
+		});
+		expect(response.data?.member).toEqual(member);
+		const [url, options] = fetch.mock.calls[0]!;
+		expect(url).toBe(
+			"https://customer.example/api/allauth/organization/join-managed",
+		);
+		expect(options?.method).toBe("POST");
+		expect(options?.body).toBe(JSON.stringify({ organizationId: "org" }));
+		expect(new Headers(options?.headers).has("allauth-backend-key")).toBe(
+			false,
+		);
+	});
+
 	it("delivers MFA continuation before any sign-in navigation", async () => {
 		const assign = browser();
 		const onTwoFactorRedirect = vi.fn();
