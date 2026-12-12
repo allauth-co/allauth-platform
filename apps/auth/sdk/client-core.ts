@@ -124,10 +124,14 @@ type ReadStore = <T>(
 ) => T;
 type Status = { status: boolean };
 type Redirect = { url?: string; redirect?: boolean };
-/** The two kinds of pending sign-in. Neither represents an authenticated session. */
-export type AllAuthSessionTaskName = "select-organization" | "enroll-mfa";
+/** A pending sign-in still needs one or more steps before a session can be issued. */
+export type AllAuthSessionTaskName =
+	| "verify-sms"
+	| "select-organization"
+	| "enroll-mfa";
 /** Read-only status returned by the project while its HTTP-only task cookie is active. */
 export type AllAuthSessionTask =
+	| { sessionTaskRedirect: true; task: "verify-sms"; suffix: string }
 	| {
 			sessionTaskRedirect: true;
 			task: "select-organization";
@@ -307,6 +311,8 @@ const organizationListActions = new Set([
 	"organization/accept-invitation",
 ]);
 const identityActions = new Set([
+	"session-tasks/verify-sms",
+	"sign-up/phone-number",
 	"session-tasks/select-organization",
 	"session-tasks/verify-mfa",
 	"sdk/device-accounts/switch",
@@ -341,8 +347,11 @@ function validTaskResult(
 	if (!data || data.redirect || data.twoFactorRedirect) return false;
 	if (data.sessionTaskRedirect === true) {
 		if (data.session || data.user || data.cancelled) return false;
+		if (endpoint === "session-tasks/status" && data.task === "verify-sms")
+			return typeof data.suffix === "string" && /^\d{4}$/.test(data.suffix);
 		if (
-			endpoint === "session-tasks/status" &&
+			(endpoint === "session-tasks/status" ||
+				endpoint === "session-tasks/verify-sms") &&
 			data.task === "select-organization"
 		)
 			return (
@@ -355,6 +364,7 @@ function validTaskResult(
 			);
 		return (
 			(endpoint === "session-tasks/status" ||
+				endpoint === "session-tasks/verify-sms" ||
 				endpoint === "session-tasks/select-organization") &&
 			data.task === "enroll-mfa" &&
 			typeof data.passwordRequired === "boolean"
@@ -384,6 +394,7 @@ function validTaskResult(
 		user = record(data.user);
 	return (
 		(endpoint === "session-tasks/verify-mfa" ||
+			endpoint === "session-tasks/verify-sms" ||
 			endpoint === "session-tasks/select-organization") &&
 		typeof session?.id === "string" &&
 		!!session.id &&
@@ -547,7 +558,9 @@ export function createBrowserClient(
 				invalidateIdentity(true);
 				broadcastSessionChange();
 				onSessionTaskRedirect?.(
-					fields.task === "select-organization" || fields.task === "enroll-mfa"
+					fields.task === "verify-sms" ||
+						fields.task === "select-organization" ||
+						fields.task === "enroll-mfa"
 						? fields.task
 						: undefined,
 				);
@@ -997,6 +1010,11 @@ export function createBrowserClient(
 			status: postOptional<AllAuthSessionTask, { offset?: number }>(
 				"session-tasks/status",
 			),
+			/** Prove possession of the already enrolled phone. More steps can follow. */
+			verifySms: post<
+				AllAuthSessionTask | AllAuthSession,
+				{ id: string; code: string }
+			>("session-tasks/verify-sms"),
 			selectOrganization: post<
 				AllAuthSessionTask | AllAuthSession,
 				{ organizationId: string }
@@ -1133,6 +1151,8 @@ export function createBrowserClient(
 			status: postOptional<
 				{
 					sms: boolean;
+					phoneSignUp?: true;
+					smsSecondFactor?: true;
 					suffix: string | null;
 					challenge: boolean;
 					siteKey: string | null;
@@ -1141,8 +1161,15 @@ export function createBrowserClient(
 			>("phone-number/status"),
 			sendCode: post<
 				{ id: string },
-				{ phone: string; purpose: "sign-in" | "enroll" }
+				{
+					phone: string;
+					purpose: "sign-in" | "enroll" | "sign-up" | "second-factor";
+				}
 			>("phone-number/send-otp"),
+			/** Confirm the phone before requesting the sign-up email code. */
+			confirmSignUp: post<{ verified: true }, { id: string; code: string }>(
+				"phone-number/confirm-sign-up",
+			),
 			verify: post<Status, { id: string; code: string }>("phone-number/verify"),
 			remove: postOptional<Status, Record<never, never>>("phone-number/remove"),
 		},
@@ -1208,6 +1235,11 @@ export function createBrowserClient(
 			passkey: ceremonies.signInPasskey,
 		},
 		signUp: {
+			/** Complete registration with the verified phone intent and the separate email code. */
+			phone: post<
+				Authentication & Partial<AllAuthSession>,
+				{ id: string; email: string; name: string; otp: string }
+			>("sign-up/phone-number"),
 			email: post<{ user: AllAuthUser } & Pending, SignupInput>(
 				"sign-up/email",
 			),

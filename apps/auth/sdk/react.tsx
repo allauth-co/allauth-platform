@@ -1,9 +1,23 @@
 "use client";
 
 import { DeviceAccounts } from "./device-accounts";
-import { PhoneSettings, PhoneSignIn, useRegistrationChallenge } from "./phone";
+import {
+	PhoneSettings,
+	PhoneSignIn,
+	PhoneSignUp,
+	SmsFactor,
+	useRegistrationChallenge,
+	useSmsChallenge,
+} from "./phone";
 
-export { PhoneSettings, PhoneSignIn, useRegistrationChallenge };
+export {
+	PhoneSettings,
+	PhoneSignIn,
+	PhoneSignUp,
+	SmsFactor,
+	useRegistrationChallenge,
+	useSmsChallenge,
+};
 
 import {
 	ArrowRight,
@@ -135,6 +149,10 @@ export type AllAuthCapabilities = {
 	profileEmails?: boolean;
 	phoneSettings?: boolean;
 	sms?: boolean;
+	/** Enable dual verification at sign-up after the server confirms SMS availability. */
+	phoneSignUp?: boolean;
+	/** An additional sign-in factor for an enrolled number. Standalone SMS sign-in is suppressed. */
+	smsSecondFactor?: boolean;
 	botChallenge?: boolean;
 	/** User-facing name of the configured OpenID Connect provider. */
 	oidcLabel?: string;
@@ -1838,18 +1856,20 @@ export function SignIn({
 										onClick={() => void social("microsoft")}
 									/>
 								)}
-								{capabilities.sms && !passwordStep && (
-									<PhoneSignIn
-										basePath={context.basePath}
-										complete={(result) => {
-											if (result.sessionTaskRedirect)
-												context.setSessionTask(true);
-											else if (result.twoFactorRedirect)
-												context.setChallenge(true, result.twoFactorMethods);
-											else finishSignIn(result);
-										}}
-									/>
-								)}
+								{capabilities.sms &&
+									!capabilities.smsSecondFactor &&
+									!passwordStep && (
+										<PhoneSignIn
+											basePath={context.basePath}
+											complete={(result) => {
+												if (result.sessionTaskRedirect)
+													context.setSessionTask(true);
+												else if (result.twoFactorRedirect)
+													context.setChallenge(true, result.twoFactorMethods);
+												else finishSignIn(result);
+											}}
+										/>
+									)}
 								{passkeySignIn && !passwordStep && (
 									<button
 										type="button"
@@ -1957,7 +1977,7 @@ export function SignIn({
 									!capabilities.apple &&
 									!capabilities.microsoft &&
 									!capabilities.oidcLabel &&
-									!capabilities.sms &&
+									(!capabilities.sms || capabilities.smsSecondFactor) &&
 									!passkeySignIn && (
 										<Notice message="No sign-in methods are enabled for this app." />
 									)}
@@ -2212,6 +2232,7 @@ function SignUpForm({
 }: SignUpProps) {
 	const context = useAllAuth();
 	const { client, capabilities, branding, publicBranding } = context;
+	const [phoneOpen, setPhoneOpen] = useState(false);
 	const bot = useRegistrationChallenge(
 		context.basePath,
 		capabilities?.botChallenge === true,
@@ -2366,7 +2387,30 @@ function SignUpForm({
 			<div className="allauth-auth-body">
 				{!alternatives.active && <Notice message={error} error />}
 				<Notice message={message} />
-				{!capabilities ? (
+				{capabilities?.phoneSignUp &&
+					capabilities.signUpEnabled !== false &&
+					!message &&
+					!alternatives.active && (
+						<PhoneSignUp
+							key={context.basePath}
+							basePath={context.basePath}
+							disabled={busy}
+							onOpen={() => {
+								setError("");
+								setPassword("");
+								bot.reset();
+								setPhoneOpen(true);
+							}}
+							cancel={() => setPhoneOpen(false)}
+							complete={(result) => {
+								if (result.sessionTaskRedirect) context.setSessionTask(true);
+								else window.location.assign(targetPath);
+							}}
+						/>
+					)}
+				{phoneOpen &&
+				capabilities?.phoneSignUp &&
+				capabilities.signUpEnabled !== false ? null : !capabilities ? (
 					<ConfigState />
 				) : capabilities.signUpEnabled === false ? (
 					<Notice message="Account creation is not enabled for this app." />
@@ -3894,6 +3938,10 @@ export function SessionTasks({
 					return;
 				}
 				if ("task" in data && data.sessionTaskRedirect === true) {
+					if (data.task === "verify-sms" && /^\d{4}$/.test(data.suffix)) {
+						setStep(data);
+						return;
+					}
 					if (
 						data.task === "select-organization" &&
 						Array.isArray(data.organizations) &&
@@ -3957,14 +4005,17 @@ export function SessionTasks({
 		};
 	}, [status]);
 	const select = step && "task" in step && step.task === "select-organization";
+	const sms = step && "task" in step && step.task === "verify-sms";
 	return (
 		<div className="allauth allauth-stack" aria-label="Complete sign-in">
 			<h2>
-				{select
-					? "Choose an organisation"
-					: step
-						? "Set up an authenticator"
-						: "Complete sign-in"}
+				{sms
+					? "Verify your phone"
+					: select
+						? "Choose an organisation"
+						: step
+							? "Set up an authenticator"
+							: "Complete sign-in"}
 			</h2>
 			<Notice error message={error} />
 			{!step && busy && <Loading />}
@@ -3972,6 +4023,16 @@ export function SessionTasks({
 				<a className="allauth-secondary" href={restart}>
 					Start sign-in again
 				</a>
+			)}
+			{sms && (
+				<SmsFactor
+					basePath={basePath}
+					suffix={step.suffix}
+					disabled={busy}
+					verify={(input) =>
+						run((signal) => client.sessionTasks.verifySms(input, { signal }))
+					}
+				/>
 			)}
 			{select && (
 				<>
@@ -4560,7 +4621,7 @@ function DeviceSecurity({
 								<strong>
 									{device.kind === "mfa"
 										? "Two-factor trust"
-										: "Recognised device"}
+										: "Recognized device"}
 									{device.current ? " · This browser" : ""}
 								</strong>
 								<p>

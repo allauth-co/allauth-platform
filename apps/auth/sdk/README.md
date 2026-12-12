@@ -241,6 +241,18 @@ Use `client.profileEmails.request({ action: "add", email })` for a new address o
 
 Mount `<TrustedDevices />` inside `AllAuthProvider` on your account security page to opt in. This panel is separate from account switching and session revocation.
 
-Use `client.sessionSecurity.devices({ offset: 0 })` to read up to 50 recognised browsers and remembered MFA devices. Follow `hasMore` with offsets in steps of 50. Before forgetting a device, check `reverification.fresh`. A stale session requires a new sign-in for method `"sign-in"`. Otherwise use `client.sessionSecurity.reverify({ password })` and include a new six-digit `code` for `"password-totp"`. Never save credentials or proof cookies in application storage.
+Use `client.sessionSecurity.devices({ offset: 0 })` to read up to 50 recognized browsers and remembered MFA devices. Follow `hasMore` with offsets in steps of 50. Before forgetting a device, check `reverification.fresh`. A stale session requires a new sign-in for method `"sign-in"`. Otherwise use `client.sessionSecurity.reverify({ password })` and include a new six-digit `code` for `"password-totp"`. Never save credentials or proof cookies in application storage.
 
 After explicit confirmation call `client.sessionSecurity.forgetDevice({ id, kind })` or `forgetDevice({ all: true })` and refresh the list. If the server responds with `REVERIFICATION_REQUIRED`, fetch current requirements and ask the user to confirm again. Forgetting removes device recognition or MFA trust. Active sessions remain signed in.
+
+## Phone registration and SMS verification
+
+Use `client.phone.status()` to check availability. When `phoneSignUp` is enabled, apply the project's registration and terms controls first. Ask for a number with country code and send `client.phone.sendCode({ phone, purpose: "sign-up" })` with a fresh SMS challenge when required. Keep the returned `id` in memory for this sign-up.
+
+1. Call `client.phone.confirmSignUp({ id, code })` with the SMS code. Check for `verified: true`.
+2. Request a separate email code through `client.emailOtp.sendVerificationOtp({ email, type: "sign-in" })`.
+3. Call `client.signUp.phone({ id, email, name, otp })` with the email code and a fresh registration challenge when required. Complete any pending sign-in tasks before proceeding.
+
+When `smsSecondFactor` is on, hide standalone SMS sign-in. If `client.sessionTasks.status()` returns `verify-sms`, display only `suffix` and ask the user to enter their enrolled number. Call `client.phone.sendCode({ phone, purpose: "second-factor" })`, then `client.sessionTasks.verifySms({ id, code })` with its returned ID and the SMS code. Continue organisation selection or authenticator setup if requested. Keep phone numbers, verification codes and bot proofs out of logs.
+
+`SignUp` offers SMS registration after the registration gates when both public configuration and phone status enable it. `SessionTasks` handles `verify-sms`. Custom flows can use `PhoneSignUp` and `SmsFactor` after applying equivalent project controls. For headless requests, render the `field` from `useSmsChallenge(basePath)` before sending a text. Pass its `fetchOptions` as the second argument to `phone.sendCode` and call `reset()` after each attempt. Use `useRegistrationChallenge` separately for `signUp.phone` and wait for the corresponding `blocked` flag to clear before submitting.

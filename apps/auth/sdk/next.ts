@@ -81,6 +81,9 @@ const pluginPath =
 	/^(?:callback\/[a-zA-Z0-9_-]+|reset-password\/[a-zA-Z0-9_-]+|two-factor\/(?:enable|disable|verify-totp|verify-backup-code|generate-backup-codes|get-totp-uri)|organization\/(?:has-permission|create-role|list-roles|get-role|update-role|delete-role|list|create|update|delete|get-full-organization|set-active|get-active-member|get-active-member-role|check-slug|invite-member|accept-invitation|reject-invitation|cancel-invitation|get-invitation|list-invitations|list-user-invitations|list-members|update-member-role|remove-member|leave|create-team|update-team|remove-team|set-active-team|list-teams|list-user-teams|add-team-member|remove-team-member|list-team-members)|passkey\/(?:generate-register-options|verify-registration|generate-authenticate-options|verify-authentication|list-user-passkeys|delete-passkey|update-passkey)|sso\/(?:sign-in|callback\/[a-zA-Z0-9_-]+))$/;
 const maximumBodyBytes = 262144;
 const browserPosts = new Set([
+	"phone-number/confirm-sign-up",
+	"sign-up/phone-number",
+	"session-tasks/verify-sms",
 	"profile/emails/request",
 	"profile/emails/verify",
 	"session-tasks/status",
@@ -149,6 +152,7 @@ function sdkContinuation(
 					"sign-in/username",
 					"sign-in/email-otp",
 					"sign-in/phone-number",
+					"sign-up/phone-number",
 					"sign-up/email",
 					"email-otp/verify-email",
 					"passkey/verify-authentication",
@@ -302,7 +306,9 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 				.replace(/;\s*Path=[^;]*/gi, "; Path=/");
 			if (!/;\s*Path=/i.test(value)) value += "; Path=/";
 			if (
-				/\.(?:session_task|reverified)=/.test(value.split(";", 1)[0]!) &&
+				/\.(?:session_task|reverified|phone_signup)=/.test(
+					value.split(";", 1)[0]!,
+				) &&
 				!/;\s*HttpOnly(?:;|$)/i.test(value)
 			)
 				value += "; HttpOnly";
@@ -336,6 +342,7 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 		}
 		if (
 			endpoint === "sign-up/email" ||
+			endpoint === "sign-up/phone-number" ||
 			endpoint === "phone-number/send-otp" ||
 			endpoint === "registration/request"
 		) {

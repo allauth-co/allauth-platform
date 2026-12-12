@@ -140,6 +140,8 @@ export function publicSDKConfiguration(value: unknown) {
 		oidcLabel,
 		oauthPopup,
 		sms,
+		smsSecondFactor,
+		phoneSignUp,
 		botChallenge,
 		phoneSettings,
 		tenantBilling,
@@ -149,6 +151,8 @@ export function publicSDKConfiguration(value: unknown) {
 	if (
 		[
 			sms,
+			smsSecondFactor,
+			phoneSignUp,
 			botChallenge,
 			phoneSettings,
 			tenantBilling,
@@ -239,7 +243,9 @@ export function publicSDKConfiguration(value: unknown) {
 			...(tenantBilling === true ? { tenantBilling } : {}),
 			...(profileEmails === true ? { profileEmails } : {}),
 			...(phoneSettings === true ? { phoneSettings } : {}),
-			...(sms === true ? { sms } : {}),
+			...(sms === true && smsSecondFactor !== true ? { sms } : {}),
+			...(smsSecondFactor === true ? { smsSecondFactor } : {}),
+			...(phoneSignUp === true ? { phoneSignUp } : {}),
 			...(botChallenge === true ? { botChallenge } : {}),
 			...(oidcLabel ? { oidcLabel } : {}),
 			...(oauthPopup ? { oauthPopup } : {}),
