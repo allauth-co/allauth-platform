@@ -34,8 +34,29 @@ const product = z.strictObject({
 		.optional(),
 	trialDays: z.int().min(1).max(90).optional(),
 	perSeat: z.literal(true).optional(),
+	includedSeats: z.int().min(1).max(1_000_000).optional(),
+	maxSeats: z.int().min(1).max(1_000_000).optional(),
 });
 export type SubscriptionPlan = z.infer<typeof product>;
+
+/** Only explicit terms opt a Stripe organisation plan into the sandbox checks. */
+export function hasSeatTerms(plan: SubscriptionPlan) {
+	return plan.includedSeats !== undefined || plan.maxSeats !== undefined;
+}
+
+/** Reserve the included tier and refuse quantities outside this plan. */
+export function checkoutSeats(plan: SubscriptionPlan, members?: number) {
+	if (!plan.perSeat) return 1;
+	if (
+		!members ||
+		!Number.isSafeInteger(members) ||
+		members < 1 ||
+		members > (plan.maxSeats ?? 1_000_000)
+	)
+		return undefined;
+	return Math.max(members, plan.includedSeats ?? 1);
+}
+
 export const tenantSettings = z
 	.strictObject({
 		provider: z.enum(providers).nullable(),
@@ -63,6 +84,9 @@ export const tenantSettings = z
 					(!plan.trialDays || s.provider === "stripe") &&
 					(!plan.perSeat ||
 						(s.provider === "stripe" && s.scope === "organization")) &&
+					(!hasSeatTerms(plan) ||
+						(!!plan.perSeat &&
+							(plan.includedSeats ?? 1) <= (plan.maxSeats ?? 1_000_000))) &&
 					!plan.entitlements?.some((feature) => s.features.includes(feature)),
 			) &&
 			new Set(s.features).size === s.features.length,
@@ -80,6 +104,7 @@ export const secrets = z.strictObject({
 	dubToken: secret.optional(),
 });
 export const settingsPatch = z.strictObject({
+	revenueReporting: z.boolean().optional(),
 	version: z.number().int().min(0).max(2147483646),
 	settings: tenantSettings,
 	secrets: secrets.default({}),
@@ -99,6 +124,7 @@ export const initialSettings: Settings = {
 	dub: { enabled: false, event: "Sign up" },
 };
 export interface PublicSettings {
+	revenueEnabledAt?: string | null;
 	canManage: boolean;
 	version: number;
 	environment: "development" | "production";

@@ -15,13 +15,39 @@ In the project's authentication settings, turn on email verification, open **Reg
 
 Sign in with an existing account as usual. The rules cover new accounts created through email and password, username, email codes, magic links, social providers and enterprise sign-in. A social provider must supply a verified email. Anonymous and wallet-only accounts cannot be created while registration controls are enabled. Administrative creation, directory provisioning and imports remain separate trusted operations.
 
+### Limit registration by network or country
+
+In **Registration**, enter one IPv4 or IPv6 range per line under **Blocked IP networks**. Use CIDR notation such as `192.0.2.0/24`, `2001:db8::/32` or a single address with `/32` or `/128`. Use IPv4 notation for mapped IPv4 addresses. Under **Blocked countries**, enter one ISO 3166-1 alpha-2 code per line. Each list allows up to 50 unique entries within the existing settings size limit. Saved policies use the optional `blockedNetworks` and `blockedCountries` arrays.
+
+The service checks the trusted network address at waitlist entry and again when creating an account, including provider callbacks and approved invitations. The waitlist response stays the same for denied requests. The browser receives neither list. Network rules require a trusted client IP. Country rules also require a readable GeoLite2 City or GeoIP2 City file at the absolute path in `ALLAUTH_GEOIP_DATABASE` on every replica. The service looks up the network country locally. A proxy or VPN can change the observed location. No additional coordinates or country history are saved.
+
+Test the proxy, hosted domain and provider callbacks in Development. Configure the edge to overwrite client IP headers and ensure the signed proxy passes a trusted client address. If the required address or country is unavailable, the service denies new registrations. Existing sign-in still works. Clear the affected lists and save to disable the restrictions.
+
 ## Invite or approve an address
 
-Save the mode before granting access. Enter a person's email under **Invitations and requests** or approve a request in the queue. Share your application's sign-up link with the person yourself. This action sends no email. Approval grants permission to register and does not verify the recipient's identity or add them to an organization.
+Save the mode before granting access. Enter a person's email under **Invitations and requests** or approve a request in the queue. **Grant access** and **Approve** leave delivery to you by default. Share the application's sign-up link yourself or choose an email action. Approval grants permission to register. The recipient still needs to verify their identity. This invitation does not add anyone to a workspace or organization.
 
 Requests expire in 90 days. Invitations and approvals expire in seven days, are valid for one account creation and may be revoked before use. Waitlist approvals only work in waitlist mode. A person who receives a magic link before revocation must still have access when they follow it.
 
 Workspace managers can also use a same-origin console session with `/api/admin/projects/{slug}/registration`. A `GET` returns `items` and `more` in pages of 50, starting at `?offset=0`. For a `POST`, pass either `{ "action": "invite", "email": "person@example.com" }` or an action of `approve`, `decline` or `revoke` with the row's `id` and `version`. Reload the list after a conflict. Management actions are audited.
+
+### Email an invitation, approval or waitlist receipt
+
+Configure [project email delivery](/docs/integrations/allauth-project-email) first. Check that the project's primary HTTPS origin serves `/sign-up` before sending. The email links directly to that page without a sign-in token or recipient address. Use manual sharing for a different sign-up route or a local HTTP environment.
+
+| Manager action | JSON body for the same management endpoint |
+| --- | --- |
+| Select **Email invitation** and choose **Grant access and email** | `{"action":"invite","email":"person@example.com","sendEmail":true}` |
+| Choose **Approve and email** for a pending request | `{"action":"approve","id":"request-id","version":1,"sendEmail":true}` |
+| Choose **Email receipt**, **Send email** or **Resend email** | `{"action":"send","id":"request-id","version":2}` |
+
+Use the current row ID and version from the list. A waiting address receives a receipt confirming that review is pending. The receipt contains no sign-up link and grants no access. Approved and invited addresses receive the sign-up link and expiry. Sending again leaves expiry unchanged. Public waitlist requests, upgrades and existing rows never send mail automatically.
+
+Each send advances the row version. Repeating a request with a stale version returns HTTP 409. Refresh the list to see `mailStatus` and `mailAttemptedAt`. A provider can report `accepted` before final delivery. Only an explicit delivery report appears as `delivered`. If a send stays unresolved for ten minutes, the console shows `unknown`. Check the provider before requesting another attempt.
+
+Unavailable settings, invalid addresses and limits stop the operation before the grant is saved. Project security rules and message limits apply. A manager can request up to 20 messages per minute in one project. Recipient capacity starts at three messages and refills by one every 20 minutes. Wait at least one minute between sends for the same address and type.
+
+Once the review is saved, a provider failure or cancellation returns HTTP 502 with `failed` or `cancelled`. The access decision remains in effect. Refresh after an interrupted request or an unknown result. Retry explicitly on an active row or revoke access. Revocation prevents registration even if an email is already in transit.
 
 ## Restrict addresses
 
@@ -44,4 +70,4 @@ For a custom form, the following routes are relative to the project's authentica
 2. In waitlist mode, offer `POST registration/request` with `{ "email": "person@example.com" }`. If bot checks are enabled, supply a fresh `register` challenge token through `x-allauth-challenge`. The neutral `202` response confirms receipt only. The request does not grant access.
 3. When terms are required, present the current document and ask for explicit agreement. Send `POST registration/accept` with `{ "accepted": true, "version": "2026-12", "url": "https://example.com/terms" }` using the exact values from configuration. A successful response sets a signed, HTTP-only cookie for 15 minutes. Continue the sign-up in the same browser, including any email or provider callback. If the receipt expires, ask the person to review the current terms again.
 
-Self-hosted deployments must run the standard database migration before enabling these settings. Migration `033-registration.sql` installs the queue and acceptance records in each realm.
+Self-hosted deployments must run the standard database migration before enabling these settings. Migration `033-registration.sql` installs the queue and acceptance records in each realm. Migration `047-registration-delivery.sql` adds status fields to existing registrations and schedules no deliveries.

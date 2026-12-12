@@ -224,6 +224,16 @@ export async function hostedSdkResponse(
 
 	try {
 		const data: unknown = await response.json();
+		// PhoneSignIn supports a challenge continuation through its method list.
+		if (
+			endpoint === "sign-in/phone-number" &&
+			response.ok &&
+			record(data).sessionTaskRedirect === true
+		)
+			return Response.json(
+				{ twoFactorRedirect: true, twoFactorMethods: ["session-task"] },
+				{ headers },
+			);
 		if (endpoint.startsWith("scim/") && response.ok) {
 			const input = record(data);
 			const visible = record(browserValue(data));
@@ -278,8 +288,13 @@ export async function hostedSdkResponse(
 				? linkedAccountValue(data)
 				: response.ok &&
 						(endpoint === "two-factor/enable" ||
+							endpoint === "session-tasks/start-mfa" ||
 							endpoint === "two-factor/generate-backup-codes")
-					? hostedMfaIssueValue(data, endpoint === "two-factor/enable")
+					? hostedMfaIssueValue(
+							data,
+							endpoint === "two-factor/enable" ||
+								endpoint === "session-tasks/start-mfa",
+						)
 					: browserValue(data);
 		return Response.json(value, {
 			status: response.status,

@@ -20,6 +20,16 @@ type Entry = {
 	email: string;
 	status: "waiting" | "approved" | "invited";
 	expiresAt: string;
+	mailStatus?: keyof typeof deliveryLabels | null;
+	mailAttemptedAt?: string | null;
+};
+const deliveryLabels = {
+	sending: "Sending email",
+	accepted: "Provider accepted email",
+	delivered: "Provider reported delivery",
+	failed: "Could not confirm provider acceptance",
+	cancelled: "Email cancelled",
+	unknown: "Delivery unknown. Check the provider before resending.",
 };
 
 const input = "w-full rounded-md border bg-background p-2 text-sm";
@@ -27,6 +37,8 @@ const input = "w-full rounded-md border bg-background p-2 text-sm";
 /** New-user restrictions share the environment's versioned settings save. */
 export function RegistrationSettings({
 	project,
+	emailAvailable,
+	countryLookup,
 	value,
 	onChange,
 	busy,
@@ -36,6 +48,8 @@ export function RegistrationSettings({
 	verified,
 }: {
 	project: string;
+	emailAvailable: boolean;
+	countryLookup?: boolean;
 	value?: RegistrationPolicy;
 	onChange: (policy?: RegistrationPolicy) => void;
 	busy: boolean;
@@ -133,6 +147,49 @@ export function RegistrationSettings({
 							domain. Blocked domains include subdomains and take precedence
 							over invitations.
 						</p>
+						<div className="grid gap-3 sm:grid-cols-2">
+							{(["blockedNetworks", "blockedCountries"] as const).map((key) => (
+								<label key={key}>
+									{key === "blockedNetworks"
+										? "Blocked IP networks"
+										: "Blocked countries"}
+									<textarea
+										className={input}
+										rows={3}
+										spellCheck={false}
+										disabled={
+											key === "blockedCountries" &&
+											!countryLookup &&
+											!value.blockedCountries?.length
+										}
+										value={value[key]?.join("\n") ?? ""}
+										placeholder={
+											key === "blockedNetworks" ? "192.0.2.0/24" : "AU"
+										}
+										onChange={(event) =>
+											onChange({
+												...value,
+												[key]: event.target.value
+													? event.target.value.split("\n")
+													: [],
+											})
+										}
+									/>
+								</label>
+							))}
+						</div>
+						<p>
+							Enter one IPv4 or IPv6 network in CIDR notation or one two-letter
+							country code per line. These rules also apply to invitations and
+							waitlist requests. An unknown address or required country prevents
+							registration. Check trusted proxy settings first.
+						</p>
+						{!countryLookup && (
+							<p role="status">
+								Country lookup is unavailable. Configure a local City database
+								or clear existing country rules to allow registration.
+							</p>
+						)}
 						{(["blockAliases", "blockDisposable"] as const).map((option) => (
 							<label className="flex items-center gap-2" key={option}>
 								<input
@@ -214,7 +271,9 @@ export function RegistrationSettings({
 				<p>Save or discard your changes to manage invitations.</p>
 			) : (
 				<RegistrationQueue
+					key={project}
 					project={project}
+					emailAvailable={emailAvailable}
 					granting={enabled && !!value && value.mode !== "open"}
 					waitlist={value?.mode === "waitlist"}
 				/>
@@ -225,16 +284,19 @@ export function RegistrationSettings({
 
 function RegistrationQueue({
 	project,
+	emailAvailable,
 	granting,
 	waitlist,
 }: {
 	project: string;
+	emailAvailable: boolean;
 	granting: boolean;
 	waitlist: boolean;
 }) {
 	const path = `/api/admin/projects/${encodeURIComponent(project)}/registration`;
 	const [offset, setOffset] = useState(0);
 	const [email, setEmail] = useState("");
+	const [sendEmail, setSendEmail] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [message, setMessage] = useState("");
@@ -247,26 +309,32 @@ function RegistrationQueue({
 			),
 	});
 	async function change(
-		action: "approve" | "invite" | "decline" | "revoke",
+		action: "approve" | "invite" | "decline" | "revoke" | "send",
 		entry?: Entry,
+		notify = false,
 	) {
 		setBusy(true);
 		setError("");
 		setMessage("");
 		try {
-			await managementRequest(path, {
+			const result = await managementRequest<{
+				mailStatus?: keyof typeof deliveryLabels;
+			}>(path, {
 				method: "POST",
-				body: JSON.stringify(
-					entry
-						? { action, id: entry.id, version: entry.version }
-						: { action, email },
-				),
+				body: JSON.stringify({
+					action,
+					...(entry ? { id: entry.id, version: entry.version } : { email }),
+					...(notify && { sendEmail: true }),
+				}),
 			});
 			setEmail("");
+			setSendEmail(false);
 			setMessage(
-				action === "invite" || action === "approve"
-					? "Access granted for seven days. Share your sign-up link with the recipient."
-					: "Access updated.",
+				result.mailStatus
+					? deliveryLabels[result.mailStatus]
+					: action === "invite" || action === "approve"
+						? "Access granted for seven days. Share your sign-up link with the recipient."
+						: "Access updated.",
 			);
 		} catch (cause) {
 			setError(
@@ -283,9 +351,16 @@ function RegistrationQueue({
 				<div>
 					<h2>Invitations and requests</h2>
 					<p>
-						Decisions apply immediately. Share the application’s sign-up link
-						yourself. This page sends no email.
+						Share the sign-up link yourself or choose email delivery.
+						Invitations and approvals link to /sign-up on the application's
+						primary HTTPS origin. Confirm the page works there first.
 					</p>
+					{!emailAvailable && (
+						<p>
+							Configure project email delivery to send invitations and waitlist
+							updates.
+						</p>
+					)}
 				</div>
 			</div>
 			<div className="console-card-body space-y-3">
@@ -294,7 +369,7 @@ function RegistrationQueue({
 						className="flex flex-wrap gap-2"
 						onSubmit={(event) => {
 							event.preventDefault();
-							void change("invite");
+							void change("invite", undefined, sendEmail);
 						}}
 					>
 						<label className="grow">
@@ -309,8 +384,21 @@ function RegistrationQueue({
 								onChange={(event) => setEmail(event.target.value)}
 							/>
 						</label>
-						<Button type="submit" disabled={busy} className="self-end">
-							Grant access
+						<label className="flex items-center gap-2">
+							<input
+								type="checkbox"
+								checked={sendEmail}
+								onChange={(event) => setSendEmail(event.target.checked)}
+								disabled={busy || !emailAvailable}
+							/>
+							Email invitation
+						</label>
+						<Button
+							type="submit"
+							disabled={busy || (sendEmail && !emailAvailable)}
+							className="self-end"
+						>
+							{sendEmail ? "Grant access and email" : "Grant access"}
 						</Button>
 					</form>
 				)}
@@ -327,8 +415,36 @@ function RegistrationQueue({
 							<p>
 								{entry.status} · Expires <DateText value={entry.expiresAt} />
 							</p>
+							{entry.mailStatus && (
+								<p>
+									{deliveryLabels[entry.mailStatus]}
+									{entry.mailAttemptedAt && (
+										<>
+											{" "}
+											· <DateText value={entry.mailAttemptedAt} />
+										</>
+									)}
+								</p>
+							)}
 						</div>
-						<div className="flex gap-2">
+						<div className="flex flex-wrap gap-2">
+							{granting && (entry.status === "invited" || waitlist) && (
+								<Button
+									variant="outline"
+									disabled={
+										busy || !emailAvailable || entry.mailStatus === "sending"
+									}
+									onClick={() => void change("send", entry)}
+								>
+									{entry.status === "waiting"
+										? entry.mailStatus
+											? "Resend receipt"
+											: "Email receipt"
+										: entry.mailStatus
+											? "Resend email"
+											: "Send email"}
+								</Button>
+							)}
 							{entry.status === "waiting" ? (
 								<>
 									<Button
@@ -336,6 +452,12 @@ function RegistrationQueue({
 										onClick={() => void change("approve", entry)}
 									>
 										Approve
+									</Button>
+									<Button
+										disabled={busy || !granting || !waitlist || !emailAvailable}
+										onClick={() => void change("approve", entry, true)}
+									>
+										Approve and email
 									</Button>
 									<Button
 										variant="outline"

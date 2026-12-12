@@ -75,6 +75,7 @@ const tables = [
 	"allauthMachineToken",
 	"allauthOrganizationAccessKey",
 	"allauthOrganizationDomain",
+	"allauthEnrollmentProof",
 	"allauthOrganizationExclusion",
 	"allauthOrganizationRequest",
 	"allauthOrganizationRoleSet",
@@ -82,11 +83,15 @@ const tables = [
 	"allauthOrganizationProfile",
 	"allauthPhone",
 	"allauthPhoneChallenge",
+	"allauthPhoneProof",
 	"allauthDelivery",
 	"allauthTravel",
 	"allauthRegistration",
 	"allauthRegistrationAcceptance",
 	"allauthJwtTemplateSettings",
+	"allauthSessionTask",
+	"allauthProfileEmail",
+	"allauthProfileEmailChallenge",
 ];
 const triggers = [
 	"enqueueAllauthWebhookEvent",
@@ -100,6 +105,9 @@ const triggers = [
 	"allauth_clear_organization_requests",
 	"allauth_track_organization_membership",
 	"allauth_retire_agent_tasks",
+	"allauth_invalidate_session_task",
+	"allauth_password_replaced",
+	"allauth_guard_profile_email",
 ];
 
 function realm(project: Project) {
@@ -195,6 +203,9 @@ export async function dropEmptyApplicationRealm(
 	await client.query(`DROP TABLE ${relations} RESTRICT`);
 	await client.query(
 		`DROP FUNCTION ${triggers.map((name) => `${qualify(name)}()`).join(", ")} RESTRICT`,
+	);
+	await client.query(
+		`DROP FUNCTION ${qualify("allauth_operator_event_type")}(text) RESTRICT`,
 	);
 	await client.query(`DROP SCHEMA "${schema}" RESTRICT`);
 }

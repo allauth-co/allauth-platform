@@ -32,6 +32,7 @@ const modules = {
 		"next",
 		"broker-two-factor-server",
 		"support-server",
+		"satellite-server",
 		"helpers",
 		"oauth-popup",
 		"proxy-transport",
@@ -63,6 +64,7 @@ export async function stagePackage(kind, destination) {
 		const entry = folder + "/index.ts";
 		const sources = [
 			entry,
+			...(kind === "server" ? ["sdk-server/mcp-resource.ts"] : []),
 			...modules[kind].map((name) => "sdk/" + name + ".ts"),
 		];
 		const inputs = new Map(

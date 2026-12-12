@@ -144,6 +144,7 @@ function SettingsForm({
 	const [secrets, changeSecrets] = useState<Secrets>({});
 	const [usageKey, changeKey] = useState<Patch["usageKey"]>("keep");
 	const [confirmProduction, confirm] = useState(false);
+	const [reporting, setReporting] = useState(!!model.revenueEnabledAt);
 	const [features, changeFeatures] = useState(settings.features.join(", "));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
@@ -204,10 +205,11 @@ function SettingsForm({
 			secrets,
 			usageKey,
 			confirmProduction,
+			revenueReporting: settings.enabled && provider === "stripe" && reporting,
 		});
 		if (!input.success) {
 			setError(
-				"Check the plan codes, provider IDs and features. Use distinct codes for included and metered features. Per-seat prices require organisation billing only.",
+				"Check the plan codes, provider IDs and features. Use distinct codes for included and metered features. Per-seat prices require organisation billing only. Included seats must fit within the plan ceiling.",
 			);
 			return;
 		}
@@ -280,6 +282,7 @@ function SettingsForm({
 							});
 							changeSecrets({ dubToken: secrets.dubToken });
 							changeFeatures("");
+							setReporting(false);
 							confirm(false);
 						}}
 					>
@@ -363,6 +366,26 @@ function SettingsForm({
 										? "Webhook basic auth password"
 										: "Webhook signing secret",
 								)}
+							</>
+						)}
+						{provider === "stripe" && (
+							<>
+								<label className="flex gap-2 text-sm">
+									<input
+										type="checkbox"
+										disabled={!settings.enabled}
+										checked={settings.enabled && reporting}
+										onChange={(event) => setReporting(event.target.checked)}
+									/>
+									Report Stripe receipts and refunds
+								</label>
+								<p className={helpClass}>
+									Add invoice_payment.paid, refund.created, refund.updated and
+									refund.failed to the same webhook. Allow read access to
+									invoice payments, invoices, payment intents and refunds.
+									Reports begin when enabled. Re-enabling reporting or replacing
+									the API key starts a new reporting period.
+								</p>
 							</>
 						)}
 						{provider === "autumn" && (
@@ -454,10 +477,14 @@ function SettingsForm({
 													onChange={(event) =>
 														changePlan(index, {
 															perSeat: event.target.checked ? true : undefined,
+															includedSeats: undefined,
+															maxSeats: undefined,
 														})
 													}
 												/>
-												One paid seat per organisation member
+												{plan.includedSeats
+													? "Seat billing with a base allowance"
+													: "One paid seat per organisation member"}
 											</label>
 											<p className={helpClass}>
 												Requires an organisation-only catalog and a licensed
@@ -467,6 +494,53 @@ function SettingsForm({
 												membership falls.
 											</p>
 										</div>
+										{model.environment === "development" &&
+											settings.scope === "organization" &&
+											plan.perSeat && (
+												<fieldset className="grid gap-3 md:col-span-3 md:grid-cols-2">
+													<legend className="mb-2 text-sm font-medium">
+														Optional Stripe sandbox seat terms
+													</legend>
+													{(["includedSeats", "maxSeats"] as const).map(
+														(field) => (
+															<label key={field} className={fieldClass}>
+																{field === "includedSeats"
+																	? "Included seats"
+																	: "Maximum seats"}
+																<input
+																	type="number"
+																	step={1}
+																	min={1}
+																	max={1_000_000}
+																	className={inputClass}
+																	placeholder={
+																		field === "includedSeats"
+																			? "Per unit"
+																			: "No plan ceiling"
+																	}
+																	value={plan[field] ?? ""}
+																	onChange={(event) =>
+																		changePlan(index, {
+																			[field]: event.target.value
+																				? event.target.valueAsNumber
+																				: undefined,
+																		})
+																	}
+																/>
+															</label>
+														),
+													)}
+													<p className={helpClass + " md:col-span-2"}>
+														Included seats require a graduated price with a flat
+														first tier and one extra rate above it. A ceiling
+														pauses access above that member count. Saving
+														changed terms requires a fresh Stripe check. Owners
+														can preview a shortfall in their hosted organisation
+														settings. AllAuth never increases an existing
+														quantity automatically.
+													</p>
+												</fieldset>
+											)}
 									</>
 								)}
 								<Button

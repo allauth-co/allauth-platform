@@ -71,6 +71,7 @@ export function toSqliteTableMetadata(
 ): TableMetadata {
 	return {
 		name: table.name,
+		isForeign: false,
 		isView: table.type === "view",
 		columns: columns.map((column) => ({
 			name: column.name,
@@ -157,9 +158,12 @@ export function createSqliteIntrospector(
 		);
 	}
 
-	return {
+	const introspector = {
 		getSchemas,
 		getTables,
-		getMetadata: async (options) => ({ tables: await getTables(options) }),
+		getMetadata: async (options?: DatabaseMetadataOptions) => ({
+			tables: await getTables(options),
+		}),
 	};
+	return introspector;
 }

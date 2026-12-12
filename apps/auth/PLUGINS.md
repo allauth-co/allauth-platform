@@ -2,6 +2,16 @@
 
 Open **Features** in the administrator console to inspect the selected application environment. Platform administrators can also inspect platform services. The page reports saved settings, verified registrations and current allowances. An enabled row does not prove delivery to an external provider or a completed payment. Use the linked settings in the same environment to make changes.
 
+## Launch readiness
+
+Use **Setup guide → Check launch readiness** or open **Features**. Workspace owners and administrators can inspect an application. A platform administrator can open the platform view to inspect operator sign-in and organization SSO separately. Actions stay in the selected environment. Complete each review, refresh the page and repeat the checks in Production.
+
+- Review application origins, saved DNS verification and TLS status for custom domains, password recovery email, sign-in methods, required MFA enrollment and support callbacks. Use exact HTTPS origins in Production.
+- For enabled integrations, check local provider credentials, registered preview origins, SMS and challenge allowances, billing account mode and failed customer integration events. The checks use the current server keys to read stored credentials. The report contains no secret values.
+- For SSO, verify each domain and review the local OIDC configuration or SAML certificate validity. Environments with more than 100 providers require manual review. Each active directory needs a verified provider binding, a configured SCIM hash secret and an active credential that has not expired.
+
+Checks are read-only and do not contact providers. Test the real app with a non-administrator account and confirm sign-in, recovery, sign-out, each external callback and any enabled delivery or directory flow before launch. Test payments in the provider’s sandbox. The report never promotes settings or changes access.
+
 ## Accounts and sign-in
 
 | Feature | Availability and configuration |

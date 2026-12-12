@@ -12,7 +12,10 @@ import type {
 	ProjectEmailIdentity,
 } from "./owned-project-email-aliases";
 import type { ProjectUser } from "./owned-project-engine-store";
-import { createProjectEngineStore } from "./owned-project-engine-store";
+import {
+	checkpointOwnedProjectWrites,
+	createProjectEngineStore,
+} from "./owned-project-engine-store";
 import type { ProjectRegistration } from "./registration";
 
 const nativeIdAlphabet =
@@ -90,8 +93,56 @@ function sameHash(left: string, right: string) {
 	return a.length === b.length && timingSafeEqual(a, b);
 }
 
+const mailboxConflict = new Error("Duplicate registration mailbox");
+
+/** Only the reservation trigger's precise conflict is a neutral duplicate. */
+export function isSignupMailboxConflict(error: unknown) {
+	return (
+		error === mailboxConflict ||
+		(error instanceof Error &&
+			"code" in error &&
+			error.code === "23505" &&
+			"constraint" in error &&
+			error.constraint === "user_email_key" &&
+			error.message === "Reserved profile email")
+	);
+}
+
+async function mailboxReserved(
+	client: PoolClient,
+	email: string,
+	inserted = false,
+) {
+	// The platform and projects preceding migration 042 use their original
+	// uniqueness checks. Never cache absence across a live migration.
+	const {
+		rows: [schema],
+	} = await client.query<{ installed: boolean }>(
+		`SELECT to_regclass(format('%I.%I',current_schema(),'allauthProfileEmail')) IS NOT NULL AS installed`,
+	);
+	if (!schema?.installed) return false;
+	const result = await client.query(
+		`SELECT 1 FROM "allauthProfileEmail"
+		WHERE mailbox=sha256(convert_to(lower(btrim($1::text)),'UTF8'))
+		AND ("userId" IS NOT NULL OR "primaryCount">$2)`,
+		[email, inserted ? 1 : 0],
+	);
+	return Boolean(result.rowCount);
+}
+
+/** Check under the reservation row lock acquired by the user INSERT. A
+ * second normalized primary must roll back before consuming a grant. */
+export async function assertNewSignupMailbox(
+	client: PoolClient,
+	email: string,
+) {
+	if (await mailboxReserved(client, email, true)) throw mailboxConflict;
+}
+
 export function createProjectEmailSignInStore(options: {
 	database: Pool;
+	/** A registration that adds a new credential must never promote or link an existing mailbox. */
+	newAccountsOnly?: boolean;
 	registration?: ProjectRegistration;
 	schemaName: string;
 	policy: AuthPolicy;
@@ -139,6 +190,7 @@ export function createProjectEmailSignInStore(options: {
 		email: string,
 	) {
 		if (!options.policy.signUpEnabled) return false;
+		if (await mailboxReserved(client, email)) return false;
 		if (!options.registration) return true;
 		return (
 			(await options.registration.reserve(client, request, email)) !== null
@@ -277,6 +329,7 @@ export function createProjectEmailSignInStore(options: {
 		let user = proof.userId
 			? await store.lockUser(client, proof.userId)
 			: await lockUserByEmail(client, proof.email);
+		if (options.newAccountsOnly && user) return { status: "blocked" };
 		if (proof.userId && (user?.email !== proof.email || !user.emailVerified))
 			return { status: "blocked" };
 		let created = false;
@@ -293,14 +346,25 @@ export function createProjectEmailSignInStore(options: {
 			);
 			if (complete === null) return { status: "signup-disabled" };
 			const newId = randomText(nativeIdAlphabet);
-			const inserted = await client.query<{ id: string }>(
-				`INSERT INTO "user" (id,name,email,image,"emailVerified",role,banned,"twoFactorEnabled",
+			// A mailbox reserved since proof issue must still consume the verified
+			// code or link. Roll back only the attempted account creation.
+			const rollback = await checkpointOwnedProjectWrites(client);
+			try {
+				const inserted = await client.query<{ id: string }>(
+					`INSERT INTO "user" (id,name,email,image,"emailVerified",role,banned,"twoFactorEnabled",
 					"isAnonymous","directoryManaged","directoryDisabled")
 				VALUES ($1,$2,$3,$4,true,'user',false,false,false,false,false)
 				ON CONFLICT (email) DO NOTHING RETURNING id`,
-				[newId, proof.name ?? "", proof.email, proof.image ?? null],
-			);
-			created = inserted.rows.length === 1;
+					[newId, proof.name ?? "", proof.email, proof.image ?? null],
+				);
+				created = inserted.rows.length === 1;
+				if (created) await assertNewSignupMailbox(client, proof.email);
+			} catch (error) {
+				if (!isSignupMailboxConflict(error)) throw error;
+				await rollback();
+				return { status: "signup-disabled" };
+			}
+			if (options.newAccountsOnly && !created) return { status: "blocked" };
 			if (created) await complete?.(newId);
 			user = created
 				? await store.lockUser(client, newId)

@@ -15,6 +15,7 @@ import type {
 	machineLimits,
 	organizationInput,
 } from "./policy";
+import type { machineSigning } from "./signing";
 
 type Limits = ReturnType<typeof machineLimits>;
 type Admin = z.infer<typeof adminInput>;
@@ -49,6 +50,7 @@ export function machineStore(
 	db: PoolClient,
 	schemaName: string,
 	limits: Limits,
+	signing?: ReturnType<typeof machineSigning>,
 ) {
 	const schema = '"' + checkedProjectSchema(schemaName) + '"';
 	const machines = schema + '."allauthMachine"';
@@ -83,7 +85,20 @@ export function machineStore(
 					)
 				).rows
 			: [];
-		return { enabled, machines: identities, grants: permissions, limits };
+		const signer =
+			enabled && signing
+				? {
+						issuer: signing.issuer,
+						kid: (await signing.current(db))?.kid ?? null,
+					}
+				: null;
+		return {
+			signer,
+			enabled,
+			machines: identities,
+			grants: permissions,
+			limits,
+		};
 	}
 	async function administer(input: Admin) {
 		if (input.action === "enable") {
@@ -94,6 +109,10 @@ export function machineStore(
 		}
 		if (!(await active(true))) throw httpError("NOT_FOUND");
 		switch (input.action) {
+			case "signingKey":
+				if (!signing) throw httpError("FORBIDDEN");
+				await signing.update(db, input.kid, input.enabled);
+				return {};
 			case "disable":
 				await db.query(`DELETE FROM ${policy}`);
 				return {};
@@ -179,12 +198,12 @@ export function machineStore(
 		if (!(await active(false))) throw httpError("UNAUTHORIZED");
 		const machine = (
 			await db.query<Machine>(
-				`SELECT ${machineFields} FROM ${machines} WHERE "keyHash"=$1 AND "expiresAt">clock_timestamp()${input.action === "issue" ? " FOR UPDATE" : ""}`,
+				`SELECT ${machineFields} FROM ${machines} WHERE "keyHash"=$1 AND "expiresAt">clock_timestamp()${input.action === "issue" || input.action === "issueJwt" ? " FOR UPDATE" : ""}`,
 				[hash(key)],
 			)
 		).rows[0];
 		if (!machine) throw httpError("UNAUTHORIZED");
-		if (input.action === "issue") {
+		if (input.action === "issue" || input.action === "issueJwt") {
 			await db.query(
 				`DELETE FROM ${tokens} WHERE "machineId"=$1 AND "expiresAt"<=clock_timestamp()`,
 				[machine.id],
@@ -218,6 +237,15 @@ export function machineStore(
 				)
 			).rows[0];
 			if (!record) throw httpError("FORBIDDEN");
+			if (input.action === "issueJwt") {
+				if (!signing) throw httpError("FORBIDDEN");
+				const signed = await signing.sign(db, record, input.expiresInSeconds);
+				await db.query(
+					`UPDATE ${tokens} SET "tokenHash"=$2,"signingKid"=$3,"expiresAt"=$4 WHERE id=$1`,
+					[record.id, hash(signed.token), signed.kid, signed.expiresAt],
+				);
+				return { ...record, token: signed.token, expiresAt: signed.expiresAt };
+			}
 			return { ...record, token };
 		}
 		if (input.action === "revoke") {
@@ -246,8 +274,9 @@ export function machineStore(
 		const record = (
 			await db.query<Grant & { id: string; expiresAt: Date }>(
 				`SELECT id,${grantFields},"expiresAt" FROM ${tokens}
-			WHERE "tokenHash"=$1 AND audience=$2 AND scopes @> $3::text[] AND "expiresAt">clock_timestamp() FOR SHARE`,
-				[hash(bearer), machine.id, input.scopes],
+			WHERE "tokenHash"=$1 AND audience=$2 AND scopes @> $3::text[] AND "expiresAt">clock_timestamp()
+			AND ("signingKid" IS NOT NULL)=$4 FOR SHARE`,
+				[hash(bearer), machine.id, input.scopes, input.action === "verifyJwt"],
 			)
 		).rows[0];
 		if (!record) throw httpError("UNAUTHORIZED");

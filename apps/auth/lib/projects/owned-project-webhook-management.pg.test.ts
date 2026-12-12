@@ -22,6 +22,7 @@ import { defaultAuthPolicy } from "../auth-policy/policy";
 import { authPolicyRepository } from "../auth-policy/storage";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import { allauthControl } from "../control";
+import type { AttemptPage } from "../control/attempt-queries";
 import { recordControlEvent } from "../control/events";
 import { defaultSecurityPolicy } from "../control/security-policy";
 import type { ControlPrincipal } from "../control/types";
@@ -76,6 +77,8 @@ const migrations = [
 	"004-webhooks",
 	"005-free-plugins",
 	"006-analytics",
+	"040-session-tasks",
+	"049-authentication-attempts",
 ];
 
 function realm(slug: string, workspaceId = randomUUID()) {
@@ -343,8 +346,24 @@ describe.skipIf(!existsSync(fixture))(
 					for (const migration of [
 						...migrations,
 						"016-invitation-import-provenance",
-					])
+					]) {
+						if (
+							migration === "049-authentication-attempts" &&
+							project === alpha
+						) {
+							await client.query(`INSERT INTO "allauthEvent"(id,type,outcome,"createdAt",metadata)
+								VALUES ('before-upgrade','auth.mfa-required','success',now(),'{"method":"email"}')`);
+						}
 						await client.query(migrate(migration));
+					}
+					if (project === alpha) {
+						const previous = await client.query(
+							`DELETE FROM "allauthEvent" WHERE id='before-upgrade' RETURNING "authAttemptId",metadata`,
+						);
+						expect(previous.rows).toEqual([
+							{ authAttemptId: null, metadata: { method: "email" } },
+						]);
+					}
 				}
 				await client.query("SET search_path TO public");
 			} finally {
@@ -482,6 +501,169 @@ describe.skipIf(!existsSync(fixture))(
 				? legacy.handler(input)
 				: owned.dispatch(input);
 		}
+		it("groups retained steps before pagination and rechecks the environment administrator for every read", async () => {
+			const path = "/control/logs/attempts";
+			const read = async (query = "") => {
+				const response = await send("owned", path + "?scope=admin" + query);
+				expect(response.status, await response.clone().text()).toBe(200);
+				expect(response.headers.get("cache-control")).toBe("no-store");
+				return (await response.json()) as AttemptPage;
+			};
+			expect((await send("owned", path + "?scope=user")).status).toBe(400);
+			expect((await send("owned", path + "?scope=organization")).status).toBe(
+				400,
+			);
+			expect((await send("owned", path + "?limit=1000")).status).toBe(400);
+			expect((await send("owned", path + "?authAttemptId=x")).status).toBe(400);
+			expect((await send("owned", path, undefined, "")).status).toBe(403);
+			expect(
+				(await other.dispatch(request(beta.path + path, undefined, rootCookie)))
+					.status,
+			).toBe(403);
+			const prefix = "timeline-";
+			const target = prefix + randomUUID();
+			const env = `"${alpha.schemaName}"`;
+			const attempt = randomUUID();
+			const different = randomUUID();
+			const setup = randomUUID();
+			await database.query(
+				`INSERT INTO ${env}."allauthEvent"
+				(id,type,outcome,"userId","targetId","authAttemptId","createdAt",metadata) VALUES
+				('timeline-old','auth.mfa-required','success',$1,NULL,$2,now()-interval '8 days','{}'),
+				('timeline-required','auth.session-task-required','success',$1,NULL,$2,now()-interval '4 minutes','{"path":"/callback/leak","provider":"private-provider","token":"private-value"}'),
+				('timeline-transient','session.created','success',$1,'temp',$2,now()-interval '3 minutes','{}'),
+				('timeline-issued','session.created','success',$1,'private-session',$2,now()-interval '2 minutes','{}'),
+				('timeline-finished','auth.sign-in','success',$1,'private-session',$2,now()-interval '1 minute','{}'),
+				('timeline-new','auth.session-task-required','success',$1,NULL,$3,now(),'{"action":"select-organization"}'),
+				('timeline-single','auth.mfa-required','success',$1,NULL,NULL,now(),'{}'),
+				('timeline-history','auth.sign-in','success',$1,'prior',NULL,now(),'{}'),
+				('timeline-start','session.created','success',$1,'prior',NULL,now(),'{}'),
+				('timeline-foreign','session.created','success','other','prior',NULL,now(),'{}'),
+				('timeline-created','user.created','success',$1,$1,$4,now(),'{"path":"/sign-up/email"}'),
+				('timeline-linked','account.linked','success',$1,'private-account',$4,now(),'{}'),
+				('timeline-admin','user.created','success',$1,$1,NULL,now(),'{"path":"/admin/create-user"}')`,
+				[target, attempt, different, setup],
+			);
+			await database.query(
+				`INSERT INTO "${beta.schemaName}"."allauthEvent"
+				(id,type,outcome,"userId","authAttemptId","createdAt") VALUES ('timeline-other-realm','auth.sign-in','failure',$1,$2,now())`,
+				[target, attempt],
+			);
+			const secondOwner = randomUUID();
+			await database.query(
+				`INSERT INTO public."user" (id,name,email,"emailVerified") VALUES ($1,'Second fixture owner',$2,true)`,
+				[secondOwner, `${secondOwner}@fixture.example`],
+			);
+			await database.query(
+				`INSERT INTO public."allauthWorkspaceMember" (id,"workspaceId","userId",role) VALUES ($1,$2,$3,'owner')`,
+				[randomUUID(), alpha.workspaceId, secondOwner],
+			);
+			const matching = "&userId=" + target;
+			try {
+				const original = await read(matching);
+				expect(original.total).toBe(5);
+				expect(
+					original.attempts.find((row) => row.id === "timeline-finished")
+						?.count,
+				).toBe(4);
+				await database.query(
+					`INSERT INTO ${env}."allauthSecurityPolicy"(id,policy) VALUES ('default',$1)`,
+					[{ ...defaultSecurityPolicy, logRetentionDays: 7 }],
+				);
+				const retained = await read(matching);
+				expect(retained.total).toBe(5);
+				expect(retained.retentionDays).toBe(7);
+				expect(
+					retained.attempts.find((row) => row.id === "timeline-finished"),
+				).toMatchObject({
+					kind: "sign-in",
+					status: "success",
+					link: "attempt",
+					count: 3,
+					steps: [
+						{ id: "timeline-required", method: "Social" },
+						{ id: "timeline-issued" },
+						{ id: "timeline-finished" },
+					],
+				});
+				expect(
+					retained.attempts.find((row) => row.link === "session"),
+				).toMatchObject({ count: 2, status: "success" });
+				expect((await read(matching + "&kind=sign-up")).attempts).toMatchObject(
+					[{ count: 2, status: "success" }],
+				);
+				const incomplete = await read(matching + "&status=incomplete");
+				expect(incomplete.total).toBe(2);
+				expect(
+					incomplete.attempts.find((row) => row.id === "timeline-new")?.steps[0]
+						?.method,
+				).toBe("Organization selection");
+				expect(
+					(await read(matching + "&limit=1&offset=4")).attempts,
+				).toMatchObject([{ count: 3 }]);
+				expect(await read(matching + "&limit=1&offset=5")).toMatchObject({
+					total: 5,
+					attempts: [],
+				});
+				for (const excluded of [
+					attempt,
+					"timeline-admin",
+					"timeline-old",
+					"timeline-foreign",
+					"timeline-transient",
+					"timeline-other-realm",
+					"private-",
+					"/callback/",
+					"targetId",
+					"metadata",
+					"ipAddress",
+					"userAgent",
+				])
+					expect(JSON.stringify(retained)).not.toContain(excluded);
+				// Corrupt or imported keys must never collapse two people or two
+				// issued sessions into the same timeline.
+				const collision = "mixed-" + randomUUID();
+				await database.query(
+					`INSERT INTO ${env}."allauthEvent"
+					(id,type,outcome,"userId","targetId","authAttemptId","createdAt") VALUES
+					('timeline-collision-1','auth.mfa-required','success',$1,NULL,$2,now()),
+					('timeline-collision-2','auth.sign-in','success','unrelated','someone-else',$2,now()),
+					('timeline-collision-3','auth.sign-in','success',$1,'first-session',$3,now()),
+					('timeline-collision-4','auth.sign-in','success',$1,'second-session',$3,now())`,
+					[collision, randomUUID(), randomUUID()],
+				);
+				const isolated = await read("&userId=" + collision);
+				expect(isolated.total).toBe(3);
+				for (const item of isolated.attempts)
+					expect(item).toMatchObject({
+						userId: collision,
+						link: "single",
+						count: 1,
+					});
+				expect(JSON.stringify(isolated)).not.toContain("unrelated");
+				await database.query(
+					`UPDATE public."allauthWorkspaceMember" SET role='member' WHERE "workspaceId"=$1 AND "userId"=$2`,
+					[alpha.workspaceId, rootId],
+				);
+				expect((await send("owned", path)).status).toBe(403);
+			} finally {
+				await database.query(
+					`UPDATE public."allauthWorkspaceMember" SET role='owner' WHERE "workspaceId"=$1 AND "userId"=$2`,
+					[alpha.workspaceId, rootId],
+				);
+				await database.query('DELETE FROM public."user" WHERE id=$1', [
+					secondOwner,
+				]);
+				await database.query(
+					`DELETE FROM ${env}."allauthSecurityPolicy" WHERE id='default'`,
+				);
+				for (const project of [alpha, beta])
+					await database.query(
+						`DELETE FROM "${project.schemaName}"."allauthEvent" WHERE id LIKE 'timeline-%'`,
+					);
+			}
+		});
+
 		it("preserves workspace, self and organization access to the project control read routes", async () => {
 			const signedIn = await legacy.handler(
 				request(`${alpha.path}/sign-in/email`, {

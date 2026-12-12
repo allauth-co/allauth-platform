@@ -19,6 +19,7 @@ import {
 	getManagementClient,
 	projectManagementPath,
 } from "@/lib/management-client";
+import { UserActivityCalendar } from "./analytics-history";
 import {
 	Badge,
 	CopyValue,
@@ -692,6 +693,18 @@ function UserDrawer({
 							</button>
 						))}
 					</div>
+					{tab === "Activity" && (
+						<>
+							{data.user.isAnonymous ? (
+								<p className="text-xs mb-4">
+									Guest activity is excluded from analytics.
+								</p>
+							) : (
+								<UserActivityCalendar project={project} userId={userId} />
+							)}
+							<h3 className="font-medium mb-3">Recent audit events</h3>
+						</>
+					)}
 					{collection && (
 						<SearchField
 							value={search}
@@ -867,6 +880,31 @@ function UserDrawer({
 									>
 										Revoke all sessions
 									</Button>
+									{project && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={
+												busy ||
+												!data.user.emailVerified ||
+												Boolean(data.user.banned || data.user.isAnonymous)
+											}
+											onClick={() => {
+												if (
+													window.confirm(
+														`Revoke all sessions for ${data.user.email} and require a password reset? They must use Forgot password to request a recovery email before signing in again.`,
+													)
+												)
+													void run(
+														() => client.admin.requirePasswordReset({ userId }),
+														"Sessions revoked. Password reset required.",
+													);
+											}}
+										>
+											Require password reset
+										</Button>
+									)}
 									<Button
 										type="button"
 										variant="outline"

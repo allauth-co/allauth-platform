@@ -23,6 +23,28 @@ describe("machine and organization credential boundaries", () => {
 				...extra,
 			},
 		});
+	it("separates compact machine tokens from opaque and browser credentials", () => {
+		const compact = ["h", "p", "s".repeat(86)].join(".");
+		const jwt = machineInput.parse({ action: "verifyJwt", scopes });
+		expect(machineAuthorization(request(compact), jwt).bearer).toBe(compact);
+		for (const invalid of [token, org, key, "h.p.s"])
+			expect(() => machineAuthorization(request(invalid), jwt)).toThrow();
+		expect(() =>
+			machineAuthorization(
+				request(compact, { origin: "https://example.test" }),
+				jwt,
+			),
+		).toThrow();
+		expect(
+			machineInput.safeParse({
+				action: "issueJwt",
+				audience,
+				scopes,
+				expiresInSeconds: 61,
+			}).success,
+		).toBe(false);
+	});
+
 	it("requires an explicit scope subset and bounded lifetimes", () => {
 		for (const invalid of [
 			[],

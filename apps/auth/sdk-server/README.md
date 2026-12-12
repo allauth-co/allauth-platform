@@ -2,7 +2,7 @@
 
 Use a trusted server or worker to read live AllAuth sessions, enforce organization permissions, manage application-owned organizations, query the project directory and verify identity webhooks. The SDK uses Fetch and Web Crypto and has no runtime dependencies.
 
-Install the verified `allauth-server-1.1.0.tgz` archive with `pnpm add ./allauth-server-1.1.0.tgz`. Keep the SDK and credentials in server-only modules. Use the exact project slug and corresponding credentials for the selected environment.
+Install the verified `allauth-server-1.2.0.tgz` archive with `pnpm add ./allauth-server-1.2.0.tgz`. Keep the SDK and credentials in server-only modules. Use the exact project slug and corresponding credentials for the selected environment.
 
 ## Mount the browser proxy
 
@@ -121,3 +121,76 @@ const allowed = await billing.guard(
 Every supplied requirement must pass. Treat errors as unavailable access. For one provider feature use `billing.check(subject, feature)`. The browser's status display is advisory.
 
 For enabled metered providers, `billing.usage(subject, { feature, value, idempotencyKey })` reports a positive increment. Commet also supports `billing.seats(subject, event)` for an absolute quantity including zero. Both can affect charges. Reuse the same key only for an identical event. A queue acknowledgement does not confirm provider processing.
+
+## Profile, sign-in and device routes
+
+Deploy `createAllAuthProxy` on the same origin as the app before enabling these controls. Keep the project secret on the server. The browser calls `GET profile/emails` or same-origin JSON `POST` routes under `profile/emails/{request,verify}`, `session-tasks/{status,select-organization,start-mfa,verify-mfa,cancel}` and `session/{devices,forget-device,reverify}`. These routes reject query parameters and bearer credentials.
+
+Forward the proxy response and project cookies intact. A `.session_task` HTTP-only cookie represents pending sign-in. It cannot authorize account access. A `.reverified` HTTP-only cookie is a short-lived proof scoped to an existing session. Check the current session on protected routes and preserve `Cache-Control: no-store`. Keep passwords, enrollment details, backup codes and email verification codes out of logs. For browser callbacks, route `/sign-in?challenge=session-task` to your app's sign-in screen and have the browser read task status.
+
+The same signed proxy also accepts JSON `POST` requests to `phone-number/confirm-sign-up`, `sign-up/phone-number` and `session-tasks/verify-sms`. Preserve the project-scoped `.phone_signup` HTTP-only cookie between steps. The proxy forwards `x-allauth-challenge` for `phone-number/send-otp` and `sign-up/phone-number` using the corresponding SMS and registration challenges. Phone verification alone does not complete sign-up.
+
+## Protect an MCP server
+
+Register the exact HTTPS resource URI and link a confidential client using
+`client_secret_basic` for introspection. Allow only known OAuth client IDs,
+require user consent and request a resource-bound grant using authorization
+code with PKCE. Copy the exact issuer from discovery. For a platform issuer
+use the bare origin. For a project issuer include its auth path.
+
+```ts
+import { createAllAuthMcpResource } from "@allauth/server";
+
+const tools = createAllAuthMcpResource({
+  issuer: "https://allauth.co",
+  resource: "https://tools.example.com/mcp",
+  clientId: resourceClientId,
+  clientSecret: resourceSecret,
+  allowedClients: [registeredCallerId],
+  scopes: ["profile", "email"],
+});
+
+// Public GET /.well-known/oauth-protected-resource/mcp
+export const discovery = () => tools.metadata();
+
+export async function readProfile(request: Request) {
+  const access = await tools.authorize(request, ["profile"]);
+  if (!access.ok) return access.response;
+  return loadProfileForUser(access.subject);
+}
+```
+
+Mount discovery at `tools.metadataUrl`. For every private tool, choose the
+required scopes on the server and check access to the specific records using
+the verified subject. The helper accepts only a bearer access token in the
+Authorization header on the exact resource URL. It checks the issuer, client,
+audience, active user session, expiry and scopes with live introspection.
+Proof-bound tokens require a separate verifier. An absent or invalid grant
+returns 401. Insufficient scopes return 403 with a challenge. A service failure
+returns 503. Never forward tokens to tools or put them in logs.
+
+This helper works with existing registrations. Supply your own MCP transport,
+origin checks and tool handlers. Keep management sessions and the local
+AllAuth console MCP client separate.
+
+## Share a session across trusted apps
+
+To opt in, register both HTTPS origins in the same project and configure both
+server proxies with the same project secret and the following option. Leave
+the proxy mounted at `/api/allauth`.
+
+```ts
+const satellite = {
+  primaryOrigin: "https://app.example.com",
+  satelliteOrigins: ["https://reports.example.org"],
+  returnPath: "/home",
+};
+```
+
+On a signed-out satellite, offer a form that posts to
+`/api/allauth/satellite/start` from that same origin. The user must already
+have a current verified session on the primary host. The browser returns
+with a one-time code bound to an HTTP-only cookie. Exclude the transfer
+routes from caching, request logging and login redirects. All participating
+apps trust each other and use the same session. Check access on the server
+for each protected action. Revocation takes effect at the next server check.

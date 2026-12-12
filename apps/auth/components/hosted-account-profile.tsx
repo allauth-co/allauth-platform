@@ -14,6 +14,7 @@ import {
 	useHostedOrganizationClient,
 } from "./hosted-organization-client";
 import { useHostedOrganizationAction } from "./hosted-organization-management";
+import { HostedProfileEmails } from "./hosted-profile-emails";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
@@ -55,8 +56,17 @@ function Profile({ client }: { client: AllAuthClient }) {
 							session.refetch({ query: { disableCookieCache: true } })
 						}
 					/>
+					{config.data?.profileEmails && session.data.user.emailVerified && (
+						<HostedProfileEmails
+							userId={session.data.user.id}
+							refresh={() =>
+								session.refetch({ query: { disableCookieCache: true } })
+							}
+						/>
+					)}
 					{(config.data?.emailPassword !== false || config.data?.email) && (
 						<ChangeEmail
+							key={session.data.user.email}
 							client={client}
 							currentEmail={session.data.user.email}
 						/>

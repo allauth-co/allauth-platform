@@ -68,7 +68,14 @@ export async function HostedProjectAuthPage({
 	const requestHeaders = await headers();
 	const search = await searchParams;
 	// Old bookmarks can request the former interface. Preserve their remaining parameters.
-	const { interface: requestedInterface, ...params } = search;
+	const { interface: requestedInterface, sessionTask, ...params } = search;
+	if (
+		sessionTask !== undefined &&
+		(sessionTask !== "1" ||
+			view !== "twoFactor" ||
+			!requestHeaders.has(portalHeader))
+	)
+		redirect("/auth-error");
 	if (requestedInterface !== undefined && requestedInterface !== "legacy")
 		redirect("/auth-error");
 	if (!requestHeaders.has(portalHeader)) {
@@ -232,6 +239,7 @@ export async function HostedProjectAuthPage({
 				component: (
 					<HostedProjectAuth
 						registration={registration.data}
+						sessionTask={sessionTask === "1"}
 						view={request.username ? "username" : view}
 						basePath={hostedSdkBasePath}
 						destination={request.destination}

@@ -689,6 +689,13 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 			supportedEventTypes: webhookEventTypes,
 		},
 		sdk: {
+			satellite: hosted
+				? undefined
+				: {
+						primaryOrigin: app,
+						origins: project.origins,
+						proxyVersion: project.proxyVersion,
+					},
 			avatar: avatarStorage,
 			personalApiKeys: true,
 			getBranding: readBranding,
@@ -836,6 +843,34 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 			defer,
 			onDeliveryFailure: mailFailure,
 		},
+		profileMail: hasEmail
+			? ({ to, code, purpose }) => {
+					const title = {
+						add: "Verify your additional address",
+						remove: "Confirm removing an additional address",
+						promote: "Verify your new primary address",
+						confirm: "Confirm changing your primary address",
+					}[purpose];
+					defer(async () => {
+						try {
+							await sendAuthEmail(mailEnvironment, {
+								to,
+								fromName: brand,
+								subject: title,
+								react: authenticationEmail({
+									branding,
+									title,
+									code,
+									description:
+										"Enter this code in your account profile to continue. It expires in 10 minutes. If you did not request this change, review your account security.",
+								}),
+							});
+						} catch {
+							mailFailure();
+						}
+					});
+				}
+			: undefined,
 		accountLinks: {
 			publicLinkBaseURL: linkBase,
 			defer,

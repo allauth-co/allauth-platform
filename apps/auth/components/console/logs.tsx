@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { controlLogDetailQuery } from "@/lib/console/presentation";
 import type { DeliveryPage } from "@/lib/control/delivery-queries";
 import type { ControlEvent, ControlEventsResponse } from "@/lib/control/types";
+import { AttemptLogs } from "./attempt-logs";
 import {
 	Badge,
 	CopyValue,
@@ -77,6 +78,7 @@ function compactScreenSnapshot() {
 }
 const tabs = {
 	application: "Application",
+	attempts: "Attempts",
 	email: "Email",
 	sms: "SMS",
 } as const;
@@ -351,6 +353,12 @@ export function ConsoleLogs({ project }: { project?: string }) {
 			))}
 		</div>
 	);
+	if (tab === "attempts")
+		return (
+			<AttemptLogs key={project} project={project}>
+				{navigation}
+			</AttemptLogs>
+		);
 	if (tab !== "application")
 		return (
 			<DeliveryLogs key={tab} project={project} channel={tab}>

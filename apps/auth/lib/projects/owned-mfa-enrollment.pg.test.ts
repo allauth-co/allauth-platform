@@ -18,6 +18,7 @@ import { featureBoundaries } from "../features/server";
 import { createAuthOptions } from "../legacy-auth-fixture";
 import { productionTwoFactor } from "../mfa";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
 import { createOwnedMfaEnrollment } from "./owned-mfa-enrollment";
 import { createOwnedProjectEngine } from "./owned-project-engine";
@@ -135,15 +136,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			const fixture: { container: string; DATABASE_URL: string } = JSON.parse(
 				readFileSync(fixturePath, "utf8"),
 			);
-			const url = new URL(fixture.DATABASE_URL);
-			if (
-				fixture.container !== "allauth-production-test-20261007" ||
-				url.hostname !== "127.0.0.1" ||
-				url.port !== "55445"
-			)
-				throw new Error(
-					"Owned MFA enrollment tests require the isolated PostgreSQL fixture.",
-				);
+			const url = projectPostgresFixture(fixture);
 			administrator = new Pool({
 				connectionString: fixture.DATABASE_URL,
 				max: 1,

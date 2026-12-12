@@ -65,6 +65,9 @@ async function handle(request: Request) {
 		}
 		if (
 			(endpoint === "account-info" ||
+				endpoint === "sign-up/phone-number" ||
+				endpoint === "phone-number/confirm-sign-up" ||
+				endpoint.startsWith("session-tasks/") ||
 				endpoint === "two-factor/enable" ||
 				endpoint === "two-factor/generate-backup-codes") &&
 			bound.headers.has("authorization")
@@ -73,7 +76,9 @@ async function handle(request: Request) {
 		if (endpoint.startsWith("sso/") && request.headers.has("authorization"))
 			return hostedSdkFailure(403, "A browser session is required.");
 		if (
-			endpoint.startsWith("agent/tasks") &&
+			(endpoint.startsWith("agent/tasks") ||
+				endpoint.startsWith("profile/emails") ||
+				endpoint.startsWith("session/")) &&
 			(binding.kind !== "accounts" || request.headers.has("authorization"))
 		)
 			return hostedSdkFailure(403, "An accounts browser session is required.");

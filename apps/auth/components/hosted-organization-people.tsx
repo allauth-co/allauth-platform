@@ -1,9 +1,10 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import type { FormEvent } from "react";
+import { useState } from "react";
 import type { AllAuthClient, AllAuthOrganizationMember } from "@/sdk/client";
+import { OrganizationProof } from "./hosted-organization-enrollment";
 import { HostedOrganizationInvitations } from "./hosted-organization-invitations";
 import {
 	useHostedOrganizationAction,
@@ -277,6 +278,12 @@ export function HostedOrganizationPeople({
 	}
 	return (
 		<div className="space-y-6">
+			{actorOwns && (
+				<OrganizationProof
+					key={JSON.stringify([organizationId, userId])}
+					organizationId={organizationId}
+				/>
+			)}
 			<section className="space-y-4" aria-labelledby="hosted-people-title">
 				<div className="flex flex-wrap items-center justify-between gap-3">
 					<h2 id="hosted-people-title" className="text-sm font-semibold">

@@ -6,6 +6,7 @@ import { responseCookies, signProxyRequest } from "../sdk/proxy-transport";
 
 export type {
 	AllAuthBrokerTwoFactorOptions,
+	AllAuthSatelliteOptions,
 	AllAuthSupportAccessOptions,
 } from "../sdk/next";
 
@@ -22,6 +23,10 @@ export function createAllAuthProxy({
 }: AllAuthProxyOptions) {
 	const app = origin(options.appOrigin);
 	const prefix = proxyBasePath(basePath);
+	if (options.satellite && prefix !== "/api/allauth")
+		throw new TypeError(
+			"Satellite sessions require the default /api/allauth callback.",
+		);
 	if (options.supportAccess) {
 		if (
 			options.supportAccess.basePath !== undefined &&
@@ -1389,3 +1394,8 @@ export async function verifyWebhook(
 	}
 	throw invalid();
 }
+
+export {
+	type AllAuthMcpResourceOptions,
+	createAllAuthMcpResource,
+} from "./mcp-resource";

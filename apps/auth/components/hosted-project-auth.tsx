@@ -7,6 +7,7 @@ import type {
 	HostedPasswordResetStatus,
 	HostedSdkForm,
 } from "@/lib/domains/hosted-sdk-policy";
+import { PhoneSignUp } from "@/sdk/phone";
 import type { AllAuthCapabilities } from "@/sdk/react";
 import {
 	AllAuthProvider,
@@ -33,9 +34,11 @@ import {
 	HostedProjectUsername,
 	HostedRegistration,
 } from "./hosted-project-forms";
+import { HostedSessionTasks } from "./hosted-session-tasks";
 import "@/sdk/styles.css";
 
 type HostedProjectAuthProps = {
+	sessionTask?: boolean;
 	view: HostedSdkForm;
 	basePath: string;
 	destination: string;
@@ -264,7 +267,31 @@ function HostedProjectSignUp({
 	HostedProjectAuthProps,
 	"destination" | "registration" | "showBroker" | "showEmail" | "showGithub"
 >) {
-	const { capabilities, branding } = useAllAuth();
+	const { capabilities, branding, basePath } = useAllAuth();
+	const [phoneOpen, setPhoneOpen] = useState(false);
+	const phoneSignUp =
+		capabilities &&
+		"phoneSignUp" in capabilities &&
+		capabilities.phoneSignUp === true &&
+		capabilities.signUpEnabled !== false;
+	const phone = phoneSignUp && (
+		<PhoneSignUp
+			basePath={basePath}
+			onOpen={() => setPhoneOpen(true)}
+			cancel={() => setPhoneOpen(false)}
+			complete={(result) => {
+				if (result.sessionTaskRedirect)
+					window.location.assign(
+						"/two-factor?" +
+							new URLSearchParams({
+								sessionTask: "1",
+								callbackUrl: destination,
+							}),
+					);
+				else window.location.assign(destination);
+			}}
+		/>
+	);
 	const passwordSignup =
 		capabilities?.emailPassword === true &&
 		capabilities.signUpEnabled !== false;
@@ -307,7 +334,8 @@ function HostedProjectSignUp({
 	) {
 		return (
 			<HostedProjectCard showBrandName={false} title={title} footer={footer}>
-				{choices}
+				{phone}
+				{!phoneOpen && choices}
 			</HostedProjectCard>
 		);
 	}
@@ -315,12 +343,15 @@ function HostedProjectSignUp({
 		return (
 			<>
 				<HostedProjectCard showBrandName={false} title={title} footer={footer}>
-					<HostedProjectPasswordSignup
-						destination={destination}
-						showEmail={showEmail}
-					/>
+					{phone}
+					{!phoneOpen && (
+						<HostedProjectPasswordSignup
+							destination={destination}
+							showEmail={showEmail}
+						/>
+					)}
 				</HostedProjectCard>
-				{choices}
+				{!phoneOpen && choices}
 			</>
 		);
 	}
@@ -338,6 +369,7 @@ function HostedProjectSignUp({
 
 /** First-party project account forms using only the verified same-origin hosted transport. */
 export function HostedProjectAuth({
+	sessionTask,
 	view,
 	basePath,
 	destination,
@@ -438,7 +470,12 @@ export function HostedProjectAuth({
 				{view === "enterpriseSignIn" && (
 					<HostedProjectSso showPassword={showPassword} {...continuation} />
 				)}
-				{view === "twoFactor" && <HostedProjectMfa {...continuation} />}
+				{view === "twoFactor" &&
+					(sessionTask ? (
+						<HostedSessionTasks destination={destination} basePath={basePath} />
+					) : (
+						<HostedProjectMfa {...continuation} />
+					))}
 				{view === "signOut" && (
 					<HostedProjectSignOut destination={destination} />
 				)}

@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type {
 	AuthenticationResponseJSON,
-	AuthenticatorTransportFuture,
 	RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import {
@@ -178,7 +177,7 @@ function descriptors(rows: StoredProjectPasskey[]) {
 	return rows.map((row) => ({
 		id: row.credentialID,
 		transports: (row.transports?.split(",") ?? []).flatMap(
-			(value): AuthenticatorTransportFuture[] => {
+			(value): z.infer<typeof transports>[] => {
 				const parsed = transports.safeParse(value);
 				return parsed.success ? [parsed.data] : [];
 			},

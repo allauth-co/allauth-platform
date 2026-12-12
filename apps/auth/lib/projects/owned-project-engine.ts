@@ -32,8 +32,9 @@ import { issueProjectJwt } from "../jwt-templates/issue";
 import { issueInput } from "../jwt-templates/settings";
 import type { ManagedOptions } from "../managed/phone";
 import { checkChallenge, handlePhone, phonePaths } from "../managed/phone";
+import { linkSignupPhone, phoneBinding } from "../managed/phone-proof";
 import { publicServiceFlags } from "../managed/storage";
-import { observeSignInTravel } from "../managed/travel";
+import { observeSignInTravel, registrationCountry } from "../managed/travel";
 import { applicationMfaCallback } from "../mfa-continuation";
 import { oauthBrowserReturnPath } from "../oauth-browser";
 import type { ProjectEmailAliasMap } from "../project-email-alias-config";
@@ -53,6 +54,7 @@ import {
 import { createOwnedProjectMfa } from "./owned-mfa";
 import { createOwnedMfaEnrollment } from "./owned-mfa-enrollment";
 import { createOwnedProjectPasskeyHttp } from "./owned-passkey-http";
+import { projectPasswordResetRequired } from "./owned-password-reset";
 import type { OwnedProjectAccountDeletionOptions } from "./owned-project-account-deletion";
 import { createOwnedProjectAccountDeletion } from "./owned-project-account-deletion";
 import type { ProjectAccountLinkOptions } from "./owned-project-account-links";
@@ -80,11 +82,13 @@ import { createOwnedProjectEmailChange } from "./owned-project-email-change";
 import { createOwnedProjectEmailOtpVerification } from "./owned-project-email-otp-verification";
 import type { OwnedProjectEmailSignInOptions } from "./owned-project-email-sign-in";
 import { createOwnedProjectEmailSignIn } from "./owned-project-email-sign-in";
+import { createProjectEmailSignInStore } from "./owned-project-email-sign-in-store";
 import type { ProjectSession, ProjectUser } from "./owned-project-engine-store";
 import {
 	afterOwnedProjectCommit,
 	createProjectEngineStore,
 	projectUserResponse,
+	resumeAuthAttempt,
 } from "./owned-project-engine-store";
 import type { ProjectGuestProof } from "./owned-project-guest";
 import { createOwnedProjectGuest } from "./owned-project-guest";
@@ -128,6 +132,7 @@ import {
 import { createOwnedProjectRealmAdminMutations } from "./owned-project-realm-admin-mutations";
 import { createOwnedProjectRealmAdminRead } from "./owned-project-realm-admin-read";
 import { createOwnedProjectRealmImpersonation } from "./owned-project-realm-impersonation";
+import { createProjectReauthentication } from "./owned-project-reauthentication";
 import {
 	createOwnedProjectSCIMDiscovery,
 	ownedSCIMError,
@@ -142,6 +147,7 @@ import {
 } from "./owned-project-security";
 import { createOwnedProjectSecurityManagement } from "./owned-project-security-management";
 import { createOwnedProjectServiceDirectory } from "./owned-project-service-directory";
+import { createProjectSessionTasks } from "./owned-project-session-tasks";
 import type { OwnedProjectSsoOptions } from "./owned-project-sso";
 import {
 	createOwnedProjectSso,
@@ -157,11 +163,15 @@ import {
 	createOwnedSignUpHttp,
 	scheduleOwnedSignUpVerification,
 } from "./owned-sign-up";
+import type { ProfileMail } from "./profile-emails";
+import { createProfileEmails } from "./profile-emails";
 import type { ProjectAvatarStorage } from "./project-avatar-upload";
 import { uploadProjectAvatar } from "./project-avatar-upload";
 import { createProjectRegistration } from "./registration";
 import type { Project } from "./registry";
 import { consumeProxySessionCheck } from "./session-introspection-admission";
+import type { SatelliteBinding } from "./session-satellite";
+import { satelliteSession } from "./session-satellite";
 import { projectOrigin, projectSlug } from "./validation";
 
 const passwordFields = {
@@ -210,6 +220,7 @@ const passwordLimit = { max: 20, window: 900, burst: 5 };
 
 interface OwnedProjectEngineOptions {
 	managedServices?: ManagedOptions;
+	profileMail?: (mail: ProfileMail) => void;
 	database: Pool;
 	project: Pick<Project, "schemaName" | "slug">;
 	baseURL: string;
@@ -240,6 +251,7 @@ interface OwnedProjectEngineOptions {
 		"projectId" | "environment" | "authorize"
 	>;
 	sdk?: {
+		satellite?: SatelliteBinding;
 		avatar?: ProjectAvatarStorage;
 		nativePasskeys?: NativePasskeyCapability;
 		personalApiKeys?: boolean;
@@ -470,6 +482,25 @@ export function createOwnedProjectEngine(
 	const accountSecurity = platformAuthority
 		? undefined
 		: policy.accountSecurity;
+	const smsSecondFactor =
+		!platformAuthority && Boolean(policy.phoneAuthentication?.smsSecondFactor);
+	const phoneSignUp = Boolean(
+		!platformAuthority &&
+			policy.phoneAuthentication?.phoneSignUp &&
+			policy.requireEmailVerification &&
+			policy.signUpEnabled &&
+			policy.mfaMode !== "required" &&
+			options.managedServices &&
+			options.emailSignIn &&
+			emailConfigured(options.emailSignIn.email.environment),
+	);
+	const taskPolicy =
+		!platformAuthority &&
+		(smsSecondFactor ||
+			policy.sessionTasks?.requireMfaEnrollment ||
+			policy.sessionTasks?.selectOrganization)
+			? (policy.sessionTasks ?? {})
+			: undefined;
 	if (
 		platformAuthority &&
 		(options.project.schemaName !== "public" ||
@@ -505,6 +536,19 @@ export function createOwnedProjectEngine(
 		options.emailAliases,
 	);
 
+	const profileEmails =
+		!platformAuthority &&
+		policy.requireEmailVerification &&
+		accountSecurity?.profileEmails &&
+		options.managedServices &&
+		options.profileMail &&
+		createProfileEmails({
+			realmId: options.managedServices.scope.realmId,
+			store,
+			reserved: emailAliases.reserved,
+			secret: securitySecret,
+			deliver: options.profileMail,
+		});
 	const backchannel =
 		options.deliverBackchannel ??
 		(options.backchannelLogout &&
@@ -525,6 +569,11 @@ export function createOwnedProjectEngine(
 					secure,
 					signingSecret: options.signingSecret,
 					policy: policy.registration,
+					trustedIP: options.trustedIP,
+					country: async (ip) =>
+						options.managedServices
+							? registrationCountry(options.managedServices.env, ip)
+							: null,
 					projectId: options.managedServices?.scope.realmId,
 				})
 			: undefined;
@@ -837,6 +886,7 @@ export function createOwnedProjectEngine(
 		rememberMe: boolean,
 		path: string,
 		prior?: ProjectSession,
+		selectedOrganization?: string,
 	) {
 		const id = randomUUID();
 		const token = btoa(
@@ -856,7 +906,7 @@ export function createOwnedProjectEngine(
 					: undefined,
 			ip: security.trustedIP(request) ?? "",
 			userAgent: request.headers.get("user-agent")?.slice(0, 512) ?? "",
-			activeOrganizationId: prior?.activeOrganizationId,
+			activeOrganizationId: selectedOrganization ?? prior?.activeOrganizationId,
 			activeTeamId: prior?.activeTeamId,
 		});
 		await store.recordEvent(client, {
@@ -876,6 +926,7 @@ export function createOwnedProjectEngine(
 		rememberMe: boolean,
 		path: string,
 		prior?: ProjectSession,
+		selectedOrganization?: string,
 	) {
 		const eventMetadata = primaryAuditMetadata(path);
 		const headers = new Headers();
@@ -972,6 +1023,7 @@ export function createOwnedProjectEngine(
 			rememberMe,
 			eventMetadata.path,
 			prior,
+			selectedOrganization,
 		);
 		const id = session.id;
 		const primaryPath = isPrimaryAuthenticationPath(path);
@@ -1058,12 +1110,18 @@ export function createOwnedProjectEngine(
 		return { headers, session, token, user: projectUserResponse(user) };
 	}
 
-	function mfaContinuation(callback: string): string {
+	function mfaContinuation(callback: string, sessionTask = false): string {
 		const callbackURL = new URL(callback);
 		const callbackOrigin = callbackURL.origin;
 		const projectProxy = options.basePath !== "/api/auth";
 		const target = new URL(
-			projectProxy ? "/sign-in?challenge=two-factor" : "/two-factor",
+			projectProxy
+				? sessionTask
+					? "/sign-in?challenge=session-task"
+					: "/sign-in?challenge=two-factor"
+				: sessionTask
+					? "/two-factor?sessionTask=1"
+					: "/two-factor",
 			callbackOrigin,
 		);
 		if (
@@ -1098,6 +1156,46 @@ export function createOwnedProjectEngine(
 		return new Response(null, { status: 302, headers });
 	}
 
+	const taskCookie = `${prefix}session_task`;
+	const phoneCookie = prefix + "phone_signup";
+	const tasks =
+		taskPolicy &&
+		createProjectSessionTasks({
+			project: options.project,
+			store,
+			policy: taskPolicy,
+			smsSecondFactor,
+			services: options.managedServices,
+			origin,
+			secure,
+			issuer: options.appName ?? options.passkeys?.name ?? "AllAuth",
+			keys: options.mfaKeys ?? { secret: options.signingSecret },
+			readCookie: (headers) => tokenFrom(headers, taskCookie),
+			writeCookie: (headers, value, age) =>
+				writeCookie(headers, taskCookie, value, age),
+			clearPrimary(headers) {
+				writeCookie(headers, sessionCookie, "", 0);
+				writeCookie(headers, `${prefix}session_data`, "", 0);
+			},
+			readBody: requestBody,
+			admit: (request, operation) =>
+				factorAdmission(request, "session-tasks/" + operation),
+			deny: async (client, request, user) =>
+				(policy.mfaMode === "required" && !user.twoFactorEnabled) ||
+				(await security.admit(client, request, { email: user.email })),
+			auditContext: browserEventContext,
+			finish: (client, request, user, task) =>
+				createSession(
+					client,
+					user,
+					request,
+					task.rememberMe,
+					task.path,
+					undefined,
+					task.organizationId ?? undefined,
+				),
+		});
+
 	async function primaryResult(
 		client: PoolClient,
 		user: ProjectUser | null,
@@ -1106,6 +1204,7 @@ export function createOwnedProjectEngine(
 		path: string,
 		callback?: string,
 		providerProof?: {
+			phoneProved?: boolean;
 			managed?: boolean;
 			allowUnverifiedEmail: boolean;
 			anonymousUserId?: string;
@@ -1128,6 +1227,15 @@ export function createOwnedProjectEngine(
 		if (missingSupportAdapter) return unsupported();
 		if (await security.denySession(client, request, user.email))
 			return securityBlocked();
+		if (
+			!platformAuthority &&
+			(await projectPasswordResetRequired(client, user.id))
+		)
+			return failure(
+				403,
+				"PASSWORD_RESET_REQUIRED",
+				"Use Forgot password to reset your password before signing in.",
+			);
 		if (policy.mfaMode === "required" && !user.twoFactorEnabled)
 			return forbidden();
 		const unfamiliar =
@@ -1210,6 +1318,28 @@ export function createOwnedProjectEngine(
 				headers,
 			);
 		}
+		const pending = await tasks?.begin(
+			client,
+			user,
+			request,
+			rememberMe,
+			primaryAuditMetadata(path).path,
+			callback,
+			providerProof?.phoneProved,
+		);
+		if (pending?.ok && device?.setCookie)
+			pending.headers.append("Set-Cookie", device.setCookie);
+		if (pending)
+			return pending.ok &&
+				callback &&
+				!["/sign-in/email", "/sign-in/username", "/sign-in/email-otp"].includes(
+					path,
+				)
+				? redirect(
+						new Headers(pending.headers),
+						mfaContinuation(callback, true),
+					)
+				: pending;
 		const {
 			headers,
 			session,
@@ -1257,6 +1387,8 @@ export function createOwnedProjectEngine(
 				headers,
 			);
 		}
+		if (providerProof?.phoneProved)
+			return json({ session, user: value }, 200, headers);
 		if (path === "/sign-in/email-otp")
 			return json({ token, user: value }, 200, headers);
 		if (path === "/email-otp/verify-email")
@@ -1320,7 +1452,9 @@ export function createOwnedProjectEngine(
 		keys: options.mfaKeys ?? { secret: options.signingSecret },
 		issuer: options.appName ?? options.passkeys?.name ?? "AllAuth",
 		secureCookies: secure,
-		mfaRequired: policy.mfaMode === "required",
+		mfaRequired:
+			policy.mfaMode === "required" ||
+			Boolean(taskPolicy?.requireMfaEnrollment),
 		auditContext: browserEventContext,
 		async lockAuthority(client, request, { fresh }) {
 			const current = await currentSession(request.headers, client);
@@ -1498,6 +1632,19 @@ export function createOwnedProjectEngine(
 					if (verifyOnly) return { verifiedUser: projectUserResponse(user) };
 					if (await security.denySession(client, request, user.email))
 						throw deniedMfa;
+					if (
+						!platformAuthority &&
+						(await projectPasswordResetRequired(client, user.id))
+					)
+						throw changedMfaOwner;
+					const task = await tasks?.begin(
+						client,
+						user,
+						request,
+						!pending.dontRememberMe,
+						path,
+					);
+					if (task) return { task };
 					return createSession(
 						client,
 						user,
@@ -1509,6 +1656,8 @@ export function createOwnedProjectEngine(
 			);
 			if (result.status === "rejected") {
 				await store.transaction(async (client) => {
+					if ("attemptId" in result && typeof result.attemptId === "string")
+						await resumeAuthAttempt(client, result.attemptId);
 					await security.failed(client, request, path);
 					await recordPrimaryFailure(client, request, path, result.code);
 				});
@@ -1523,6 +1672,12 @@ export function createOwnedProjectEngine(
 			}
 			if ("verifiedUser" in result.session)
 				return json({ user: result.session.verifiedUser }, 200, browserHeaders);
+			if ("task" in result.session) {
+				const response = result.session.task;
+				for (const cookie of result.setCookies)
+					response.headers.append("Set-Cookie", cookie);
+				return response;
+			}
 			const { session, user, headers } = result.session;
 			// Expire the old primary before writing the newly authenticated session.
 			const cookies = new Set([
@@ -2828,6 +2983,100 @@ export function createOwnedProjectEngine(
 			},
 		});
 	const emailSignIn = options.emailSignIn;
+	async function phoneRegistration(request: Request) {
+		const services = options.managedServices;
+		const caller = request.headers.get("origin");
+		if (
+			!phoneSignUp ||
+			!services ||
+			!emailSignIn ||
+			!caller ||
+			request.method !== "POST" ||
+			!trustedRequest(request.headers, true)
+		)
+			return forbidden();
+		const reject = () =>
+			failure(
+				400,
+				"INVALID_PHONE_SIGN_UP",
+				"Check your codes or sign in to an existing account.",
+			);
+		const binding = phoneBinding(tokenFrom(request.headers, phoneCookie));
+		const parsed = z
+			.strictObject({
+				id: z.uuid(),
+				name: z.string().trim().max(256),
+				email: z.email().max(320).toLowerCase(),
+				otp: z.string().regex(/^\d{6}$/),
+			})
+			.safeParse(await requestBody(request));
+		if (!binding || !parsed.success) return reject();
+		const { email, name, id, otp } = parsed.data;
+		if (emailAliases.reserved(email)) return reject();
+		const admission = await emailSignIn.admit(
+			request,
+			"sign-in/email-otp",
+			email,
+		);
+		if (admission instanceof Response) return admission;
+		if (!admission.allowed)
+			return failure(429, "TOO_MANY_REQUESTS", "Wait before trying again.");
+		const refusal = await store.transaction(async (tx) => {
+			if (await security.admit(tx, request, { email, signup: true }))
+				return securityBlocked();
+			const current = await tx.query(
+				`SELECT 1 FROM "allauthPhoneProof" WHERE id=$1 AND binding=$2 AND origin=$3 AND purpose='sign-up' AND "confirmedAt" IS NOT NULL AND "expiresAt">clock_timestamp()`,
+				[id, binding, caller],
+			);
+			return current.rowCount ? null : reject();
+		});
+		if (refusal) return refusal;
+		const challenge = await checkChallenge(
+			{ ...services, store },
+			request,
+			"register",
+		);
+		if (challenge) return challenge;
+		// Both proofs, registration restrictions, account creation and the number link commit together.
+		const signup = createProjectEmailSignInStore({
+			database: options.database,
+			schemaName: options.project.schemaName,
+			policy,
+			registration,
+			emailAliases,
+			newAccountsOnly: true,
+			async completeSignIn({ client, user }) {
+				// A settings change during either challenge must take effect before
+				// issuing this credential, even when there were no registration rules.
+				const live = await client.query(
+					'SELECT 1 FROM public."allauthAuthConfiguration" WHERE id=$1 AND policy=$2::jsonb FOR SHARE',
+					[services.scope.realmId, JSON.stringify(policy)],
+				);
+				if (!live.rowCount) return reject();
+				if (
+					!(await linkSignupPhone(
+						client,
+						{ ...services, store },
+						{ id, binding, origin: caller, userId: user.id },
+					))
+				)
+					return reject();
+				const response = await primaryResult(
+					client,
+					user,
+					request,
+					true,
+					"/sign-in/email-otp",
+					undefined,
+					{ phoneProved: true, allowUnverifiedEmail: false },
+				);
+				if (response.ok) writeCookie(response.headers, phoneCookie, "", 0);
+				return response;
+			},
+		});
+		const result = await signup.verifyOtp({ email, name }, otp, request);
+		return "response" in result ? result.response : reject();
+	}
 	const emailSignInHttp =
 		emailSignIn &&
 		createOwnedProjectEmailSignIn({
@@ -3202,6 +3451,10 @@ export function createOwnedProjectEngine(
 			},
 		});
 	async function clearUserAuthentication(client: PoolClient, userId: string) {
+		if (tasks)
+			await client.query('DELETE FROM "allauthSessionTask" WHERE "userId"=$1', [
+				userId,
+			]);
 		await client.query('DELETE FROM "oauthAccessToken" WHERE "userId"=$1', [
 			userId,
 		]);
@@ -3313,6 +3566,12 @@ export function createOwnedProjectEngine(
 			origin,
 			basePath: options.basePath,
 			policy,
+			// Creating recoveryHttp validates the trusted reset links and callbacks.
+			passwordRecoveryAvailable: Boolean(
+				recoveryHttp &&
+					recoveryOptions &&
+					emailConfigured(recoveryOptions.email.environment),
+			),
 			readBody: requestBody,
 			checkPasswordSafety: options.passwordChange?.checkPasswordSafety,
 			blockCreation: (client, request, email) =>
@@ -4069,6 +4328,13 @@ export function createOwnedProjectEngine(
 	async function publicSDKConfiguration() {
 		const providerOptions = options.oauth;
 		const services = options.managedServices;
+		const serviceFlags = services
+			? await publicServiceFlags(
+					options.database,
+					services.env,
+					services.scope.realmId,
+				)
+			: {};
 		const billing =
 			services &&
 			(
@@ -4086,13 +4352,11 @@ export function createOwnedProjectEngine(
 		const microsoft = Boolean(providerOptions?.microsoft);
 		return json({
 			...(billing ? { tenantBilling: true } : {}),
-			...(services
-				? await publicServiceFlags(
-						options.database,
-						services.env,
-						services.scope.realmId,
-					)
+			...serviceFlags,
+			...(phoneSignUp && "sms" in serviceFlags && serviceFlags.sms
+				? { phoneSignUp: true }
 				: {}),
+			...(smsSecondFactor ? { smsSecondFactor: true } : {}),
 			nativePasskeys: (options.passkeys && options.sdk?.nativePasskeys) || {
 				enabled: false,
 				ios: false,
@@ -4103,11 +4367,17 @@ export function createOwnedProjectEngine(
 			...(registration &&
 				policy.signUpEnabled && { registration: registration.publicSettings }),
 			emailVerificationRequired: policy.requireEmailVerification,
+			...(profileEmails && { profileEmails: true }),
 			passwordPolicy: policy.passwordPolicy,
 			...(providerOptions?.allauth_oidc
 				? { oidcLabel: providerOptions.allauth_oidc.label }
 				: {}),
-			...(providerOptions?.oauthPopup ? { oauthPopup: true } : {}),
+			// MFA and task continuations cannot return to the popup's API endpoint.
+			...(providerOptions?.oauthPopup &&
+			policy.mfaMode !== "required" &&
+			taskPolicy === undefined
+				? { oauthPopup: true }
+				: {}),
 			google: googleProvider !== null,
 			googleProvider,
 			apple,
@@ -4128,6 +4398,22 @@ export function createOwnedProjectEngine(
 		});
 	}
 
+	const reauthentication =
+		!platformAuthority &&
+		createProjectReauthentication({
+			policy,
+			schema: options.project.schemaName,
+			prefix,
+			secret: options.signingSecret,
+			securitySecret,
+			store,
+			mfa,
+			security,
+			read: currentSession,
+			admit: factorAdmission,
+			readBody: requestBody,
+			writeCookie,
+		});
 	async function requireRecentSignIn(headers: Headers, path: string) {
 		const seconds = accountSecurity?.reverificationSeconds;
 		if (
@@ -4149,12 +4435,12 @@ export function createOwnedProjectEngine(
 		if (cookie && bearer && cookie !== bearer) return forbidden();
 		const current = await eligibleSession(bearer ?? cookie);
 		if (!current) return null;
-		const elapsed = Date.now() - Date.parse(current.session.createdAt);
-		if (elapsed >= 0 && elapsed < seconds * 1000) return null;
+		if (reauthentication && reauthentication.fresh(headers, current))
+			return null;
 		return failure(
 			403,
 			"REVERIFICATION_REQUIRED",
-			"Sign in again before changing your account security.",
+			"Confirm your identity under Account security or sign in again before continuing.",
 		);
 	}
 
@@ -4205,11 +4491,101 @@ export function createOwnedProjectEngine(
 				if (failure) return failure;
 			}
 			return store.transaction((client) =>
-				registration.requestAccess(client, input),
+				registration.requestAccess(client, input, request),
 			);
 		}
 		const denied = await requireRecentSignIn(request.headers, path);
 		if (denied) return denied;
+		if (path === "/sdk/satellite") {
+			if (
+				platformAuthority ||
+				!options.sdk?.satellite ||
+				!secure ||
+				options.basePath === "/api/auth" ||
+				request.method !== "POST" ||
+				url.search ||
+				!trustedRequest(request.headers, true) ||
+				!request.headers.has("allauth-proxy-signature")
+			)
+				return forbidden();
+			return satelliteSession({
+				request,
+				store,
+				binding: options.sdk.satellite,
+				ip: options.trustedIP(request),
+				body: await requestBody(request, 1024),
+				active: (client) => currentSession(request.headers, client),
+				eligible: eligibleSession,
+				attach: (headers, token) => {
+					writeCookie(headers, sessionCookie, token);
+					writeCookie(headers, rememberCookie, "true");
+					writeCookie(headers, prefix + "session_data", "", 0);
+				},
+			});
+		}
+		if (
+			reauthentication &&
+			[
+				"/session/devices",
+				"/session/forget-device",
+				"/session/reverify",
+			].includes(path)
+		) {
+			if (!trustedRequest(request.headers, true)) return forbidden();
+			return reauthentication.dispatch(request, path);
+		}
+		if (tasks && path.startsWith("/session-tasks/")) {
+			if (!trustedRequest(request.headers, true)) return forbidden();
+			return tasks.dispatch(request, path);
+		}
+		if (
+			path === "/profile/emails" ||
+			path === "/profile/emails/request" ||
+			path === "/profile/emails/verify"
+		) {
+			const operation =
+				path === "/profile/emails"
+					? "list"
+					: path === "/profile/emails/request"
+						? "request"
+						: "verify";
+			const write = operation !== "list";
+			if (
+				!profileEmails ||
+				url.search ||
+				request.method !== (write ? "POST" : "GET") ||
+				!trustedRequest(request.headers, write)
+			)
+				return forbidden();
+			const body = write ? await requestBody(request, 1024) : null;
+			return store.transaction(async (client) => {
+				const limit = await admitOwnedProjectNativeRoute(
+					client,
+					options.trustedIP(request),
+					path,
+					{ max: operation === "request" ? 12 : 60, windowMs: 60_000 },
+				);
+				if (limit) return limit;
+				const current = await currentSession(request.headers, client);
+				if (!current) return forbidden();
+				if (
+					await security.admit(client, request, {
+						email: current.user.email,
+						message: operation === "request",
+					})
+				)
+					return securityBlocked();
+				return profileEmails(client, current, operation, body, {
+					ip: options.trustedIP(request),
+					country: async (ip) =>
+						options.managedServices
+							? registrationCountry(options.managedServices.env, ip)
+							: null,
+				});
+			});
+		}
+		if (path === "/sign-up/phone-number" && phoneSignUp)
+			return phoneRegistration(request);
 		if (options.managedServices && phonePaths.has(path)) {
 			if (request.method !== "POST" || !trustedRequest(request.headers, true))
 				return forbidden();
@@ -4225,6 +4601,16 @@ export function createOwnedProjectEngine(
 				return securityBlocked();
 			return handlePhone({
 				...options.managedServices,
+				access: !platformAuthority
+					? {
+							phoneSignUp,
+							smsSecondFactor,
+							taskBinding: phoneBinding(tokenFrom(request.headers, taskCookie)),
+							signupNonce: tokenFrom(request.headers, phoneCookie),
+							writeSignup: (headers, value) =>
+								writeCookie(headers, phoneCookie, value, 15 * 60),
+						}
+					: undefined,
 				store,
 				request,
 				path,
@@ -4267,6 +4653,7 @@ export function createOwnedProjectEngine(
 					serverURL: `${origin}${options.basePath}`,
 					cookieName: sessionCookie,
 					managedServices: !!options.managedServices,
+					phoneAuthentication: { phoneSignUp, smsSecondFactor },
 					passwordMaxLength:
 						policy.emailAndPasswordEnabled && !missingSupportAdapter
 							? defaultPasswordPolicy.maxLength
@@ -4886,6 +5273,17 @@ export function createOwnedProjectEngine(
 				return response;
 			} catch (error) {
 				if (error === unavailableLogout) return unsupported();
+				if (
+					error instanceof Error &&
+					"code" in error &&
+					error.code === "23505" &&
+					error.message === "Reserved profile email"
+				)
+					return failure(
+						reservedProjectEmailError.status,
+						reservedProjectEmailError.code,
+						reservedProjectEmailError.message,
+					);
 				throw error;
 			} finally {
 				notifications.delete(request);

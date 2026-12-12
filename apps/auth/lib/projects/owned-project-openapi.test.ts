@@ -78,4 +78,35 @@ it("describes the optional phone lifecycle and keeps enrolment separate from log
 	]);
 	expect(schema.paths["/sign-in/phone-number"]?.post.security).toEqual([]);
 	expect(schema.paths).not.toHaveProperty(["/phone-number/reset-password"]);
+	expect(schema.paths).not.toHaveProperty(["/sign-up/phone-number"]);
+	expect(schema.paths).not.toHaveProperty(["/session-tasks/verify-sms"]);
+});
+
+it("advertises only enabled phone sign-up and factor operations", () => {
+	const { paths } = ownedProjectOpenApi({
+		serverURL: "https://app.example/api/auth",
+		cookieName: "session_token",
+		managedServices: true,
+		phoneAuthentication: { phoneSignUp: true, smsSecondFactor: true },
+	});
+	expect(paths).not.toHaveProperty(["/sign-in/phone-number"]);
+	for (const path of [
+		"/sign-up/phone-number",
+		"/phone-number/confirm-sign-up",
+		"/session-tasks/verify-sms",
+	])
+		expect(paths).toHaveProperty([path, "post"]);
+	expect(paths["/phone-number/send-otp"]?.post).toMatchObject({
+		requestBody: {
+			content: {
+				"application/json": {
+					schema: {
+						properties: {
+							purpose: { enum: ["enroll", "second-factor", "sign-up"] },
+						},
+					},
+				},
+			},
+		},
+	});
 });

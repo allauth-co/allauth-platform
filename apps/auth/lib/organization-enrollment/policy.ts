@@ -30,6 +30,16 @@ const metadata = z.record(z.string(), z.unknown()).refine((value) => {
 const organizationId = id;
 export const administration = z.discriminatedUnion("action", [
 	z.strictObject({
+		action: z.literal("checkDomain"),
+		organizationId,
+		id: z.uuid(),
+	}),
+	z.strictObject({
+		action: z.literal("removeDomain"),
+		organizationId,
+		id: z.uuid(),
+	}),
+	z.strictObject({
 		action: z.literal("read"),
 		organizationId,
 		memberIds: z.array(id).max(25).optional(),
@@ -62,6 +72,7 @@ export const administration = z.discriminatedUnion("action", [
 ]);
 
 export const enrollment = z.discriminatedUnion("action", [
+	z.strictObject({ action: z.literal("requestDomain"), organizationId }),
 	z.strictObject({ action: z.literal("discover") }),
 	z.strictObject({ action: z.literal("profile"), organizationId }),
 	z.strictObject({ action: z.literal("accept"), organizationId }),
@@ -87,7 +98,16 @@ export type DomainChoice = {
 	domain: string;
 	mode: "off" | "invitation" | "suggestion";
 };
+export type DomainProof = {
+	domain: string;
+	hostname: string;
+	challenge: string;
+	verified: boolean;
+	id: string;
+	expiresAt: string;
+};
 export type OrganizationSettings = {
+	proofs?: DomainProof[];
 	domains: DomainChoice[];
 	grants: { memberId: string; role: string }[];
 	roleSets: RoleSet[];

@@ -40,7 +40,9 @@ export function WebhooksManagement({ project }: { project?: string }) {
 	});
 	const supported = endpoints.data?.supportedEventTypes;
 	const selectedEvents =
-		events ?? supported?.join(",") ?? "user.*,organization.*,session.*";
+		events ??
+		supported?.filter((type) => type !== "audit.redacted").join(",") ??
+		"user.*,organization.*,session.*";
 	const deliveries = useQuery({
 		queryKey: [...scope, "deliveries", offset],
 		queryFn: () =>
@@ -120,9 +122,32 @@ export function WebhooksManagement({ project }: { project?: string }) {
 							/>
 						</div>
 						<div className="space-y-2 sm:col-span-2">
+							{supported?.includes("audit.redacted") && (
+								<>
+									<label className="flex items-center gap-2 text-sm">
+										<input
+											type="checkbox"
+											checked={selectedEvents === "audit.redacted"}
+											onChange={(event) =>
+												setEvents(
+													event.target.checked ? "audit.redacted" : undefined,
+												)
+											}
+										/>
+										Forward redacted audit events only
+									</label>
+									<p className="text-xs text-muted-foreground">
+										Use a dedicated endpoint for all new events in this
+										environment. Only the event reference, action, outcome and
+										time are sent. This setting leaves existing subscriptions
+										unchanged.
+									</p>
+								</>
+							)}
 							<Label htmlFor="webhook-events">Events (comma separated)</Label>
 							<Input
 								id="webhook-events"
+								readOnly={selectedEvents === "audit.redacted"}
 								value={selectedEvents}
 								onChange={(event) => setEvents(event.target.value)}
 								required

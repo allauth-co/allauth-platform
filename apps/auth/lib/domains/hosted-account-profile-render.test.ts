@@ -14,7 +14,12 @@ const native = vi.hoisted(() => ({
 	list: vi.fn(),
 	create: vi.fn(),
 	delete: vi.fn(),
-	config: { emailPassword: true, email: true, apiKeys: true },
+	config: {
+		emailPassword: true,
+		email: true,
+		apiKeys: true,
+		profileEmails: false,
+	},
 }));
 vi.mock("@/lib/configuration-client", () => ({
 	useConfiguration: () => ({ data: native.config, isPending: false }),
@@ -41,7 +46,12 @@ beforeEach(() => {
 	native.list.mockReset();
 	native.create.mockReset();
 	native.delete.mockReset();
-	native.config = { emailPassword: true, email: true, apiKeys: true };
+	native.config = {
+		emailPassword: true,
+		email: true,
+		apiKeys: true,
+		profileEmails: false,
+	};
 });
 
 afterEach(async () => {
@@ -130,6 +140,85 @@ async function submit(form: HTMLFormElement) {
 		),
 	);
 }
+
+it("links a verified secondary contact and asks for both mailbox codes before switching the primary", async () => {
+	native.config.profileEmails = true;
+	const id = crypto.randomUUID(),
+		requestId = crypto.randomUUID(),
+		next = "added@fixture.example";
+	let primary = user.email;
+	const requested = vi.fn();
+	const verified = vi.fn();
+	const { container } = await render(async (path, request) => {
+		switch (path) {
+			case "get-session":
+				return { session, user: { ...user, email: primary } };
+			case "profile/emails":
+				return { primary, addresses: [], canPromote: true };
+			case "profile/emails/request":
+				requested(await request.json());
+				return { requestId };
+			case "profile/emails/verify": {
+				const body = (await request.json()) as { primaryCode?: string };
+				verified(body);
+				if (body.primaryCode) primary = next;
+				return {
+					primary,
+					addresses: [
+						{
+							email: primary === next ? user.email : next,
+							id,
+							verifiedAt: new Date().toISOString(),
+						},
+					],
+					canPromote: true,
+				};
+			}
+			default:
+				throw new Error("Unexpected profile request.");
+		}
+	}, "profile");
+	const form = (name: string) =>
+		container.querySelector<HTMLFormElement>(
+			'form[aria-label="' + name + '"]',
+		)!;
+	const button = (name: string) =>
+		[...container.querySelectorAll("button")].find(
+			(item) => item.textContent === name,
+		);
+	await settled(() => expect(form("Add email address")).toBeTruthy());
+	await act(async () =>
+		setInput(form("Add email address").querySelector("input")!, next),
+	);
+	await submit(form("Add email address"));
+	expect(requested).toHaveBeenCalledWith({ action: "add", email: next });
+	await act(async () =>
+		setInput(form("Verify email change").querySelector("input")!, "123456"),
+	);
+	await submit(form("Verify email change"));
+	expect(verified).toHaveBeenCalledWith({ requestId, code: "123456" });
+	await settled(() => expect(button("Make primary")).toBeTruthy());
+	await act(async () => button("Make primary")?.click());
+	expect(requested).toHaveBeenLastCalledWith({ action: "promote", id });
+	const codes = form("Verify email change").querySelectorAll("input");
+	expect(codes.length).toBe(2);
+	await act(async () => {
+		setInput(codes[0], "222222");
+		setInput(codes[1], "333333");
+	});
+	await submit(form("Verify email change"));
+	expect(verified).toHaveBeenLastCalledWith({
+		requestId,
+		code: "222222",
+		primaryCode: "333333",
+	});
+	await settled(() =>
+		expect(container.textContent).toContain(next + " · Primary"),
+	);
+	await act(async () => button("Remove")?.click());
+	expect(requested).toHaveBeenLastCalledWith({ action: "remove", id });
+	expect(form("Verify email change").textContent).toContain("Code for " + next);
+});
 
 /** @see https://react.dev/learn/rendering-lists#rules-of-keys */
 it("updates and clears the profile username and retains verified email change", async () => {

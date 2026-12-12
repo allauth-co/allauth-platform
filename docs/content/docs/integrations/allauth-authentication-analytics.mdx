@@ -1,0 +1,65 @@
+---
+title: AllAuth retention and user activity
+description: Read weekly retention cohorts and inspect daily authentication activity for one account.
+---
+
+## Choose an environment
+
+Open the application environment as a workspace owner, workspace administrator or platform administrator. The overview reports on that environment alone. Platform administration has its own separate data and requires a platform administrator.
+
+A completed sign-in, valid session check or successful authenticated action can mark an account active on a UTC day. Repeated checks on the same day count once. Organization activity requires an authorized member acting in that organization. AllAuth excludes guests, impersonation and administrative requests. This data does not establish product usage, customer churn or revenue.
+
+## Investigate an authentication attempt
+
+Select the environment, then open **Logs → Attempts**. Choose **Sign-in** or **Sign-up**, filter by outcome or apply an exact user ID. Expand a row to review steps in time order. Use the copy button for an event ID. The **Application** tab still shows the original events individually.
+
+- **Recorded attempt** links events with an internal, server-generated ID. A verified MFA challenge and pending session tasks can carry this ID into the next request. The temporary session used for an MFA challenge does not count as a completed sign-in.
+- **Matched user and session** joins an older successful sign-in to its session creation only when both the user and session IDs match.
+- **Unlinked event** has no reliable association. AllAuth never groups by a shared IP address, browser, account alone or time window.
+
+A successful sign-up means the account was created. It can still require email verification or additional sign-in steps. A failed factor check bound to a live challenge appears as a failed step. A later success can complete that attempt. Failures without a confirmed binding can appear separately. **Incomplete** means a recorded challenge has no retained final result. It might still be pending, cancelled, expired or missing a linked event. Counts describe recorded groups. They cannot measure unique visitors, abandoned forms or every rejected request. A provider callback can be recorded without its initial redirect. Administrator-created accounts, directory imports and security blocks without an authentication event stay outside this view.
+
+The selected environment’s log retention policy applies before grouping, including when retention changes between requests. A group can therefore start partway through an attempt. Timelines show up to 25 events. They omit browser and network data, raw metadata, internal correlation keys and session identifiers. Failed requests do not gain a user ID from a submitted address. Report-only grants do not confer access.
+
+### Administrator read API
+
+Use a verified, non-impersonated administrator session at the platform origin. Send a `GET` to `/api/projects/{slug}/auth/control/logs/attempts` for the chosen environment or `/api/auth/control/logs/attempts` for the platform itself.
+
+| Query | Accepted values |
+| --- | --- |
+| `scope` | `admin` only |
+| `kind` | `all`, `sign-in`, `sign-up` |
+| `status` | `success`, `failure`, `blocked`, `incomplete` |
+| `userId` | Exact recorded user ID |
+| `limit`, `offset` | 1–50 groups, default 25, offset 0–100000 |
+
+The response includes `attempts`, `total` and `retentionDays`. Groups sort by the latest recorded event. The `id` field is a representative event ID and may change as the group gains or loses events. Refresh after applying filters. Self-hosted deployments apply `049-authentication-attempts.sql` to every realm. Existing events keep their original payloads and have no backfilled attempt IDs.
+
+## Compare retention by creation week
+
+To share aggregate counts without granting application management access, [delegate a read-only report](./allauth-operator-reports) to a workspace member.
+
+In **Overview**, select **Users** or **Organizations**, set the date range and choose an end date. Scroll to the retention table. Its rows always start on Monday UTC and end on Sunday, clipped at the edges of your selection. The interval selector affects the trend chart only.
+
+Each row groups everyone created during those dates, including inactive and subsequently deleted identities. Each cell shows the percentage and count of that group with activity in a particular week after their own creation date. The creation date is day zero.
+
+| Column | Days after creation |
+| --- | --- |
+| Week 1 | 1–7 |
+| Week 2 | 8–14 |
+| Week 4 | 22–28 |
+| Week 8 | 50–56 |
+
+For example, an account created on a Friday and active the next Monday counts toward Week 1. If 15 of 20 new accounts returned during their first week, the cell shows **75% (15)**. Activity in Week 1 is independent of later weeks. The **Retained** trend above the table compares adjacent periods of equal length across all active identities.
+
+The cutoff is the earlier of yesterday UTC and your selected end date. **Pending** means the latest creation date in the row has yet to finish the full observation window. To see Week 8, choose a long enough range, such as 90 days. **Unknown** means collection did not cover the full creation period. A dash means there were no new identities. **0%** means the entire observation window elapsed without activity from that group.
+
+## Read a user’s activity calendar
+
+Open **Users**, choose a non-guest account and select **Activity**. Change the range or ending date to inspect earlier dates. Select a day or move with the arrow keys to see which of the three activity sources were recorded. A filled dot indicates activity. An asterisk marks a partial day or today, a question mark identifies unavailable history and a dash marks a date before account creation.
+
+The active-day total includes only complete UTC days for this account. A partially recorded day can still show observed sources. Daily activity records survive audit log expiration. The separate event search below the calendar only searches retained audit events.
+
+## View subscription receipts
+
+An environment with [Stripe receipt reporting](./allauth-tenant-billing#report-stripe-subscription-receipts) enabled can show verified payments, successful refunds and net receipts. The selected UTC dates apply to all billing accounts in that environment. Switching the activity chart between Users and Organizations leaves this report unchanged.

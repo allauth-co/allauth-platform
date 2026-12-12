@@ -11,7 +11,17 @@ Register the exact callback URLs shown under **OAuth sign-in** in the provider�
 
 Project callbacks include the primary proxy, configured account host, fully activated custom account domains and selected Development previews. A self-hosted service without a hosting base domain omits wildcard account addresses. Keep an alternative sign-in method enabled while adding or rotating the connection.
 
-AllAuth reads the issuer’s OpenID discovery document over public HTTPS. Authorization, token, key and optional user info endpoints must share the issuer origin. Supported connections use authorization code, PKCE with S256, a client secret sent with HTTP Basic or in the token request body, and an asymmetric RS256, ES256 or PS256 ID token. Enable the `openid profile email` scopes. The provider must supply a verified email address. A person who already has an account must link it from a signed-in session before signing in with that provider.
+AllAuth reads the issuer’s OpenID discovery document over public HTTPS. Authorization, token, key and optional user info endpoints must share the issuer origin. Supported connections use authorization code, PKCE with S256, a client secret sent with HTTP Basic or in the token request body, and an asymmetric RS256, ES256 or PS256 ID token. The provider must supply a verified email address. A person who already has an account must link it from a signed-in session before signing in with that provider.
+
+Choose **Provider preset** before the first activation. Selecting a preset fills the issuer and a suggested button label. Changing the selection clears unsaved credentials. Create a separate confidential web application for each environment and store its secret only in Integrations.
+
+| Selection             | Setup                                                                                                                                                                                                                                                                                                                                          |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitLab                | Use [GitLab.com OpenID Connect](https://docs.gitlab.com/integration/openid_connect_provider/) with issuer `https://gitlab.com`. Grant `openid profile email` and check that the test account shares a verified public email.                                                                                                                   |
+| Twitch                | [Register a Twitch application](https://dev.twitch.tv/docs/authentication/register-app/) with issuer `https://id.twitch.tv/oauth2`. AllAuth requests `openid user:read:email` and asks for `email` and `email_verified` in the ID token as required by the [Twitch OIDC flow](https://dev.twitch.tv/docs/authentication/getting-tokens-oidc/). |
+| Custom OpenID Connect | Enter the exact issuer from the discovery document. The client requests `openid profile email`.                                                                                                                                                                                                                                                |
+
+AllAuth checks the advertised capabilities before saving either preset. The exact issuer selects the protocol. The button label has no effect on permissions. Test a complete sign-in and sign-out in Development. In **Features → Launch readiness**, review the saved credential, callback and domain checks for each environment. These local checks cannot confirm that a remote provider accepts the credentials or has registered a callback.
 
 The issuer and client ID identify linked accounts and remain fixed after activation. To rotate a secret, enter its replacement and save. An empty secret input preserves the encrypted credential. Saving an enabled provider refreshes discovery. Disabling the provider stops new sign-ins and retains the settings and linked accounts.
 
@@ -41,6 +51,10 @@ function ProviderSignIn() {
 ```
 
 The helper accepts only same-origin destinations. It opens a separate browser window, removes its opener, and checks for the exact one-time completion URL. The original tab reloads the application session before continuing. No access tokens are passed between windows. Blocked windows fall back to redirect sign-in. If the provider isolates the popup or the user closes it, use the standard redirect instead.
+
+AllAuth keeps the saved popup preference but hides the checkbox when MFA is required. Projects also hide it when they require authenticator enrollment, organization selection or SMS as a second factor. These steps use a full-page redirect because they cannot return to the popup completion endpoint.
+
+With optional MFA, an individual user may still need a second factor. Choose full-page sign-in for these users. Custom buttons should check `capabilities.oauthPopup` and avoid calling `signInWithPopup` whenever an extra step may be needed. If sign-in finishes in a popup while the original tab keeps waiting, close the popup and refresh the original tab to check the session. If necessary, sign in again with the checkbox cleared.
 
 ## Use registered previews
 

@@ -205,7 +205,11 @@ export const webhookCreateInput = z
 		eventTypes: z
 			.array(z.enum(webhookEventTypes))
 			.min(1)
-			.max(webhookEventTypes.length),
+			.max(webhookEventTypes.length)
+			.refine(
+				(events) => !events.includes("audit.redacted") || events.length === 1,
+				"Use a dedicated endpoint for redacted audit forwarding.",
+			),
 	})
 	.strict();
 export const webhookEndpointInput = z.object({ id: identifier }).strict();

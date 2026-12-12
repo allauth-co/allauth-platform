@@ -17,6 +17,7 @@ import {
 } from "../projects/owned-project-organization-response";
 import { projectOrganizations } from "../projects/owned-project-organization-store";
 import { projectSsoDomainNames } from "../projects/owned-project-sso-domain";
+import { requestDomain } from "./domain";
 import type { InvitationOffer } from "./policy";
 import { emailDomain, enrollment } from "./policy";
 import { independentOrganization } from "./store";
@@ -44,17 +45,23 @@ async function offer(
 ): Promise<InvitationOffer | null> {
 	const domain = emailDomain(email);
 	if (!domain) return null;
-	const result = await db.query<InvitationOffer & { verifiedDomains: string }>(
-		`SELECT o.id AS "organizationId",o.name,d.mode,p.domain AS "verifiedDomains",
+	const result = await db.query<
+		InvitationOffer & {
+			verifiedDomains: string;
+			providerRow: string | null;
+			proof: string | null;
+		}
+	>(
+		`SELECT o.id AS "organizationId",o.name,d.mode,d."providerRow",d.proof,d.domain AS "verifiedDomains",
     EXISTS (SELECT 1 FROM "allauthOrganizationRequest" r WHERE r."organizationId"=o.id AND r."userId"=$2 AND r.email=$3
       AND r."createdAt">clock_timestamp()-interval '30 days') AS pending
-    FROM "allauthOrganizationDomain" d JOIN "ssoProvider" p ON p.id=d."providerRow" AND p."organizationId"=d."organizationId"
+    FROM "allauthOrganizationDomain" d
     JOIN "organization" o ON o.id=d."organizationId"
-    WHERE p."domainVerified" IS TRUE AND d.domain=$1 AND ($4::text IS NULL OR o.id=$4)
+    WHERE d.domain=$1 AND ($4::text IS NULL OR o.id=$4)
     AND NOT EXISTS(SELECT 1 FROM "member" m WHERE m."organizationId"=o.id AND m."userId"=$2)
     AND NOT EXISTS(SELECT 1 FROM "allauthOrganizationExclusion" e WHERE e."organizationId"=o.id AND e."userId"=$2)
     AND NOT EXISTS(SELECT 1 FROM "invitation" i WHERE i."organizationId"=o.id AND i.email=lower($3) AND i.status='pending' AND i."expiresAt">clock_timestamp())
-    FOR SHARE OF d,p`,
+    FOR SHARE OF d`,
 		[domain, userId, email, organizationId ?? null],
 	);
 	const match = result.rows[0];
@@ -64,7 +71,26 @@ async function offer(
 		!(await independentOrganization(db, match.organizationId))
 	)
 		return null;
-	const { verifiedDomains: _domains, ...choice } = match;
+	const { verifiedDomains: _domains, providerRow, proof, ...choice } = match;
+	if (providerRow) {
+		const provider = (
+			await db.query<{ domain: string }>(
+				'SELECT domain FROM "ssoProvider" WHERE id=$1 AND "organizationId"=$2 AND "domainVerified" IS TRUE FOR SHARE',
+				[providerRow, match.organizationId],
+			)
+		).rows[0];
+		if (!provider || !projectSsoDomainNames(provider.domain)?.includes(domain))
+			return null;
+	} else if (
+		!proof ||
+		!(
+			await db.query(
+				'SELECT 1 FROM "allauthEnrollmentProof" WHERE id=$1 AND verified AND domain=$2 AND "organizationId"=$3 AND "expiresAt">clock_timestamp() FOR SHARE',
+				[proof, domain, match.organizationId],
+			)
+		).rowCount
+	)
+		return null;
 	return choice;
 }
 
@@ -81,8 +107,9 @@ async function queue(db: PoolClient, organizationId: string, offset: number) {
 		`SELECT r.id,r.email,r."createdAt" FROM "allauthOrganizationRequest" r
     JOIN "user" u ON u.id=r."userId" AND u.email=r.email
     JOIN "allauthOrganizationDomain" d ON d."organizationId"=r."organizationId" AND d.domain=r.domain AND d.mode='suggestion'
-    JOIN "ssoProvider" p ON p.id=d."providerRow" AND p."organizationId"=d."organizationId" AND p."domainVerified" IS TRUE
-    WHERE r."organizationId"=$1 AND r."createdAt">clock_timestamp()-interval '30 days' AND ${eligibleUser}
+    LEFT JOIN "ssoProvider" p ON p.id=d."providerRow" AND p."organizationId"=d."organizationId" AND p."domainVerified" IS TRUE
+    LEFT JOIN "allauthEnrollmentProof" f ON f.id=d.proof AND f.verified AND f."expiresAt">clock_timestamp()
+    WHERE (p.id IS NOT NULL OR f.id IS NOT NULL) AND r."organizationId"=$1 AND r."createdAt">clock_timestamp()-interval '30 days' AND ${eligibleUser}
     ORDER BY r."createdAt",r.id LIMIT 26 OFFSET $2`,
 		[organizationId, offset],
 	);
@@ -164,6 +191,21 @@ export async function handleEnrollment(
 		(await realm.managedPolicy(organizationId))
 	)
 		return denied();
+	if (input.action === "requestDomain") {
+		const member = await realm.member(user.id, organizationId, true);
+		const domain = emailDomain(user.email);
+		if (
+			!domain ||
+			user.directoryManaged ||
+			!member?.role.split(",").includes("owner") ||
+			!(await independentOrganization(db, organizationId))
+		)
+			return denied();
+		const proof = await requestDomain(db, organizationId, domain);
+		if (!proof) return denied();
+		await event("organization.domain.requested", user.id, proof.id);
+		return json(proof);
+	}
 	if (input.action === "profile") {
 		const member = await realm.member(user.id, organizationId, true);
 		if (!member) return denied();

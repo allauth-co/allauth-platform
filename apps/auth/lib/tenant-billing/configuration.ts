@@ -20,6 +20,7 @@ import {
 } from "../workspaces/authorization";
 import type { Patch, PublicSettings, Secrets, Settings } from "./settings";
 import {
+	hasSeatTerms,
 	initialSettings,
 	secrets,
 	settingsPatch,
@@ -31,6 +32,7 @@ export type Binding = Pick<
 	"id" | "workspaceId" | "environment" | "slug" | "primaryOrigin" | "schemaName"
 >;
 export type Integration = {
+	revenueEnabledAt?: Date | null;
 	version: number;
 	settings: Settings;
 	credentials: Secrets;
@@ -88,9 +90,10 @@ export async function readIntegration(
 			version: number;
 			settings: unknown;
 			credentials: string;
+			revenueEnabledAt: Date | null;
 			usageKeyHash: string | null;
 		}>(
-			'SELECT version,settings,credentials,"usageKeyHash" FROM public."allauthTenantIntegration" WHERE "projectId"=$1',
+			'SELECT version,settings,credentials,"usageKeyHash","revenueEnabledAt" FROM public."allauthTenantIntegration" WHERE "projectId"=$1',
 			[project.id],
 		)
 	).rows[0];
@@ -122,6 +125,12 @@ export function activate(
 	project: Binding,
 ): ActiveIntegration {
 	const { provider, enabled } = input.settings;
+	if (
+		input.settings.plans.some(hasSeatTerms) &&
+		(project.environment !== "development" ||
+			!/^(?:sk|rk)_test_/.test(input.credentials.apiKey ?? ""))
+	)
+		throw httpError("NOT_FOUND");
 	if (!provider || !enabled || !input.credentials.apiKey)
 		throw httpError("NOT_FOUND", {
 			message: "Billing is unavailable for this application.",
@@ -134,12 +143,34 @@ export function activate(
 	};
 }
 
+/** Read just the saved catalog for the already authenticated hosted settings page. */
+export async function seatPreviewsEnabled(
+	project: Binding,
+	db: WorkspaceDatabase,
+) {
+	if (project.environment !== "development") return false;
+	const result = await db.query<{ settings: unknown }>(
+		'SELECT settings FROM public."allauthTenantIntegration" WHERE "projectId"=$1',
+		[project.id],
+	);
+	const settings = tenantSettings.safeParse(result.rows[0]?.settings).data;
+	return !!settings?.enabled && settings.plans.some(hasSeatTerms);
+}
+
 export function mergeCredentials(
 	previous: Integration,
 	input: Patch,
 	project: Binding,
 ): Secrets {
 	const { settings } = input;
+	if (
+		settings.plans.some(hasSeatTerms) &&
+		project.environment !== "development"
+	)
+		throw httpError("BAD_REQUEST", {
+			message:
+				"Included seats and plan ceilings require a Development Stripe sandbox.",
+		});
 	if (
 		project.environment === "production" &&
 		(settings.enabled || settings.dub.enabled) &&
@@ -214,6 +245,7 @@ async function view(
 		version,
 		settings,
 		canManage: true,
+		revenueEnabledAt: integration.revenueEnabledAt?.toISOString() ?? null,
 		environment: project.environment,
 		configured: {
 			apiKey: !!credentials.apiKey,
@@ -276,6 +308,44 @@ export async function updateIntegration(
 				"Wait for queued usage and seat changes before switching providers.",
 		});
 	const credentials = mergeCredentials(previous, input, project);
+	if (
+		input.revenueReporting &&
+		(!settings.enabled || settings.provider !== "stripe")
+	)
+		throw httpError("BAD_REQUEST", {
+			message: "Enable Stripe customer billing before reporting revenue.",
+		});
+	const changedTerms = settings.plans.filter((plan) => {
+		const old = previous.settings.plans.find(
+			(item) => item.product === plan.product,
+		);
+		return (
+			(hasSeatTerms(plan) || !!(old && hasSeatTerms(old))) &&
+			(!old ||
+				old.includedSeats !== plan.includedSeats ||
+				old.maxSeats !== plan.maxSeats ||
+				previous.credentials.apiKey !== credentials.apiKey ||
+				!previous.settings.enabled)
+		);
+	});
+	// A former per-unit snapshot cannot prove the new tier or payment state.
+	if (changedTerms.length)
+		await db.query(
+			`UPDATE public."allauthTenantCustomer" SET "purchasedSeats"=NULL,"reconcileAt"=now(),"leaseId"=NULL,"leaseUntil"=NULL
+			WHERE "projectId"=$1 AND provider='stripe' AND status='active' AND product=ANY($2::text[])`,
+			[project.id, changedTerms.map((plan) => plan.product)],
+		);
+	const reporting =
+		settings.enabled &&
+		settings.provider === "stripe" &&
+		(input.revenueReporting ?? Boolean(previous.revenueEnabledAt));
+	const revenueEnabledAt = reporting
+		? !switching &&
+			previous.credentials.apiKey === credentials.apiKey &&
+			previous.revenueEnabledAt
+			? previous.revenueEnabledAt
+			: new Date()
+		: null;
 	if (!settings.dub.enabled) {
 		Reflect.deleteProperty(credentials, "dubToken");
 		await db.query(
@@ -300,8 +370,8 @@ export async function updateIntegration(
 		keyFor(env, project, version),
 	);
 	await db.query(
-		`INSERT INTO public."allauthTenantIntegration" ("projectId",version,settings,credentials,"usageKeyHash","updatedBy")
-		VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT ("projectId") DO UPDATE SET version=$2,settings=$3,credentials=$4,
+		`INSERT INTO public."allauthTenantIntegration" ("projectId",version,settings,credentials,"usageKeyHash","updatedBy","revenueEnabledAt")
+		VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT ("projectId") DO UPDATE SET version=$2,settings=$3,credentials=$4,"revenueEnabledAt"=$7,
 		"usageKeyHash"=$5,"updatedBy"=$6,"updatedAt"=now()`,
 		[
 			project.id,
@@ -310,6 +380,7 @@ export async function updateIntegration(
 			encrypted,
 			usageKeyHash,
 			actor,
+			revenueEnabledAt,
 		],
 	);
 	await db.query(
@@ -319,11 +390,16 @@ export async function updateIntegration(
 			randomUUID(),
 			actor,
 			project.id,
-			JSON.stringify({ action: "tenant-billing", version }),
+			JSON.stringify({
+				action: "tenant-billing",
+				version,
+				revenueReporting: reporting,
+			}),
 		],
 	);
 	return {
 		...(await view(db, env, project, {
+			revenueEnabledAt,
 			version,
 			settings,
 			credentials,

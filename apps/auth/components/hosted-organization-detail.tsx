@@ -18,6 +18,7 @@ import { useHostedOrganizationPermission } from "./hosted-organization-managemen
 import { HostedOrganizationPeople } from "./hosted-organization-people";
 import { HostedOrganizationRoles } from "./hosted-organization-roles";
 import { HostedOrganizationTeams } from "./hosted-organization-teams";
+import { HostedSeatPreview } from "./hosted-seat-preview";
 import {
 	AlertDialog,
 	AlertDialogCancel,
@@ -47,20 +48,32 @@ type DetailView = keyof typeof views;
 export function HostedOrganizationDetail({
 	children,
 	view = "settings",
+	seatPreviews = false,
 }: {
 	children?: ReactNode;
 	view?: DetailView;
+	seatPreviews?: boolean;
 }) {
 	const client = useHostedOrganizationClient();
-	return client ? <OrganizationDetail client={client} view={view} /> : children;
+	return client ? (
+		<OrganizationDetail
+			client={client}
+			view={view}
+			seatPreviews={seatPreviews}
+		/>
+	) : (
+		children
+	);
 }
 
 function OrganizationDetail({
 	client,
 	view,
+	seatPreviews,
 }: {
 	client: AllAuthClient;
 	view: DetailView;
+	seatPreviews: boolean;
 }) {
 	const router = useRouter();
 	const session = client.useSession();
@@ -188,7 +201,7 @@ function OrganizationDetail({
 				basePath !== "/api/auth" &&
 				session.data?.user.emailVerified && (
 					<OrganizationReviews
-						key={organization.data.id}
+						key={JSON.stringify(["reviews", organization.data.id, userId])}
 						client={client}
 						userId={userId}
 						organizationId={organization.data.id}
@@ -196,7 +209,7 @@ function OrganizationDetail({
 				)}
 			{selectedView === "people" && (
 				<HostedOrganizationPeople
-					key={organization.data.id}
+					key={JSON.stringify(["people", organization.data.id, userId])}
 					client={client}
 					organizationId={organization.data.id}
 					userId={userId}
@@ -205,10 +218,20 @@ function OrganizationDetail({
 				/>
 			)}
 			{selectedView === "settings" && basePath !== "/api/auth" && (
-				<TenantBillingPanel
-					basePath={basePath}
-					organizationId={organization.data.id}
-				/>
+				<>
+					<TenantBillingPanel
+						basePath={basePath}
+						organizationId={organization.data.id}
+					/>
+					{seatPreviews && (
+						<HostedSeatPreview
+							key={JSON.stringify([userId, organization.data.id, basePath])}
+							userId={userId}
+							organizationId={organization.data.id}
+							basePath={basePath}
+						/>
+					)}
+				</>
 			)}
 			{selectedView === "settings" && (
 				<OrganizationProfile

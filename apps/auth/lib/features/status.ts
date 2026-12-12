@@ -88,6 +88,12 @@ export function featureInventory(
 		),
 	);
 	const ready = providerReadiness(env);
+	const phone = options.project
+		? options.policy?.phoneAuthentication
+		: undefined;
+	const smsMethod = phone?.smsSecondFactor
+		? "Accounts with a verified phone and no authenticator must enter an SMS code after primary sign-in."
+		: "Users can verify a phone number and sign in with a code.";
 	const managed = (name: "sms" | "challenge"): FeatureStatus => {
 		if (
 			!ready[name] ||
@@ -313,7 +319,10 @@ export function featureInventory(
 				: !options.smsEnabled
 					? "Enable SMS for this environment."
 					: options.sms
-						? "Users can verify a phone number and sign in with a code."
+						? smsMethod +
+							(phone?.phoneSignUp && email
+								? " New accounts can verify a phone first, then confirm their email."
+								: "")
 						: options.challengeEnabled && !options.challenge
 							? "SMS requires the bot challenge. Check its configuration and monthly allowance."
 							: "Monthly SMS allowance is unavailable.",

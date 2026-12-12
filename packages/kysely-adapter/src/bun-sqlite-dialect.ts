@@ -18,6 +18,8 @@ import { CompiledQuery, DefaultQueryCompiler } from "kysely";
 import { createSqliteIntrospector } from "./sqlite-introspector";
 
 class BunSqliteAdapter implements DialectAdapterBase {
+	readonly supportsMultipleConnections = false;
+
 	get supportsCreateIfNotExists(): boolean {
 		return true;
 	}

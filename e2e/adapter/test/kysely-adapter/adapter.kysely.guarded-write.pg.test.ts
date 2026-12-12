@@ -21,6 +21,7 @@ function createAdapter(client: PoolClient) {
 	const db = new Kysely<Record<string, unknown>>({
 		dialect: new PostgresDialect({
 			pool: {
+				options: { max: 1 },
 				connect: async () => ({
 					query: client.query.bind(client),
 					release: () => {},

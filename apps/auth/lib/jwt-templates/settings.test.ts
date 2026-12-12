@@ -30,6 +30,41 @@ const user = {
 };
 
 describe("project JWT templates", () => {
+	it("maps only selected claims into unique application fields in both preview and issuance", () => {
+		const draft = {
+			...template,
+			claims: ["email", "username", "name"],
+			aliases: { email: "custom_verified_address", username: "custom_handle" },
+		};
+		const valid = jwtTemplate.parse(draft);
+		expect(
+			previewClaims(valid, { issuer, audiences: [draft.audience] }),
+		).toMatchObject({
+			custom_verified_address: "alex@example.invalid",
+			custom_handle: "alex",
+		});
+		const issued = projectClaims(valid, user, issuer, "id", 10, 70);
+		expect(issued).toMatchObject({
+			custom_verified_address: user.email,
+			email: user.email,
+			email_verified: true,
+		});
+		expect(issued).not.toHaveProperty("custom_handle");
+		for (const invalid of [
+			{ email: "sub" },
+			{ email: "__proto__" },
+			{ email: "constructor" },
+			{ email: "custom_{{user.secret}}" },
+			{ email: "custom_id", name: "custom_id" },
+			{ role: "custom_role" },
+			{ organization_id: "custom_tenant" },
+		]) {
+			expect(
+				jwtTemplate.safeParse({ ...draft, aliases: invalid }).success,
+			).toBe(false);
+		}
+	});
+
 	it("keeps defaults off and excludes arbitrary payloads and duplicate names", () => {
 		expect(jwtTemplate.parse({ ...template, enabled: undefined }).enabled).toBe(
 			false,

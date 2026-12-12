@@ -543,3 +543,72 @@ it("loads agent requests on demand and grants exactly the displayed actions befo
 	await settled(() => expect(container.textContent).toContain("Revoked"));
 	expect(decisions[1]).toEqual({ task_id });
 });
+
+it("confirms a stale account with MFA before allowing browser trust removal", async () => {
+	const newer = vi.fn();
+	const removed = vi.fn();
+	const { container } = await render(async (path, request) => {
+		if (path === "session/devices") {
+			expect(request.method).toBe("POST");
+			return {
+				devices: removed.mock.calls.length
+					? []
+					: [
+							{
+								id: "browser",
+								kind: "recognized",
+								createdAt: date,
+								lastSeenAt: date,
+								expiresAt: date,
+								current: true,
+							},
+						],
+				hasMore: false,
+				reverification: {
+					method: "password-totp",
+					seconds: 300,
+					fresh: newer.mock.calls.length > 0,
+				},
+			};
+		}
+		if (path === "session/reverify") {
+			newer(await request.json());
+			return { verified: true, expiresAt: date };
+		}
+		if (path === "session/forget-device") {
+			removed(await request.json());
+			return { forgotten: 1 };
+		}
+		return common(path);
+	});
+	await settled(() =>
+		expect(container.textContent).toContain("Review trusted devices"),
+	);
+	await click(container, "Review trusted devices");
+	await settled(() =>
+		expect(button(container, "Forget browser").disabled).toBe(true),
+	);
+	const form = button(container, "Confirm identity").closest("form")!;
+	await act(async () => {
+		setInput(form.querySelector('input[name="password"]')!, "fixture-password");
+		setInput(form.querySelector('input[name="code"]')!, "123456");
+	});
+	await submit(form);
+	await settled(() =>
+		expect(button(container, "Forget browser").disabled).toBe(false),
+	);
+	expect(newer).toHaveBeenCalledExactlyOnceWith({
+		password: "fixture-password",
+		code: "123456",
+	});
+	expect(container.textContent).not.toContain("fixture-password");
+	expect(container.textContent).toContain("This browser");
+	await click(container, "Forget browser");
+	await settled(() =>
+		expect(container.textContent).toContain("No remembered devices"),
+	);
+	expect(removed).toHaveBeenCalledExactlyOnceWith({
+		id: "browser",
+		kind: "recognized",
+	});
+});

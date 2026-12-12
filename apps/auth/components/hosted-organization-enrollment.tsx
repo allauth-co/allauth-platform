@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type {
+	DomainProof,
 	EnrollmentQueue,
 	InvitationOffer,
 } from "@/lib/organization-enrollment/policy";
@@ -274,5 +275,70 @@ export function OrganizationReviews({
 				)}
 			</CardContent>
 		</Card>
+	);
+}
+
+/** Let a verified owner initiate a DNS proof. Enrollment remains a separate management decision. */
+export function OrganizationProof({
+	organizationId,
+}: {
+	organizationId: string;
+}) {
+	const basePath = useAccountBasePath();
+	const request = useAccountRequest();
+	const { busy, error, run } = useHostedOrganizationAction();
+	const [proof, setProof] = useState<DomainProof>();
+	if (basePath === "/api/auth") return null;
+	return (
+		<details className="space-y-3 rounded-md border p-4 text-sm">
+			<summary className="cursor-pointer font-medium">
+				Verify your email domain
+			</summary>
+			<p>
+				Request a DNS record for the domain of your verified email address. Your
+				workspace administrator must check the record and choose how people can
+				join.
+			</p>
+			<Button
+				type="button"
+				size="sm"
+				variant="outline"
+				disabled={busy}
+				onClick={() =>
+					void run(async () => {
+						setProof(undefined);
+						setProof(
+							(await request(endpoint, {
+								action: "requestDomain",
+								organizationId,
+							})) as DomainProof,
+						);
+					}, "Domain request loaded")
+				}
+			>
+				Get DNS instructions
+			</Button>
+			{error && <p role="alert">{error}</p>}
+			{proof && (
+				<div role="status" className="space-y-1 break-all">
+					<p>
+						{proof.verified
+							? "Verified until"
+							: "Add this TXT record and request a check before"}{" "}
+						{new Date(proof.expiresAt).toLocaleString()}.
+					</p>
+					<dl>
+						<dt>Name</dt>
+						<dd>
+							<code>{proof.hostname}</code>
+						</dd>
+						<dt>Value</dt>
+						<dd>
+							<code>{proof.challenge}</code>
+						</dd>
+					</dl>
+				</div>
+			)}
+		</details>
 	);
 }

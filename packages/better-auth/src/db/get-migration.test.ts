@@ -950,6 +950,7 @@ describe("get-migration: configured PostgreSQL schema", () => {
 		const { dialect } = createPostgresDialect([
 			{
 				columns: [],
+				isForeign: false,
 				isView: false,
 				name: "user",
 				schema: "public",

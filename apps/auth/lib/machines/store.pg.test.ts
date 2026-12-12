@@ -1,12 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { createOwnedProjectEngine } from "../projects/owned-project-engine";
 import { adminInput, machineInput, organizationInput } from "./policy";
+import { machineSigning } from "./signing";
 import { machineStore } from "./store";
 
+const signingEnv = {
+	ALLAUTH_AUTH_URL: "https://auth.example.test",
+	ALLAUTH_AUTH_SECRET: randomUUID(),
+};
+const signed = (realm: string) =>
+	machineSigning(signingEnv, {
+		id: realm.slice(-32),
+		schemaName: realm,
+		slug: "demo-project",
+	});
 const connection = process.env.ALLAUTH_BACKEND_TEST_DATABASE_URL;
 const owner = {
 	user: {
@@ -54,6 +66,7 @@ describe.skipIf(!connection)(
 						'ALTER TABLE "user" ADD COLUMN "isAnonymous" boolean DEFAULT false',
 					);
 					await db.query(migration("034-machine-identities.sql"));
+					await db.query(migration("050-machine-signing.sql"));
 					await db.query(`INSERT INTO "user"(id,name,email,"emailVerified") VALUES ('owner','Test','user@example.test',true);
 					INSERT INTO "session"(id,token,"userId","expiresAt","updatedAt") VALUES ('session','test-user-session','owner',clock_timestamp()+interval '1 hour',now());
 					INSERT INTO organization(id,name,slug,"createdAt") VALUES('one','One','one',now()),('two','Two','two',now());
@@ -86,7 +99,9 @@ describe.skipIf(!connection)(
 			const db = await pool.connect();
 			try {
 				await db.query("BEGIN");
-				const value = await callback(machineStore(db, realm, limits));
+				const value = await callback(
+					machineStore(db, realm, limits, signed(realm)),
+				);
 				await db.query("COMMIT");
 				return value;
 			} catch (error) {
@@ -139,6 +154,90 @@ describe.skipIf(!connection)(
 			return { source, receiver, edge, issue, mint };
 		}
 		const verify = { action: "verify", scopes };
+		it("isolates machine JWTs and bounds offline trust through expiry and dedicated key rotation", async () => {
+			const { source, receiver, issue, mint } = await setup();
+			const request = { ...issue, action: "issueJwt" };
+			await expect(operate(source.key, request)).rejects.toMatchObject({
+				statusCode: 403,
+			});
+			const configure = {
+				action: "signingKey",
+				kid: null,
+				enabled: true,
+				confirm: true,
+			};
+			await admin(configure);
+			await expect(admin(configure)).rejects.toMatchObject({ statusCode: 409 });
+			const binding = signed(schema);
+			async function keys() {
+				const db = await pool.connect();
+				try {
+					return await binding.current(db);
+				} finally {
+					db.release();
+				}
+			}
+			const first = await keys();
+			expect(first).not.toHaveProperty("d");
+			await expect(
+				operate(source.key, { ...request, scopes: ["invoices:write"] }),
+			).rejects.toMatchObject({ statusCode: 403 });
+			const issued = await operate(source.key, request);
+			if (!("token" in issued) || !issued.token)
+				throw new Error("Expected signed token");
+			const { token, id } = issued;
+			const local = createLocalJWKSet({ keys: [first!] });
+			const policy = {
+				audience: receiver.id,
+				issuer: binding.issuer,
+				typ: "allauth-machine+jwt",
+				algorithms: ["ES256"],
+			};
+			const verified = await jwtVerify(token, local, policy);
+			expect(verified.payload).toMatchObject({
+				sub: source.id,
+				jti: id,
+				scope: scopes[0],
+			});
+			expect(verified.payload.exp! - verified.payload.iat!).toBeLessThanOrEqual(
+				60,
+			);
+			for (const alternate of [
+				{ issuer: signed(other).issuer },
+				{ typ: "at+jwt" },
+				{ audience: source.id },
+				{ currentDate: new Date(verified.payload.exp! * 1000) },
+			])
+				await expect(
+					jwtVerify(token, local, { ...policy, ...alternate }),
+				).rejects.toThrow();
+			const verifySigned = { action: "verifyJwt", scopes };
+			expect(await operate(receiver.key, verifySigned, token)).toMatchObject({
+				machineId: source.id,
+				id,
+			});
+			await expect(operate(receiver.key, verify, token)).rejects.toMatchObject({
+				statusCode: 401,
+			});
+			const opaque = await mint();
+			await admin({ ...configure, kid: first!.kid });
+			const next = await keys();
+			await expect(
+				jwtVerify(token, createLocalJWKSet({ keys: [next!] }), policy),
+			).rejects.toThrow();
+			await expect(
+				operate(receiver.key, verifySigned, token),
+			).rejects.toMatchObject({ statusCode: 401 });
+			expect(await operate(receiver.key, verify, opaque.token)).toMatchObject({
+				id: opaque.id,
+			});
+			await admin({ ...configure, kid: next!.kid, enabled: false });
+			expect(await keys()).toBeNull();
+			await expect(operate(source.key, request)).rejects.toMatchObject({
+				statusCode: 403,
+			});
+		});
+
 		it("starts disabled, keeps only hashes and verifies exact source, audience, project and scopes", async () => {
 			expect(await run((repo) => repo.list())).toMatchObject({
 				enabled: false,

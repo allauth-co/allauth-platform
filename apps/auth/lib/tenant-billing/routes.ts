@@ -23,7 +23,7 @@ import {
 import { checkout, customerState, enqueue, getCustomer } from "./jobs";
 import { boundedPayload } from "./payload";
 import type { Customer } from "./provider";
-import { checkFeature, openPortal } from "./provider";
+import { checkFeature, openPortal, previewSeatIncrease } from "./provider";
 import { code, meterProviders } from "./settings";
 
 const subjectId = z.string().min(1).max(160);
@@ -33,6 +33,10 @@ const browserInput = z.discriminatedUnion("action", [
 	z.strictObject({ ...scope, action: z.literal("refresh") }),
 	z.strictObject({ ...scope, action: z.literal("portal") }),
 	z.strictObject({ ...scope, action: z.literal("checkout"), plan: code }),
+	z.strictObject({
+		action: z.literal("previewSeats"),
+		organizationId: subjectId,
+	}),
 	z.strictObject({ ...scope, action: z.literal("check"), feature: code }),
 	z.strictObject({
 		action: z.literal("lead"),
@@ -214,6 +218,24 @@ export async function tenantCustomerRequest(
 			user.email,
 			seats,
 		);
+	} else if (input.action === "previewSeats") {
+		const plan = settings.plans.find(
+			(item) => item.product === account?.product,
+		);
+		if (!state.canPreviewSeats || !account || !plan || !seats)
+			throw httpError("CONFLICT");
+		result = await previewSeatIncrease(config, account, plan, seats);
+		const current = await getCustomer(db, project, config.provider, reference);
+		if (
+			!customerState(config, current, canManage, seats).canPreviewSeats ||
+			current?.checkedAt?.valueOf() !== account.checkedAt?.valueOf() ||
+			current?.customerId !== account.customerId ||
+			current?.product !== account.product ||
+			current?.purchasedSeats !== account.purchasedSeats ||
+			current?.subscriptionId !== account.subscriptionId ||
+			(await seatCount(db, project, config, organizationId)) !== seats
+		)
+			throw httpError("CONFLICT");
 	} else if (input.action === "portal") {
 		if (!state.canOpenPortal || !account) throw httpError("CONFLICT");
 		result = {
@@ -327,7 +349,8 @@ export async function usageRequest(
 				(!input.entitlement ||
 					state.entitlements?.includes(input.entitlement) === true) &&
 				(!input.minimumSeats ||
-					(state.purchasedSeats ?? 0) >= input.minimumSeats),
+					((state.purchasedSeats ?? 0) >= input.minimumSeats &&
+						(!state.seatLimit || input.minimumSeats <= state.seatLimit))),
 		});
 	if (input.action === "check")
 		return json(await featureResult(config, account, state, input.feature));

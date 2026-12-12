@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	Activity,
 	ArrowRight,
@@ -43,6 +43,7 @@ import type {
 	ControlAnalyticsEntities,
 } from "@/lib/control/analytics-types";
 import type { ControlOverview } from "@/lib/control/types";
+import { RetentionTable } from "./analytics-history";
 import {
 	Badge,
 	DateText,
@@ -53,6 +54,7 @@ import {
 	SearchField,
 	StateMessage,
 } from "./common";
+import { RevenueTable } from "./revenue-history";
 
 const cohorts = [
 	"active",
@@ -100,6 +102,7 @@ export function ConsoleAnalytics({
 	workspace?: string;
 }) {
 	const request = createControlRequest(project);
+	const cache = useQueryClient();
 	const [entity, setEntity] = useState<AnalyticsEntity>("users");
 	const [range, setRange] = useState<AnalyticsRange>("30d");
 	const [bucket, setBucket] = useState<AnalyticsBucket>("day");
@@ -162,6 +165,12 @@ export function ConsoleAnalytics({
 					onClick={() => {
 						void analytics.refetch();
 						void overview.refetch();
+						void cache.invalidateQueries({
+							queryKey: [...controlQueryScope(project), "retention"],
+						});
+						void cache.invalidateQueries({
+							queryKey: [...controlQueryScope(project), "revenue"],
+						});
 					}}
 				>
 					<RefreshCw size={14} />
@@ -448,6 +457,19 @@ export function ConsoleAnalytics({
 							)}
 						</>
 					</div>
+					<RetentionTable
+						project={project}
+						entity={entity}
+						from={data.window.from}
+						to={data.window.to}
+					/>
+					{project && (
+						<RevenueTable
+							project={project}
+							from={data.window.from}
+							to={data.window.to}
+						/>
+					)}
 					<details className="text-xs text-muted-foreground mt-5">
 						<summary className="cursor-pointer">
 							How these metrics are measured

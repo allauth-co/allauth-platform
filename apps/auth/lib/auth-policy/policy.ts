@@ -65,6 +65,7 @@ export const accountSecuritySchema = z
 			.strict()
 			.optional(),
 		verifyNewDevices: z.boolean().optional(),
+		profileEmails: z.boolean().optional(),
 		idleSeconds: z
 			.number()
 			.int()
@@ -100,6 +101,15 @@ export const authPolicySchema = z
 		requireEmailVerification: z.boolean(),
 		passwordPolicy: passwordPolicySchema.default(defaultPasswordPolicy),
 		accountSecurity: accountSecuritySchema.optional(),
+		phoneAuthentication: z
+			.strictObject({ phoneSignUp: z.boolean(), smsSecondFactor: z.boolean() })
+			.optional(),
+		sessionTasks: z
+			.strictObject({
+				requireMfaEnrollment: z.boolean().optional(),
+				selectOrganization: z.boolean().optional(),
+			})
+			.optional(),
 		sessionExpiresInSeconds: z
 			.number()
 			.int()

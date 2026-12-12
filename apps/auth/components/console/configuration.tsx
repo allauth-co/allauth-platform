@@ -43,6 +43,7 @@ interface Configuration {
 		organizations: boolean;
 		enterpriseSSO: boolean;
 		sms: boolean;
+		countryLookup?: boolean;
 		requiredMFA: boolean;
 		requiredMFANeedsEnrollment: boolean;
 		sessionExpiryAppliesTo: string;
@@ -102,12 +103,31 @@ function ScopedConfiguration({
 	const invalidSupportCallback =
 		!!policy?.supportAccess &&
 		!supportCallbackSchema.safeParse(policy.supportAccess.callbackUrl).success;
+	const phone = policy?.phoneAuthentication ?? {
+		phoneSignUp: false,
+		smsSecondFactor: false,
+	};
+	const phoneAvailable = !!(
+		policy?.requireEmailVerification &&
+		data?.providers.email &&
+		data.capabilities.sms
+	);
 	const invalidAccountSecurity =
-		!!policy?.accountSecurity &&
-		(!accountSecuritySchema.safeParse(policy.accountSecurity).success ||
-			(policy.accountSecurity.verifyNewDevices &&
-				(!policy.requireEmailVerification ||
-					(!data?.providers.email && policy.mfaMode !== "required"))));
+		((phone.smsSecondFactor || phone.phoneSignUp) && !phoneAvailable) ||
+		(phone.phoneSignUp &&
+			(!policy?.signUpEnabled || policy.mfaMode === "required")) ||
+		(Boolean(
+			policy?.sessionTasks?.requireMfaEnrollment ||
+				policy?.sessionTasks?.selectOrganization,
+		) &&
+			!policy?.requireEmailVerification) ||
+		(!!policy?.accountSecurity &&
+			(!accountSecuritySchema.safeParse(policy.accountSecurity).success ||
+				(policy.accountSecurity.profileEmails &&
+					(!policy.requireEmailVerification || !data?.providers.email)) ||
+				(policy.accountSecurity.verifyNewDevices &&
+					(!policy.requireEmailVerification ||
+						(!data?.providers.email && policy.mfaMode !== "required")))));
 	const cannotSave =
 		busy ||
 		invalidRegistration ||
@@ -217,7 +237,9 @@ function ScopedConfiguration({
 							{tab === "Registration" && project && (
 								<RegistrationSettings
 									project={project}
+									emailAvailable={data.providers.email}
 									value={policy.registration}
+									countryLookup={data.capabilities.countryLookup}
 									busy={busy}
 									dirty={dirty}
 									invalid={invalidRegistration}
@@ -264,6 +286,25 @@ function ScopedConfiguration({
 											}
 											disabled={busy}
 										/>
+										{project && (
+											<Setting
+												title="Additional verified email addresses"
+												description="Let people verify up to four secondary addresses in their profile. Only the primary address receives sign-in and recovery messages. Requires email delivery and verification."
+												checked={!!policy.accountSecurity?.profileEmails}
+												onChange={(profileEmails) =>
+													change("accountSecurity", {
+														...policy.accountSecurity,
+														profileEmails,
+													})
+												}
+												disabled={
+													busy ||
+													(!policy.accountSecurity?.profileEmails &&
+														(!data.providers.email ||
+															!policy.requireEmailVerification))
+												}
+											/>
+										)}
 									</div>
 									<div className="console-card mb-6">
 										<div className="console-card-heading">
@@ -514,15 +555,103 @@ function ScopedConfiguration({
 								</div>
 							)}
 							{tab === "Account security" && project && (
-								<AccountControls
-									value={policy.accountSecurity ?? {}}
-									busy={busy}
-									canVerify={
-										policy.requireEmailVerification &&
-										(data.providers.email || policy.mfaMode === "required")
-									}
-									change={(value) => change("accountSecurity", value)}
-								/>
+								<>
+									<div className="console-card mb-6">
+										<div className="console-card-heading">
+											<div>
+												<h2>Phone verification</h2>
+												<p>
+													Enable SMS, email delivery and verified email
+													addresses first. Check your monthly SMS allowance
+													before requiring codes.
+												</p>
+											</div>
+										</div>
+										<Setting
+											title="Sign up with SMS"
+											description="New users prove their phone number, then enter a separate email code. Existing accounts must sign in first."
+											checked={phone.phoneSignUp}
+											disabled={
+												busy ||
+												(!phone.phoneSignUp &&
+													(!phoneAvailable ||
+														!policy.signUpEnabled ||
+														policy.mfaMode === "required"))
+											}
+											onChange={(phoneSignUp) =>
+												change("phoneAuthentication", { ...phone, phoneSignUp })
+											}
+										/>
+										<Setting
+											title="Use SMS as a second factor"
+											description="Require an extra code for accounts with a verified phone and no authenticator. This turns off SMS-only sign-in. If messages are unavailable, affected users cannot finish sign-in."
+											checked={phone.smsSecondFactor}
+											disabled={
+												busy || (!phoneAvailable && !phone.smsSecondFactor)
+											}
+											onChange={(smsSecondFactor) =>
+												change("phoneAuthentication", {
+													...phone,
+													smsSecondFactor,
+												})
+											}
+										/>
+									</div>
+									<div className="console-card mb-6">
+										<div className="console-card-heading">
+											<div>
+												<h2>Sign-in tasks</h2>
+												<p>
+													Users receive a session after they finish all required
+													steps. Require verified email addresses first. Use
+													hosted sign-in or add the task routes to your app
+													before turning these on.
+												</p>
+											</div>
+										</div>
+										<Setting
+											title="Set up MFA at sign-in"
+											description="Ask people without a second factor to set up an authenticator app. Existing required MFA rules still apply."
+											disabled={
+												busy ||
+												(!policy.requireEmailVerification &&
+													!policy.sessionTasks?.requireMfaEnrollment)
+											}
+											checked={!!policy.sessionTasks?.requireMfaEnrollment}
+											onChange={(requireMfaEnrollment) =>
+												change("sessionTasks", {
+													...policy.sessionTasks,
+													requireMfaEnrollment,
+												})
+											}
+										/>
+										<Setting
+											title="Choose an organization"
+											description="Ask members to select a current organization when signing in. People without memberships can still sign in and accept invitations."
+											disabled={
+												busy ||
+												(!policy.requireEmailVerification &&
+													!policy.sessionTasks?.selectOrganization)
+											}
+											checked={!!policy.sessionTasks?.selectOrganization}
+											onChange={(selectOrganization) =>
+												change("sessionTasks", {
+													...policy.sessionTasks,
+													selectOrganization,
+												})
+											}
+										/>
+									</div>
+									<AccountControls
+										value={policy.accountSecurity ?? {}}
+										busy={busy}
+										canVerify={
+											policy.requireEmailVerification &&
+											(data.providers.email || policy.mfaMode === "required")
+										}
+										change={(value) => change("accountSecurity", value)}
+									/>
+								</>
 							)}
 							{tab === "Support access" && project && (
 								<div className="console-card">
@@ -713,7 +842,12 @@ function ScopedConfiguration({
 						<div className="console-unsaved">
 							<span>Unsaved changes in {data.scope.name}</span>
 							{invalidAccountSecurity && (
-								<span role="alert">Check Account security before saving.</span>
+								<span role="alert">
+									{policy.accountSecurity?.profileEmails &&
+									(!policy.requireEmailVerification || !data.providers.email)
+										? "Additional addresses require email delivery and verification."
+										: "Check Account security before saving."}
+								</span>
 							)}
 							<Button
 								type="button"
@@ -917,7 +1051,7 @@ function AccountControls({
 						[
 							"reverificationSeconds",
 							"Recent sign-in",
-							"Ask users to sign in again before sensitive changes such as password, email, passkey and MFA updates.",
+							"Confirm identity before sensitive changes. Password users can verify in place with their password and an authenticator code if enrolled. Others must sign in again.",
 							60,
 							86400,
 							300,

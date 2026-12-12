@@ -9,6 +9,7 @@ import type { Configuration } from "@/lib/configuration-client";
 import { useConfiguration } from "@/lib/configuration-client";
 import type { AllAuthClient, AllAuthUser } from "@/sdk/client";
 import { authError } from "@/sdk/helpers";
+import { HostedAccountDevices } from "./hosted-account-devices";
 import {
 	HostedLinkedAccounts,
 	HostedSecurityPassword,
@@ -115,6 +116,9 @@ function SecurityCards({
 	}
 	return (
 		<>
+			{basePath !== "/api/auth" && user.emailVerified && (
+				<HostedAccountDevices client={client} userId={user.id} />
+			)}
 			{accounts.isPending ? (
 				<p role="status" className="text-sm text-muted-foreground">
 					Loading account sign-in methods…

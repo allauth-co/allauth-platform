@@ -46,11 +46,54 @@ An example plan entry for an organisation-only Stripe catalog is shown below. Om
 }
 ```
 
+### Try included seats and a ceiling in a Stripe sandbox
+
+In **Development**, select Stripe, **Organisations** and **One paid seat per organisation member**. Set either or both of the optional seat fields. Each accepts a whole number from 1 to 1,000,000. Leave both blank to keep ordinary per-unit billing. Production and other providers reject these fields.
+
+| Setting | Stripe setup and access behavior |
+| --- | --- |
+| **Included seats** (`includedSeats`) | Configure a licensed recurring [graduated Stripe price](https://docs.stripe.com/subscriptions/pricing-models/tiered-pricing) with exactly two tiers and no quantity transformation. The first ends at the included count, has an explicit zero unit amount and a flat base amount. The second has no upper bound, a positive per-seat amount and no extra flat fee. Use integer minor units. |
+| **Maximum seats** (`maxSeats`) | Set a ceiling at or above the included count. With this field alone, use the normal licensed per-unit price. An organisation over its ceiling cannot start checkout on that plan or use its paid access. Existing memberships remain intact. |
+
+For example, set `perSeat: true`, `includedSeats: 3` and `maxSeats: 5`. A team of two checks out for three seats at the base price. The third member uses that existing capacity. For a fourth member, one additional seat must be confirmed. A sixth member exceeds the plan ceiling even if the provider quantity is higher. The server guard also rejects a `minimumSeats` request above the ceiling. The plan limit controls billing access. Apply your own admission policy if you also need to prevent invitations or joins.
+
+Grant the sandbox key read access to prices, subscriptions and [invoices](https://docs.stripe.com/api/invoices/retrieve), plus access to [preview invoices](https://docs.stripe.com/api/invoices/create_preview). Review the final amount and timing in Stripe Checkout before subscribing. Changed terms invalidate previous seat evidence. After checkout, a valid trial or a paid current invoice matching the customer, subscription item, price, quantity and period must confirm capacity. The check requires a single licensed subscription item and complete invoice lines. Unsupported prices, partial evidence and pending changes cannot grant additional seats.
+
+For an active paid subscription with a shortfall below the ceiling, an owner can open **Organisation settings → Preview test invoice**. The preview uses current membership and simulates immediate invoicing at the displayed UTC time. The displayed amount is Stripe’s estimated invoice total including applicable credits and other items. This action creates no subscription update or charge. Trials, subscriptions scheduled to cancel, pending changes and manual collection do not support this preview.
+
+The hosted accounts route accepts a same-origin `POST` to `/api/auth/hosted-ui/sdk/tenant-billing` with `{ "action": "previewSeats", "organizationId": "org_example" }`. The owner session is mandatory. The response includes `mode: "test"`, `previousSeats`, `targetSeats`, `amountDueMinor`, `currency` and `effectiveAt`. The server refuses a changed membership count or removed ownership during the preview.
+
+Review the final amount and effective time in Stripe before changing quantity there. Refresh billing after the change. `seat_verification_pending` means the provider has yet to confirm the required evidence. `insufficient_seats` means confirmed quantity falls short. `seat_limit_exceeded` means the plan ceiling blocks the current membership. A checkout return, estimate or webhook alone never expands access. Refunds affect the receipts report independently of subscription status.
+
 ### Changing settings
 
 The admin endpoint `/api/admin/projects/{slug}/tenant-billing` supports authenticated `GET` and same-origin `PATCH`. A write includes the current `version`, complete `settings`, changed `secrets` and `usageKey` set to `keep`, `rotate` or `revoke`. Production activation also requires `confirmProduction: true`. The console sends these fields for you. Credentials are encrypted for the project, environment and revision. Reads return presence flags. Saving an old revision returns HTTP 409. Keep the current provider enabled while resolving open checkouts, active subscriptions and queued usage or seat changes. Changing providers or Chargebee sites is blocked while work is still outstanding. Select **None** to clear the billing provider after resolving these items. A provider or site change clears the old billing credentials and backend key. Generate a new key for the replacement integration.
 
 Disabling billing stops access and pauses new background processing for that provider. Subscriptions continue at the provider until canceled there. Existing in-flight provider calls can still finish. Removing a plan mapping stops access to that plan. Plan changes, payment details, cancellations and invoices depend on the options you enabled in the provider’s customer portal. AllAuth does not import an existing customer list or migrate subscriptions between providers.
+
+## Report Stripe subscription receipts
+
+Reporting is optional and starts off in every environment. It uses the existing Stripe integration without changing subscription access. Polar, Autumn, Creem, Commet and Chargebee show revenue as unavailable. The report excludes the AllAuth workspace’s own subscription.
+
+1. In Development, enable Stripe customer billing as described above. Use a direct Stripe account with a separate sandbox and production environment. Connect and organization event destinations are unsupported.
+2. Give the environment’s Stripe API key read access to [invoice payments](https://docs.stripe.com/api/invoice-payment/list), invoices, payment intents and [refunds](https://docs.stripe.com/api/refunds/list). Keep the access required for checkout and the portal.
+3. Add the [snapshot events](https://docs.stripe.com/api/events/types) `invoice_payment.paid`, `refund.created`, `refund.updated` and `refund.failed` to the same signed webhook. Keep the existing checkout and subscription events.
+4. In **Customer billing and conversions**, select **Report Stripe receipts and refunds** and save. A workspace owner or platform administrator can also send the top-level boolean `revenueReporting` in the settings PATCH. The response gives the UTC activation timestamp in `revenueEnabledAt`.
+5. Complete a sandbox checkout through AllAuth. On **Overview**, check the **Subscription receipts** table in test mode. Issue a partial sandbox refund and confirm the new amounts. Check delivery status in Stripe before repeating setup in Production with live credentials.
+
+### Interpret the totals
+
+The report covers all billing accounts in the selected application environment. It lists each payment currency separately. Gross is the observed amount paid toward subscription invoices, including applicable taxes. Only successful refunds reduce net receipts. Stripe’s [minor unit conventions](https://docs.stripe.com/currencies#zero-decimal) govern the display.
+
+Payments use the [invoice payment’s paid timestamp](https://docs.stripe.com/api/invoice-payment/object). Refunds use the [refund’s creation date](https://docs.stripe.com/api/refunds/object) once successful. For example, a USD 50 payment on January 31 followed by a USD 10 refund on February 1 contributes USD 50 to January and negative USD 10 to February. Changes to a refund’s status can revise earlier reports. The report excludes processing fees, disputes, exchange rates, payouts and accruals.
+
+AllAuth verifies the signature and mode, then reads the current payment and refunds from Stripe. Each payment intent must belong to one paid invoice payment for its full received amount. The invoice must carry the subscription’s AllAuth reference and match a customer in this project. Split payments across invoices, manual adjustments, external customer lists and payments without this linkage are excluded. Repeated deliveries replace the verified refund snapshot.
+
+### Check coverage
+
+Only received and reconciled events contribute. No historical import runs. Earlier dates have no coverage. Disabling billing or reporting ends the current period. Re-enabling or replacing the API key starts a new period. The previous period’s records stay in the database but are excluded from the current report.
+
+Check Stripe for missing or failed deliveries if the table is empty. After correcting permissions or configuration, resend the failed event. AllAuth withholds totals when a tracked payment cannot be refreshed, including when a single payment has more than 100 refunds. Pending refunds are counted separately and excluded from net receipts. Verify results against Stripe before using them for financial reporting.
 
 ## Let signed-in users manage subscriptions
 
@@ -143,6 +186,6 @@ The worker retries unsuccessful delivery with increasing delays for up to eight 
 
 ### Verification scope
 
-The trial, licensed seat and included feature checks use isolated PostgreSQL and simulated provider responses. Test the exact Stripe price, trial dates, portal quantity changes and post-trial payment in your sandbox before enabling these options in Production.
+The trial, licensed seat and included feature checks use isolated PostgreSQL and simulated provider responses. Test the exact Stripe price, trial dates, portal quantity changes and post-trial payment in your sandbox before enabling standard per-unit pricing in Production. Included seats, seat ceilings and invoice previews remain Development-only.
 
 The Stripe sandbox check verified the test account and price, created a disposable Checkout Session and confirmed the customer reference. An open checkout returned no subscription. Stripe issued a customer portal session. The check expired the checkout and deleted the test customer. A second run used the Stripe API with a test payment method and confirmed a simulated paid invoice, active plan access, continued access during scheduled cancellation and removal of access after immediate cancellation. Neither run completed the Checkout UI, tested a renewal or received a provider-delivered webhook. The other five payment integrations and Dub were exercised with mocked provider responses. Verify each provider against its sandbox before accepting customer payments or reporting conversions.

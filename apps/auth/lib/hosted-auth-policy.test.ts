@@ -86,6 +86,16 @@ describe("hosted sign-in advertises the effective authentication policy", () => 
 		expect(data).toMatchObject({ oidcLabel: "Acme", oauthPopup: true });
 		expect(JSON.stringify(data)).not.toContain("private");
 	});
+	/** @see ../../../docs/content/docs/integrations/allauth-managed-oauth.mdx */
+	it("retains the platform provider but hides popup sign-in with required MFA", async () => {
+		fixture.policy.mfaMode = "required";
+		fixture.policy.requireEmailVerification = true;
+		const data = await (
+			await GET(new Request("https://allauth.co/api/config"))
+		).json();
+		expect(data).toMatchObject({ oidcLabel: "Acme" });
+		expect(data).not.toHaveProperty("oauthPopup");
+	});
 	it("exposes the applied platform policy instead of unconditional signup and password UI", async () => {
 		expect(
 			await (await GET(new Request("https://allauth.co/api/config"))).json(),
@@ -111,6 +121,11 @@ describe("hosted sign-in advertises the effective authentication policy", () => 
 		expect(await response.json()).toMatchObject({ passwordPolicy });
 	});
 	it("reads the current hosted environment options without trusting a project query", async () => {
+		Object.assign(fixture.projectConfig, {
+			sms: true,
+			phoneSignUp: true,
+			smsSecondFactor: true,
+		});
 		fixture.binding = {
 			hostname: "accounts.fixture.example",
 			project: { id: "fixture-id", slug: "fixture-production" },
@@ -127,8 +142,14 @@ describe("hosted sign-in advertises the effective authentication policy", () => 
 			emailPassword: true,
 			signUpEnabled: true,
 			emailVerificationRequired: true,
+			smsSecondFactor: true,
+			phoneSignUp: true,
 			broker: true,
 		});
+		const config = await (
+			await GET(new Request("https://accounts.fixture.example/api/config"))
+		).json();
+		expect(config).not.toHaveProperty("sms");
 	});
 	it("advertises direct tenant Google without exposing credentials or losing app branding", async () => {
 		fixture.binding = {

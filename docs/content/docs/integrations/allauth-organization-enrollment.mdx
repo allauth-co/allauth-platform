@@ -7,7 +7,7 @@ description: Offer membership through verified domains, review requests and assi
 
 Every project starts with domain enrollment off. In the project's **Organizations** view, choose an organization and open **Settings → Edit organization policies**. A workspace owner, workspace administrator or platform administrator can manage these settings.
 
-1. Verify the organization's domain through the existing SSO provider's DNS challenge. Each address must match a verified domain exactly. Verifying `example.com` does not cover `division.example.com`.
+1. Verify the organization's domain through the existing SSO provider's DNS challenge or use the independent DNS check below. Each address must match a verified domain exactly. Verifying `example.com` does not cover `division.example.com`.
 2. Choose **Offer invitation** to let eligible users accept an in-app invitation. Choose **Suggest membership with review** to require an administrator's approval. One organization can claim a given domain for enrollment in each project.
 3. On the hosted account's **Organizations** page, the user chooses whether to accept, decline, request membership or withdraw a request. Enabling a domain never adds members automatically. Offers appear in the account page without sending email.
 4. Reviewers use **People → Membership requests**. The reviewer needs both `member:create` and `invitation:create` in a single organization role. Owners and administrators have these permissions by default. Applicants share their verified address when submitting a request. Approval and acceptance both create an ordinary `member`, subject to the current membership limit.
@@ -50,22 +50,61 @@ Save **Public to verified members** and **Private to workspace administrators** 
 
 Use JSON over HTTPS. The existing authenticated project transport accepts `POST /api/projects/{slug}/auth/organization/enrollment`. Send the user's browser session with the trusted project origin. The hosted account UI uses its own verified same-origin transport. These actions require no new SDK archive. A proxy with an explicit route allowlist must support this POST path before a custom integration can call it.
 
-| Action | Other fields | Result |
-| --- | --- | --- |
-| `discover` | None | `offers` contains the matching organization's ID, name, mode and pending status. |
-| `accept`, `decline` | `organizationId` | Accept returns the new member. Decline suppresses the offer. |
-| `request`, `withdraw` | `organizationId` | Create one pending request or withdraw your own. |
-| `queue` | `organizationId`, optional `offset` | Up to 25 pending requests and a `more` flag. |
-| `review` | `organizationId`, `requestId`, `decision` | Use `approve` or `reject`. Approval returns the new member. |
-| `profile` | `organizationId` | A verified member receives `publicMetadata`, `roleSet` and their `applicationRole`. |
+| Action                | Other fields                              | Result                                                                              |
+| --------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------- |
+| `discover`            | None                                      | `offers` contains the matching organization's ID, name, mode and pending status.    |
+| `accept`, `decline`   | `organizationId`                          | Accept returns the new member. Decline suppresses the offer.                        |
+| `request`, `withdraw` | `organizationId`                          | Create one pending request or withdraw your own.                                    |
+| `queue`               | `organizationId`, optional `offset`       | Up to 25 pending requests and a `more` flag.                                        |
+| `review`              | `organizationId`, `requestId`, `decision` | Use `approve` or `reject`. Approval returns the new member.                         |
+| `profile`             | `organizationId`                          | A verified member receives `publicMetadata`, `roleSet` and their `applicationRole`. |
 
 The workspace console uses `POST /api/admin/projects/{slug}/organization-policy` with the administrator's current same-origin platform session. The maximum body size is 16 KiB.
 
-| Action | Other fields |
-| --- | --- |
-| `read` | `organizationId` and optionally `memberIds` for grants on up to 25 members. Returns domains, role sets, grants and the profile. |
-| `domain` | `organizationId`, `domain` and `mode` of `invitation`, `suggestion` or `off`. |
-| `metadata` | `organizationId`, `publicMetadata` and `privateMetadata`. |
-| `define` | Project-wide `name` and `roles` using the object shown above. |
-| `assign` | `organizationId` and `roleSet`. Use `null` to unassign. |
-| `grant` | `organizationId`, current `roleSet`, `memberId` and `role`. Use `null` for the role to revoke. |
+| Action     | Other fields                                                                                                                    |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `read`     | `organizationId` and optionally `memberIds` for grants on up to 25 members. Returns domains, role sets, grants and the profile. |
+| `domain`   | `organizationId`, `domain` and `mode` of `invitation`, `suggestion` or `off`.                                                   |
+| `metadata` | `organizationId`, `publicMetadata` and `privateMetadata`.                                                                       |
+| `define`   | Project-wide `name` and `roles` using the object shown above.                                                                   |
+| `assign`   | `organizationId` and `roleSet`. Use `null` to unassign.                                                                         |
+| `grant`    | `organizationId`, current `roleSet`, `memberId` and `role`. Use `null` for the role to revoke.                                  |
+
+## Work in different organisations across tabs
+
+Use the organisation ID from the current page to bind the browser client to that
+page. Create a new binding when the route changes. React and framework-neutral
+JavaScript clients both support this method.
+
+```ts
+const team = client.organization.forTab(organizationId);
+const members = await team.listMembers({ limit: 25 });
+const check = await team.hasPermission({ project: ["write"] });
+```
+
+The binding also supports `getMemberRole`, `profile`, `listInvitations`, `listRoles`
+and `listTeams`. Each request includes the explicit ID. It leaves the session-wide
+active organisation alone. For writes, pass the same ID explicitly and check
+permissions on the server for the actual resource. Reload after an account switch.
+
+## Verify a domain without SSO
+
+Apply migration 051 first. This check only supports enrollment. It does not
+create an SSO provider, enable sign-in by domain or grant administrative roles.
+
+1. A verified organization owner opens **People** in the hosted organization
+   page and selects **Verify your email domain**. Choose **Get DNS instructions**.
+   The project derives the exact domain from the owner's verified address.
+2. Publish the displayed TXT record under `_allauth-organization` on that
+   domain. Up to eight challenges can be active per organization. A pending
+   challenge expires after 24 hours.
+3. A workspace administrator opens **Edit organization policies** in the console
+   and selects **Check DNS**. After verification the administrator must still
+   select an invitation or review policy. Existing managed membership restrictions
+   apply throughout.
+
+A successful DNS check lasts 30 days. It is a point-in-time check. Remove the
+proof immediately if the domain changes hands. Removing a proof clears the
+associated enrollment policy and its pending requests. Expired proofs cannot
+authorize enrollment. Request a new record, verify and enable again to renew.
+Removing a proof does not remove existing members.

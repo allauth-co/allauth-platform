@@ -80,6 +80,8 @@ describe("standard application social sign-in setup", () => {
 				`https://app.example/api/allauth/callback/${provider}`,
 			);
 		expect(html).toContain("Each button appears when its");
+		expect(html).toContain("GitLab, Twitch");
+		expect(html).toContain("Check launch readiness");
 		expect(html).not.toContain("http://localhost:3000/api/allauth/callback");
 	});
 

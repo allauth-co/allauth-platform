@@ -135,6 +135,15 @@ node apps/auth/scripts/container-check.mjs allauth-auth:recovery
 
 Do not edit applied SQL or invent destructive down-migrations. Reverting an image does not reverse database changes. Rollback requiring an older schema needs a coordinated restore of the matching database, configuration and app revision, accounting for writes since backup. Do not use `docker compose down -v` for routine upgrades; it removes persistent volumes.
 
+### Upgrading to sign-in tasks and trusted devices
+
+Use the supplied migration files from 040 through 051. File numbers have gaps. Do not create extra ledger entries.
+
+1. Schedule the backfill on a restored copy to measure its duration. Migration 042 reserves normalized primary mailboxes in every project. It holds a write lock on the user table while it counts existing addresses and keeps existing mixed-case records intact.
+2. Pause project creation during the switch. Let the new service finish migration and confirm the `allauthMigrations` ledger in the public schema and every project. Check for 040, 042, 045, 046, 047, 049, 050 and 051 in each. The public schema also records 043 for subscription reporting. A healthy public endpoint alone cannot confirm every project.
+3. Update all replicas and the application proxy before enabling new settings. Test an existing session, a new sign-in, the required steps, recovery and sign-out in Development. Use full-page provider redirects for accounts that may need MFA.
+4. Before a downgrade, stop issuing task approvals, signed machine tokens and cross-domain transfer codes. Drain outstanding proofs, resolve required password resets and remove unsupported policy settings with the compatible service. Older writers can miss required steps or reject newer settings. If the retained image cannot preserve the configured restrictions, keep the compatible service in place until you can perform a coordinated restore.
+
 ### Upgrading an installation that still uses the previous authentication writer
 
 Fresh installations activate the AllAuth issuer in the database migration. Creating an application activates its own AllAuth writer in the same transaction as its schema and broker. Existing installations retain each recorded writer and revision when migrations run. Projects with an empty Agent directory and no live replay records can create hosts after migration. AllAuth records that eligibility for the active writer revision. Projects with existing Agent records use the replay bridge and approval during cutover and rollback.

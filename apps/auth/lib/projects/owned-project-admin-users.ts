@@ -11,6 +11,7 @@ import {
 	accountLinkJson,
 } from "./owned-project-account-links";
 import { lockOwnedProjectWorkspaceAdministrator } from "./owned-project-admin-authority";
+import { projectEmailOtpIdentifier } from "./owned-project-email-otp-proof";
 import type { createProjectEngineStore } from "./owned-project-engine-store";
 import type { Project } from "./registry";
 
@@ -53,6 +54,7 @@ const mutationInputs = new Map<string, z.ZodType<{ userId: string }>>([
 	["unban-user", user],
 	["set-role", roleInput],
 	["revoke-user-sessions", user],
+	["require-password-reset", user],
 ]);
 type Store = ReturnType<typeof createProjectEngineStore>;
 type PasswordSafety = "allowed" | "breached" | "unavailable";
@@ -145,6 +147,7 @@ export function createOwnedProjectAdminUsers(options: {
 	readWorkspacePrincipal(headers: Headers): Promise<ControlPrincipal | null>;
 	readBody(request: Request): Promise<unknown>;
 	checkPasswordSafety?(password: string): Promise<PasswordSafety>;
+	passwordRecoveryAvailable?: boolean;
 	reservedEmail?(email: string): boolean;
 	blockCreation(
 		client: PoolClient,
@@ -308,13 +311,54 @@ export function createOwnedProjectAdminUsers(options: {
 				))
 			)
 				return forbidden();
-			if (!(await store.lockUser(client, id)))
+			const target = await store.lockUser(client, id);
+			if (!target)
 				return accountLinkError(
 					404,
 					"NOT_FOUND",
 					"This user does not exist in the selected project.",
 				);
 			const actor = principal.user.id;
+			if (operation === "require-password-reset") {
+				if (
+					!options.passwordRecoveryAvailable ||
+					!options.policy.emailAndPasswordEnabled ||
+					options.reservedEmail?.(target.email) ||
+					!target.emailVerified ||
+					target.directoryManaged ||
+					target.directoryDisabled ||
+					target.isAnonymous ||
+					target.banned ||
+					(options.policy.mfaMode === "required" && !target.twoFactorEnabled) ||
+					!z.email().safeParse(target.email).success
+				)
+					return accountLinkError(
+						409,
+						"RECOVERY_UNAVAILABLE",
+						"A verified, active password account with configured email recovery is required.",
+					);
+				const credentials = await client.query<{ eligible: boolean }>(
+					`SELECT ("accountId"=$1 AND NULLIF(password,'') IS NOT NULL) AS eligible FROM "account" WHERE "userId"=$1 AND "providerId"='credential' LIMIT 2 FOR UPDATE`,
+					[id],
+				);
+				if (credentials.rows.length !== 1 || !credentials.rows[0].eligible)
+					return accountLinkError(
+						409,
+						"RECOVERY_UNAVAILABLE",
+						"Select an account with a single password credential.",
+					);
+				await options.revoke(client, request, id, path, actor);
+				await client.query(
+					`DELETE FROM "verification" WHERE (value=$1 AND starts_with(identifier,'reset-password:')) OR identifier=$2`,
+					[id, projectEmailOtpIdentifier("forget-password", target.email)],
+				);
+				await client.query(
+					`UPDATE "user" SET "allauthPasswordResetRequired"=TRUE,"updatedAt"=statement_timestamp() WHERE id=$1`,
+					[id],
+				);
+				await event(client, path, actor, id, "user.password-reset-required");
+				return accountLinkJson({ success: true });
+			}
 			if (operation === "revoke-user-sessions") {
 				await options.revoke(client, request, id, path, actor);
 				await event(client, path, actor, id, "session.revoked-all");

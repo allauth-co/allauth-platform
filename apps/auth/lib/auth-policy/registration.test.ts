@@ -15,6 +15,38 @@ const policy: RegistrationPolicy = {
 };
 
 describe("project registration rules", () => {
+	it("validates country codes and network masks before saving", () => {
+		const restrictions = registrationPolicySchema.parse({
+			...policy,
+			blockedCountries: ["au ", "GB"],
+			blockedNetworks: ["192.0.2.0/24", "2001:db8::/48"],
+		});
+		expect(restrictions.blockedCountries).toEqual(["AU", "GB"]);
+		for (const list of [["USA"], ["zz"], ["AU", "au"], ["1A"]]) {
+			expect(
+				registrationPolicySchema.safeParse({
+					...policy,
+					blockedCountries: list,
+				}).success,
+			).toBe(false);
+		}
+		for (const item of [
+			"10/8",
+			"1.2.3.4/33",
+			"0.0.0.0/-1",
+			"::/129",
+			"::ffff:192.0.2.1/128",
+			"fe80::1%en0/64",
+			"1.2.3.4/0/1",
+		]) {
+			expect(
+				registrationPolicySchema.safeParse({
+					...policy,
+					blockedNetworks: [item],
+				}).success,
+			).toBe(false);
+		}
+	});
 	it("preserves the legacy policy and requires email verification when controls are enabled", () => {
 		expect(authPolicySchema.parse(defaultAuthPolicy)).toEqual(
 			defaultAuthPolicy,

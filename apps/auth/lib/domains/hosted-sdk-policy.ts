@@ -367,6 +367,7 @@ export function hostedSdkViewRequest(
 }
 
 const getEndpoints = new Set([
+	"profile/emails",
 	"sdk/device-accounts",
 	"agent/tasks",
 	"sdk/config",
@@ -392,6 +393,8 @@ const getEndpoints = new Set([
 	"passkey/generate-register-options",
 ]);
 const postEndpoints = new Set([
+	"profile/emails/request",
+	"profile/emails/verify",
 	"sdk/device-accounts/switch",
 	"sdk/device-accounts/remove",
 	"registration/accept",
@@ -400,6 +403,8 @@ const postEndpoints = new Set([
 	"agent/tasks/revoke",
 	"phone-number/status",
 	"phone-number/send-otp",
+	"phone-number/confirm-sign-up",
+	"sign-up/phone-number",
 	"phone-number/verify",
 	"phone-number/remove",
 	"sign-in/phone-number",
@@ -467,6 +472,15 @@ const postEndpoints = new Set([
 	"two-factor/generate-backup-codes",
 	"two-factor/verify-totp",
 	"two-factor/verify-backup-code",
+	"session-tasks/status",
+	"session-tasks/select-organization",
+	"session-tasks/start-mfa",
+	"session-tasks/verify-mfa",
+	"session-tasks/verify-sms",
+	"session-tasks/cancel",
+	"session/devices",
+	"session/reverify",
+	"session/forget-device",
 ]);
 
 /** Keep the browser transport limited to endpoints used by the hosted SDK views. */

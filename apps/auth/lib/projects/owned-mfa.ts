@@ -15,7 +15,10 @@ import type { LegacyMfaKeys } from "./legacy-mfa-record";
 import { openLegacyMfaRecord } from "./legacy-mfa-record";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
 import { verifyOwnedMfaTotp } from "./owned-mfa-enrollment-totp";
-import { createProjectEngineStore } from "./owned-project-engine-store";
+import {
+	createProjectEngineStore,
+	resumeAuthAttempt,
+} from "./owned-project-engine-store";
 import { consumeProjectRecoveryCode } from "./recovery-code-store";
 import { checkedProjectSchema } from "./validation";
 
@@ -162,7 +165,7 @@ export function createOwnedPendingMfa(options: {
 		const identifier = `2fa-${randomBytes(15).toString("base64url")}`;
 		await client.query(
 			`INSERT INTO "${schema}"."verification" (id, identifier, value, "expiresAt")
-			VALUES ($1, $2, $3, statement_timestamp() + $6::int * interval '1 second'),
+			VALUES (COALESCE(NULLIF(current_setting('allauth.auth_attempt_id',true),''), $1), $2, $3, statement_timestamp() + $6::int * interval '1 second'),
 			       ($4, $5, '0', statement_timestamp() + $6::int * interval '1 second')`,
 			[
 				randomUUID(),
@@ -197,6 +200,66 @@ export function createOwnedPendingMfa(options: {
 		return signedCookie(trustCookie, `${token}!${identifier}`, trustAge);
 	}
 
+	/** Resolve a signed MFA trust cookie for one account, without renewing or consuming it. */
+	function trustedDeviceIdentifier(userId: string, headers: Headers) {
+		const value = readLegacySessionCookie(headers, trustCookie, signingSecret);
+		const match = value && trustValuePattern.exec(value);
+		if (!match) return null;
+		const token = match[1]!;
+		const identifier = match[2]!;
+		const encoder = new TextEncoder();
+		if (
+			!timingSafeEqual(
+				encoder.encode(token),
+				encoder.encode(trustedDeviceToken(userId, identifier)),
+			)
+		)
+			return null;
+
+		return identifier;
+	}
+
+	async function recordFactorFailure(client: PoolClient, factorId: string) {
+		await client.query(
+			`UPDATE "${schema}"."twoFactor"
+						SET "failedVerificationCount" = CASE WHEN "lockedUntil" <= statement_timestamp()
+							THEN 1 ELSE COALESCE("failedVerificationCount", 0) + 1 END,
+						"lockedUntil" = CASE WHEN "lockedUntil" <= statement_timestamp() THEN NULL
+							WHEN COALESCE("failedVerificationCount", 0) + 1 >= $2
+							THEN statement_timestamp() + $3::int * interval '1 second' ELSE NULL END
+						WHERE id = $1`,
+			[factorId, accountBudget, lockoutSeconds],
+		);
+	}
+	async function recordFactorSuccess(
+		client: PoolClient,
+		factorId: string,
+		totp: boolean,
+	) {
+		await client.query(
+			`UPDATE "${schema}"."twoFactor" SET "failedVerificationCount" = 0, "lockedUntil" = NULL,
+						verified = CASE WHEN $2 THEN TRUE ELSE verified END WHERE id = $1`,
+			[factorId, totp],
+		);
+	}
+
+	/** Reuse the account lockout budget for step-up without issuing a new session or MFA trust cookie. */
+	async function reverifyTotp(
+		client: PoolClient,
+		userId: string,
+		code: string,
+	) {
+		const enrolled = await factor(client, userId);
+		if (!enrolled) return false;
+		if (enrolled.locked) return false;
+		if (!verifyOwnedMfaTotp(openLegacyMfaRecord(enrolled.secret, keys), code)) {
+			await recordFactorFailure(client, enrolled.id);
+			return false;
+		}
+		await recordFactorSuccess(client, enrolled.id, true);
+		return true;
+	}
+
 	/** Rotate a legacy trusted device inside the same transaction as primary sign-in. */
 	async function rotateTrustedDevice(
 		client: PoolClient,
@@ -212,19 +275,8 @@ export function createOwnedPendingMfa(options: {
 			);
 		if (!present) return { trusted: false, setCookie: null };
 		const invalid = { trusted: false, setCookie: expire(trustCookie) };
-		const value = readLegacySessionCookie(headers, trustCookie, signingSecret);
-		const match = value && trustValuePattern.exec(value);
-		if (!match) return invalid;
-		const token = match[1]!;
-		const identifier = match[2]!;
-		const encoder = new TextEncoder();
-		if (
-			!timingSafeEqual(
-				encoder.encode(token),
-				encoder.encode(trustedDeviceToken(userId, identifier)),
-			)
-		)
-			return invalid;
+		const identifier = trustedDeviceIdentifier(userId, headers);
+		if (!identifier) return invalid;
 		if (!(await activeOwner(client, userId))) return invalid;
 		const records = await client.query<{ id: string; value: string }>(
 			`SELECT id, value FROM "${schema}"."verification" WHERE identifier = $1
@@ -343,19 +395,15 @@ export function createOwnedPendingMfa(options: {
 						`UPDATE "${schema}"."verification" SET value = $1, "updatedAt" = statement_timestamp() WHERE id = $2`,
 						[String(count + 1), counter.id],
 					);
-					await client.query(
-						`UPDATE "${schema}"."twoFactor"
-						SET "failedVerificationCount" = CASE WHEN "lockedUntil" <= statement_timestamp()
-							THEN 1 ELSE COALESCE("failedVerificationCount", 0) + 1 END,
-						"lockedUntil" = CASE WHEN "lockedUntil" <= statement_timestamp() THEN NULL
-							WHEN COALESCE("failedVerificationCount", 0) + 1 >= $2
-							THEN statement_timestamp() + $3::int * interval '1 second' ELSE NULL END
-						WHERE id = $1`,
-						[enrolled.id, accountBudget, lockoutSeconds],
-					);
-					return rejected(
-						input.method === "totp" ? "invalidTotp" : "invalidBackup",
-					);
+					await recordFactorFailure(client, enrolled.id);
+					// Associate a retry only after verifying the signed browser
+					// binding and locking a live challenge and matching owner.
+					return {
+						...rejected(
+							input.method === "totp" ? "invalidTotp" : "invalidBackup",
+						),
+						attemptId: challenge.id,
+					};
 				}
 
 				const verifyOnly = input.method === "backup" && input.disableSession;
@@ -368,14 +416,13 @@ export function createOwnedPendingMfa(options: {
 				);
 				if (deleted.rowCount !== completedIds.length)
 					throw expiredDuringAttempt;
-				await client.query(
-					`UPDATE "${schema}"."twoFactor" SET "failedVerificationCount" = 0, "lockedUntil" = NULL,
-						verified = CASE WHEN $2 THEN TRUE ELSE verified END WHERE id = $1`,
-					[enrolled.id, input.method === "totp"],
-				);
+				await recordFactorSuccess(client, enrolled.id, input.method === "totp");
 				const dontRememberMe = Boolean(
 					readLegacySessionCookie(headers, rememberCookie, signingSecret),
 				);
+				// Only the random row ID is shared. The cookie credential (identifier)
+				// never enters the audit log. Older non-UUID records remain valid.
+				await resumeAuthAttempt(client, challenge.id);
 				const session = await completeVerified(client, {
 					userId,
 					dontRememberMe,
@@ -398,5 +445,12 @@ export function createOwnedPendingMfa(options: {
 		}
 	}
 
-	return { issue, complete, rotateTrustedDevice, hasEnrolledFactor };
+	return {
+		issue,
+		complete,
+		rotateTrustedDevice,
+		hasEnrolledFactor,
+		trustedDeviceIdentifier,
+		reverifyTotp,
+	};
 }

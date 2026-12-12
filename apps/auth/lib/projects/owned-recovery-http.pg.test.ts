@@ -20,6 +20,7 @@ import { deliverPendingWebhooks } from "../control/webhooks";
 import type { EmailEnvironment } from "../email/send";
 import { createAuthOptions } from "../legacy-auth-fixture";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import type { CompleteOwnedEmailVerification } from "./owned-email-verification";
 import { createOwnedEmailVerification } from "./owned-email-verification";
 import type { OwnedProjectEmailAliases } from "./owned-project-email-aliases";
@@ -127,15 +128,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			const fixture: { container: string; DATABASE_URL: string } = JSON.parse(
 				readFileSync(fixturePath, "utf8"),
 			);
-			const url = new URL(fixture.DATABASE_URL);
-			if (
-				fixture.container !== "allauth-production-test-20261007" ||
-				url.hostname !== "127.0.0.1" ||
-				url.port !== "55445"
-			)
-				throw new Error(
-					"Recovery tests require the isolated PostgreSQL fixture.",
-				);
+			const url = projectPostgresFixture(fixture);
 			administrator = new Pool({
 				connectionString: fixture.DATABASE_URL,
 				max: 1,
