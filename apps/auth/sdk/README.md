@@ -256,3 +256,34 @@ Use `client.phone.status()` to check availability. When `phoneSignUp` is enabled
 When `smsSecondFactor` is on, hide standalone SMS sign-in. If `client.sessionTasks.status()` returns `verify-sms`, display only `suffix` and ask the user to enter their enrolled number. Call `client.phone.sendCode({ phone, purpose: "second-factor" })`, then `client.sessionTasks.verifySms({ id, code })` with its returned ID and the SMS code. Continue organisation selection or authenticator setup if requested. Keep phone numbers, verification codes and bot proofs out of logs.
 
 `SignUp` offers SMS registration after the registration gates when both public configuration and phone status enable it. `SessionTasks` handles `verify-sms`. Custom flows can use `PhoneSignUp` and `SmsFactor` after applying equivalent project controls. For headless requests, render the `field` from `useSmsChallenge(basePath)` before sending a text. Pass its `fetchOptions` as the second argument to `phone.sendCode` and call `reset()` after each attempt. Use `useRegistrationChallenge` separately for `signUp.phone` and wait for the corresponding `blocked` flag to clear before submitting.
+
+## Share a session across trusted apps
+
+To opt in, register both HTTPS origins in the same project and configure both
+server proxies with the same project secret and the following option. Leave
+the proxy mounted at `/api/allauth`.
+
+```ts
+const satellite = {
+  primaryOrigin: "https://app.example.com",
+  satelliteOrigins: ["https://reports.example.org"],
+  returnPath: "/home",
+};
+```
+
+On a signed-out satellite, offer a form that posts to
+`/api/allauth/satellite/start` from that same origin. The user must already
+have a current verified session on the primary host. The browser returns
+with a one-time code bound to an HTTP-only cookie. Exclude the transfer
+routes from caching, request logging and login redirects. All participating
+apps trust each other and use the same session. Check access on the server
+for each protected action. Revocation takes effect at the next server check.
+
+## Keep organisation context per tab
+
+Use `client.organization.forTab(organizationId)` with the ID from the current
+page. The returned object supports `profile()`, `getMemberRole()`,
+`hasPermission(permissions)`, `listMembers({ limit: 25 })`, `listTeams()`,
+`listRoles()` and `listInvitations()`. Each call supplies the ID without
+changing the session's active organisation. Check the actual resource and
+permissions on your server before processing writes.

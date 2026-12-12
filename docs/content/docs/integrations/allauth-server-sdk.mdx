@@ -130,3 +130,46 @@ const allowed = await billing.guard(
 Every supplied requirement must pass. Treat errors as unavailable access. For one provider feature use `billing.check(subject, feature)`. The browser's status display is advisory.
 
 For enabled metered providers, `billing.usage(subject, { feature, value, idempotencyKey })` reports a positive increment. Commet also supports `billing.seats(subject, event)` for an absolute quantity including zero. Both can affect charges. Reuse the same key only for an identical event. A queue acknowledgement does not confirm provider processing.
+
+## Protect an MCP server
+
+Register the exact HTTPS resource URI and link a confidential client using
+`client_secret_basic` for introspection. Allow only known OAuth client IDs,
+require user consent and request a resource-bound grant using authorization
+code with PKCE. Copy the exact issuer from discovery. For a platform issuer
+use the bare origin. For a project issuer include its auth path.
+
+```ts
+import { createAllAuthMcpResource } from "@allauth/server";
+
+const tools = createAllAuthMcpResource({
+  issuer: "https://allauth.co",
+  resource: "https://tools.example.com/mcp",
+  clientId: resourceClientId,
+  clientSecret: resourceSecret,
+  allowedClients: [registeredCallerId],
+  scopes: ["profile", "email"],
+});
+
+// Public GET /.well-known/oauth-protected-resource/mcp
+export const discovery = () => tools.metadata();
+
+export async function readProfile(request: Request) {
+  const access = await tools.authorize(request, ["profile"]);
+  if (!access.ok) return access.response;
+  return loadProfileForUser(access.subject);
+}
+```
+
+Mount discovery at `tools.metadataUrl`. For every private tool, choose the
+required scopes on the server and check access to the specific records using
+the verified subject. The helper accepts only a bearer access token in the
+Authorization header on the exact resource URL. It checks the issuer, client,
+audience, active user session, expiry and scopes with live introspection.
+Proof-bound tokens require a separate verifier. An absent or invalid grant
+returns 401. Insufficient scopes return 403 with a challenge. A service failure
+returns 503. Never forward tokens to tools or put them in logs.
+
+This helper works with existing registrations. Supply your own MCP transport,
+origin checks and tool handlers. Keep management sessions and the local
+AllAuth console MCP client separate.
