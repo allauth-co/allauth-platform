@@ -198,6 +198,7 @@ describe("verified public release history", () => {
 				.filter((release) => release.kind === "platform")
 				.map((release) => release.id),
 		).toEqual([
+			"platform-auth-and-billing-2026-12-12",
 			"platform-native-auth-2026-12-01",
 			"platform-in-app-mfa-2026-11-07",
 			"platform-support-cleanup-2026-11-06",

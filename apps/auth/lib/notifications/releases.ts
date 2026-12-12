@@ -390,6 +390,44 @@ export const sdkReleases: readonly [
 export const platformReleases: readonly PlatformRelease[] = [
 	{
 		kind: "platform",
+		id: "platform-auth-and-billing-2026-12-12",
+		slug: "platform-auth-and-billing-2026-12-12",
+		title: "More sign-in options, managed organisations and customer billing",
+		summary:
+			"AllAuth now supports SMS sign-in for enrolled accounts, registration challenges, popup sign-in and managed OpenID Connect. Applications can also manage organisation membership and offer customer subscriptions.",
+		notes: [
+			"Workspace managers can configure services separately for Development and Production. SMS and bot checks need provider configuration and an operator budget on hosted deployments. Existing sign-in methods stay available.",
+			"Applications can create managed organisations, invite members and choose whether verified accounts may join. Server credentials must remain scoped to the intended application environment.",
+			"Connect a supported billing provider to offer checkout and customer portals for individuals and organisations. Each environment keeps its own configuration. Test checkout and cancellation in a sandbox first.",
+			"Existing SDK versions remain available. Install React 2.1.0 for the new controls, or pair the JavaScript browser client with the server TypeScript SDK. Rebuild your application after upgrading.",
+			"Self-hosted operators should back up PostgreSQL and rehearse migrations 026 through 032 before rolling out the new image. Keep the same signing and encryption keys.",
+		],
+		publishedAt: "2026-12-12T09:37:38Z",
+		dateConfidence: "known",
+		compatibility: "platform-update",
+		changelogUrl:
+			"https://allauth.co/releases/platform-auth-and-billing-2026-12-12",
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-platform/tree/5f86738d46d40da04fb003cce5fdc6d30c64ee61",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-platform/blob/5f86738d46d40da04fb003cce5fdc6d30c64ee61/docs/SELF_HOSTING.md",
+		announce: true,
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"The feature source was published at 5f86738d46d40da04fb003cce5fdc6d30c64ee61 on 2026-12-12T09:37:38Z. The installation guide describes provider settings and migration requirements. Provider availability depends on each environment.",
+				files: [
+					"docs/SELF_HOSTING.md",
+					"docs/content/docs/integrations/allauth-managed-services.mdx",
+					"docs/content/docs/integrations/allauth-tenant-billing.mdx",
+					"docs/content/docs/integrations/allauth-managed-organizations.mdx",
+				],
+			},
+		],
+	},
+	{
+		kind: "platform",
 		id: "platform-native-auth-2026-12-01",
 		slug: "platform-native-auth-2026-12-01",
 		title: "AllAuth now runs its own authentication engine",
