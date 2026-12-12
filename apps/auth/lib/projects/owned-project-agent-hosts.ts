@@ -22,7 +22,7 @@ import {
 	agentDiscoveryPath,
 	agentGrantCapabilityPath,
 	denyOwnedAgentBrowserGrant,
-	denyOwnedAgentMachineCapability,
+	handleOwnedAgentMachineCapability,
 	ownedAgentDiscovery,
 	ownedAgentMachineCapabilityPath,
 } from "./owned-project-agent-capability-policy";
@@ -89,6 +89,7 @@ import {
 	readOwnedAgentSession,
 } from "./owned-project-agent-session";
 import { readOwnedAgentStatus } from "./owned-project-agent-status";
+import { decideAgentTask, reviewAgentTasks } from "./owned-project-agent-tasks";
 import type { createProjectEngineStore } from "./owned-project-engine-store";
 import { admitOwnedProjectNativeRoute } from "./owned-project-native-admission";
 
@@ -127,7 +128,7 @@ type BrowserHosts = {
 		client: PoolClient,
 		request: Request,
 		mode: "read" | "write" | "fresh",
-	): Promise<string | null>;
+	): Promise<{ userId: string; sessionId: string } | null>;
 };
 
 const columns = `id,name,"defaultCapabilities",status,"activatedAt","expiresAt","lastUsedAt","createdAt","updatedAt"`;
@@ -320,6 +321,10 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 			request.method === "POST" && path === agentGrantCapabilityPath;
 		const decision =
 			request.method === "POST" && path === "/agent/approve-capability";
+		const taskRead = request.method === "GET" && path === "/agent/tasks";
+		const taskWrite =
+			request.method === "POST" &&
+			(path === "/agent/tasks/decide" || path === "/agent/tasks/revoke");
 		const pending = request.method === "GET" && path === "/agent/ciba/pending";
 		const status = request.method === "GET" && path === "/agent/status";
 		const session = request.method === "GET" && path === agentSessionPath;
@@ -353,6 +358,7 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 		const hostSwitch =
 			request.method === "POST" && path === agentHostAccountSwitchPath;
 		const write =
+			taskWrite ||
 			decision ||
 			browserAgentWrite ||
 			capabilityGrant ||
@@ -366,6 +372,7 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 			request.method === "GET" &&
 			(path === "/host/get" || path === "/host/list");
 		if (
+			!taskRead &&
 			!write &&
 			!read &&
 			!enroll &&
@@ -413,7 +420,7 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 		if (machineCapability) {
 			const body = await options.readBody(request);
 			return options.store.transaction((client) =>
-				denyOwnedAgentMachineCapability(
+				handleOwnedAgentMachineCapability(
 					client,
 					request,
 					machineCapability,
@@ -546,12 +553,16 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 		if (browserUpdate instanceof Response) return browserUpdate;
 		if (browserGrantRevoke instanceof Response) return browserGrantRevoke;
 		return options.store.transaction(async (client) => {
-			const userId = await options.authorizeBrowser(
+			const session = await options.authorizeBrowser(
 				client,
 				request,
-				browserAgentWrite ? "write" : write ? "fresh" : "read",
+				browserAgentWrite || path === "/agent/tasks/revoke"
+					? "write"
+					: write
+						? "fresh"
+						: "read",
 			);
-			if (!userId) {
+			if (!session) {
 				if (agentRevoke)
 					return json(
 						{ error: "unauthorized", message: "Authentication required" },
@@ -563,6 +574,16 @@ export function createOwnedProjectAgentHosts(options: BrowserHosts) {
 						)
 					: json({ code: "UNAUTHORIZED", message: "Unauthorized" }, 401);
 			}
+			const { userId, sessionId } = session;
+			if (taskRead) return reviewAgentTasks(client, userId);
+			if (taskWrite)
+				return decideAgentTask(
+					client,
+					userId,
+					sessionId,
+					body,
+					path === "/agent/tasks/revoke",
+				);
 			if (browserQuery)
 				return readOwnedBrowserAgent(client, userId, browserQuery);
 			if (browserRevoke)

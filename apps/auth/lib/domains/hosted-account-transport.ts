@@ -2,6 +2,9 @@ import { authError } from "@/sdk/helpers";
 import { hostedSdkBasePath } from "./hosted-sdk-policy";
 
 type AccountEndpoint =
+	| "agent/tasks"
+	| "agent/tasks/decide"
+	| "agent/tasks/revoke"
 	| "update-user"
 	| "api-key/list"
 	| "api-key/create"

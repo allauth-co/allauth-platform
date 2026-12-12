@@ -1,29 +1,38 @@
 import type { PoolClient } from "pg";
 import * as z from "zod";
 import { hasRemoteAgentKeys } from "../features/helpers";
+import { isTaskScope } from "./agent-task-scopes";
 import { lockBrowserOwnedAgent } from "./owned-project-agent-browser";
 import {
-	agentHostJSON as json,
 	invalidAgentBody,
+	agentHostJSON as json,
 } from "./owned-project-agent-enrollment";
 import {
 	agentMachineAudience,
-	agentMachineProblem as problem,
 	authorizeOwnedAgentHostRead,
 	decodeAgentMachineJWT,
 	invalidAgentJWT,
+	agentMachineProblem as problem,
 } from "./owned-project-agent-machine";
 import { ownedAgentCapabilityItem } from "./owned-project-agent-registration";
 import {
 	authorizeOwnedActiveAgent,
 	refreshOwnedAgentHeartbeat,
 } from "./owned-project-agent-status";
+import {
+	createAgentTask,
+	executeAgentTask,
+	readAgentTask,
+	taskProofMatches,
+	taskRequest,
+} from "./owned-project-agent-tasks";
 
 export const agentDiscoveryPath = "/agent-configuration";
 export const agentGrantCapabilityPath = "/agent/grant-capability";
 const requestPath = "/agent/request-capability";
 const executePath = "/capability/execute";
 const batchPath = "/capability/batch-execute";
+const taskStatusPath = "/agent/tasks/status";
 
 const capabilities = z.array(ownedAgentCapabilityItem).min(1);
 const requestInput = z.object({
@@ -49,6 +58,7 @@ const batchInput = z.object({
 		.max(50),
 });
 const machineInputs = {
+	[taskStatusPath]: z.strictObject({ task_id: z.uuid() }),
 	[requestPath]: requestInput,
 	[executePath]: executeInput,
 	[batchPath]: batchInput,
@@ -89,7 +99,10 @@ export function ownedAgentDiscovery(request: Request) {
 }
 
 export function ownedAgentMachineCapabilityPath(path: string) {
-	return path === requestPath || path === executePath || path === batchPath
+	return path === requestPath ||
+		path === executePath ||
+		path === batchPath ||
+		path === taskStatusPath
 		? path
 		: undefined;
 }
@@ -118,8 +131,8 @@ function remoteKeysUnavailable() {
 	);
 }
 
-/** Apply the configured empty capability catalog after verifying the active agent. */
-export async function denyOwnedAgentMachineCapability(
+/** Only request-bound task proofs may perform a delegated read. Ambient grants remain disabled. */
+export async function handleOwnedAgentMachineCapability(
 	client: PoolClient,
 	request: Request,
 	path: keyof typeof machineInputs,
@@ -161,6 +174,58 @@ export async function denyOwnedAgentMachineCapability(
 			url.origin,
 		);
 		if (heartbeat instanceof Response) return heartbeat;
+		const task = path === requestPath ? taskRequest(body) : null;
+		const action =
+			path === executePath &&
+			body &&
+			typeof body === "object" &&
+			"capability" in body &&
+			isTaskScope(body.capability)
+				? body.capability
+				: null;
+		if (task || action || path === taskStatusPath) {
+			if (
+				!taskProofMatches(request, path, body, decoded.claims, heartbeat.hostId)
+			)
+				return invalidAgentJWT(url.origin);
+			const requested = task?.capabilities ?? (action ? [action] : []);
+			const allowed = principal.capabilities;
+			if (
+				heartbeat.userId !== principal.hostUserId ||
+				(allowed !== undefined &&
+					(!Array.isArray(allowed) ||
+						requested.some((name) => !allowed.includes(name))))
+			) {
+				return problem(
+					403,
+					"task_not_authorized",
+					"The signed agent cannot use this scope.",
+				);
+			}
+			if (task) {
+				const pending = await createAgentTask(
+					client,
+					heartbeat.id,
+					principal.hostUserId,
+					task,
+				);
+				return pending
+					? json(pending)
+					: problem(
+							409,
+							"task_unavailable",
+							"An active owner and no other open task are required.",
+						);
+			}
+			if (action)
+				return executeAgentTask(
+					client,
+					heartbeat.id,
+					principal.hostUserId,
+					body,
+				);
+			return readAgentTask(client, heartbeat.id, principal.hostUserId, body);
+		}
 	}
 
 	const input = machineInputs[path].safeParse(body);

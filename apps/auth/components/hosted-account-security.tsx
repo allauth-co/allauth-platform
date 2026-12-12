@@ -25,7 +25,9 @@ import {
 	hostedSecuritySessionsKey,
 } from "./hosted-account-security-sessions";
 import { HostedAccountNavigation } from "./hosted-account-settings";
+import { HostedAgentTasks } from "./hosted-agent-tasks";
 import {
+	useAccountBasePath,
 	useAccountRequest,
 	useHostedOrganizationClient,
 } from "./hosted-organization-client";
@@ -103,6 +105,7 @@ function SecurityCards({
 	const hasPassword = Boolean(
 		accounts.data?.some((account) => account.providerId === "credential"),
 	);
+	const basePath = useAccountBasePath();
 	const providers = hostedLinkedProviders(config);
 	async function refreshSessionAndDevices() {
 		await refresh();
@@ -158,6 +161,7 @@ function SecurityCards({
 				)
 			)}
 			<HostedAccountSessions userId={user.id} />
+			{basePath !== "/api/auth" && <HostedAgentTasks userId={user.id} />}
 			<HostedSecurityPasskeys client={client} />
 			{accounts.data && !accounts.error && (
 				<HostedSecurityMfa

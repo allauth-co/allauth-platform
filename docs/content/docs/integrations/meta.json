@@ -20,6 +20,7 @@
     "allauth-managed-organizations",
     "allauth-managed-oauth",
     "allauth-managed-services",
+    "allauth-agent-tasks",
     "allauth-invitation-import",
     "allauth-commercial-plans",
     "allauth-tenant-billing",

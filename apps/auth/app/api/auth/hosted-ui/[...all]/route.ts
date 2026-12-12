@@ -72,6 +72,11 @@ async function handle(request: Request) {
 			return hostedSdkFailure(403, "A browser session is required.");
 		if (endpoint.startsWith("sso/") && request.headers.has("authorization"))
 			return hostedSdkFailure(403, "A browser session is required.");
+		if (
+			endpoint.startsWith("agent/tasks") &&
+			(binding.kind !== "accounts" || request.headers.has("authorization"))
+		)
+			return hostedSdkFailure(403, "An accounts browser session is required.");
 		if (endpoint === "sdk/tenant-billing") {
 			if (binding.kind !== "accounts" || request.headers.has("authorization"))
 				return hostedSdkFailure(

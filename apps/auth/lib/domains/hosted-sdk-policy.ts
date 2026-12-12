@@ -367,6 +367,7 @@ export function hostedSdkViewRequest(
 }
 
 const getEndpoints = new Set([
+	"agent/tasks",
 	"sdk/config",
 	"get-session",
 	"api-key/list",
@@ -390,6 +391,8 @@ const getEndpoints = new Set([
 	"passkey/generate-register-options",
 ]);
 const postEndpoints = new Set([
+	"agent/tasks/decide",
+	"agent/tasks/revoke",
 	"phone-number/status",
 	"phone-number/send-otp",
 	"phone-number/verify",

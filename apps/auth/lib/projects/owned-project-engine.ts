@@ -2484,7 +2484,8 @@ export function createOwnedProjectEngine(
 			async authorizeBrowser(client, request, mode) {
 				const current = await currentSession(request.headers, client);
 				if (!current) return null;
-				if (mode === "read") return current.user.id;
+				if (mode === "read")
+					return { userId: current.user.id, sessionId: current.session.id };
 				const fresh = mode === "fresh";
 				if (fresh && !freshFeatureSession(current)) return null;
 				const user = await store.lockUser(client, current.user.id);
@@ -2496,7 +2497,7 @@ export function createOwnedProjectEngine(
 				const locked = await eligibleSession(current.token, client);
 				return locked?.user.id === user.id &&
 					(!fresh || freshFeatureSession(locked))
-					? user.id
+					? { userId: user.id, sessionId: locked.session.id }
 					: null;
 			},
 		});
