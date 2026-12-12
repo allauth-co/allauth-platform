@@ -143,12 +143,18 @@ export function publicSDKConfiguration(value: unknown) {
 		botChallenge,
 		phoneSettings,
 		tenantBilling,
+		profileEmails,
 		enterpriseSSO,
 	} = fields;
 	if (
-		[sms, botChallenge, phoneSettings, tenantBilling, enterpriseSSO].some(
-			(value) => value !== undefined && typeof value !== "boolean",
-		)
+		[
+			sms,
+			botChallenge,
+			phoneSettings,
+			tenantBilling,
+			enterpriseSSO,
+			profileEmails,
+		].some((value) => value !== undefined && typeof value !== "boolean")
 	)
 		throw new Error("Sign-in options could not be loaded.");
 	if (
@@ -231,6 +237,7 @@ export function publicSDKConfiguration(value: unknown) {
 				: { registration: publicRegistration(fields.registration) }),
 			...(typeof enterpriseSSO === "boolean" ? { enterpriseSSO } : {}),
 			...(tenantBilling === true ? { tenantBilling } : {}),
+			...(profileEmails === true ? { profileEmails } : {}),
 			...(phoneSettings === true ? { phoneSettings } : {}),
 			...(sms === true ? { sms } : {}),
 			...(botChallenge === true ? { botChallenge } : {}),

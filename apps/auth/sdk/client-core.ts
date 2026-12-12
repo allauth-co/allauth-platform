@@ -124,11 +124,63 @@ type ReadStore = <T>(
 ) => T;
 type Status = { status: boolean };
 type Redirect = { url?: string; redirect?: boolean };
-type Authentication = Redirect & {
-	user?: AllAuthUser;
-	twoFactorRedirect?: boolean;
-	twoFactorMethods?: string[];
+/** The two kinds of pending sign-in. Neither represents an authenticated session. */
+export type AllAuthSessionTaskName = "select-organization" | "enroll-mfa";
+/** Read-only status returned by the project while its HTTP-only task cookie is active. */
+export type AllAuthSessionTask =
+	| {
+			sessionTaskRedirect: true;
+			task: "select-organization";
+			organizations: { id: string; name: string }[];
+			hasMore: boolean;
+	  }
+	| {
+			sessionTaskRedirect: true;
+			task: "enroll-mfa";
+			passwordRequired: boolean;
+	  };
+/** A single display of the authenticator secret and recovery codes. Keep in memory only. */
+export type AllAuthTaskEnrollment = {
+	method: "totp";
+	totpURI: string;
+	backupCodes: string[];
 };
+/** Verified contacts are separate from the current primary sign-in address. */
+export type AllAuthProfileEmails = {
+	primary: string;
+	addresses: { id: string; email: string; verifiedAt: string }[];
+	canPromote: boolean;
+};
+/** Start a session-bound profile change. A promotion needs both mailbox codes. */
+export type AllAuthProfileEmailRequest =
+	| { action: "add"; email: string }
+	| { action: "promote" | "remove"; id: string };
+/** A remembered browser, distinct from the active session. */
+export type AllAuthTrustedDevice = {
+	id: string;
+	kind: "recognized" | "mfa";
+	current: boolean;
+	createdAt: string;
+	lastSeenAt: string | null;
+	expiresAt: string;
+};
+/** Page of device registrations and the account's supported reverification method. */
+export type AllAuthDeviceSecurity = {
+	devices: AllAuthTrustedDevice[];
+	hasMore: boolean;
+	reverification: {
+		fresh: boolean;
+		seconds: number;
+		method: "password" | "password-totp" | "sign-in";
+	};
+};
+type Pending = { sessionTaskRedirect?: boolean; task?: AllAuthSessionTaskName };
+type Authentication = Redirect &
+	Pending & {
+		user?: AllAuthUser;
+		twoFactorRedirect?: boolean;
+		twoFactorMethods?: string[];
+	};
 type SocialInput = {
 	provider: string;
 	callbackURL?: string;
@@ -221,6 +273,7 @@ export interface AllAuthDeviceAccount {
 }
 
 const sessionActions = new Set([
+	"profile/emails/verify",
 	"sign-out",
 	"update-user",
 	"sign-up/email",
@@ -254,6 +307,8 @@ const organizationListActions = new Set([
 	"organization/accept-invitation",
 ]);
 const identityActions = new Set([
+	"session-tasks/select-organization",
+	"session-tasks/verify-mfa",
 	"sdk/device-accounts/switch",
 	"sign-in/phone-number",
 	"sign-in/email",
@@ -276,6 +331,66 @@ function record(value: unknown): Record<string, unknown> | null {
 	return value && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: null;
+}
+
+// Never accept a redirect, a mismatched user or an out-of-sequence result as a completed task.
+function validTaskResult(
+	endpoint: string,
+	data: Record<string, unknown> | null,
+) {
+	if (!data || data.redirect || data.twoFactorRedirect) return false;
+	if (data.sessionTaskRedirect === true) {
+		if (data.session || data.user || data.cancelled) return false;
+		if (
+			endpoint === "session-tasks/status" &&
+			data.task === "select-organization"
+		)
+			return (
+				Array.isArray(data.organizations) &&
+				data.organizations.every(
+					(item) =>
+						typeof item?.id === "string" && typeof item?.name === "string",
+				) &&
+				typeof data.hasMore === "boolean"
+			);
+		return (
+			(endpoint === "session-tasks/status" ||
+				endpoint === "session-tasks/select-organization") &&
+			data.task === "enroll-mfa" &&
+			typeof data.passwordRequired === "boolean"
+		);
+	}
+	if (data.cancelled)
+		return (
+			endpoint === "session-tasks/cancel" &&
+			data.cancelled === true &&
+			!data.session &&
+			!data.user
+		);
+	if (endpoint === "session-tasks/start-mfa")
+		return (
+			!data.session &&
+			!data.user &&
+			data.method === "totp" &&
+			typeof data.totpURI === "string" &&
+			data.totpURI.startsWith("otpauth://totp/") &&
+			Array.isArray(data.backupCodes) &&
+			data.backupCodes.length > 0 &&
+			data.backupCodes.every(
+				(value) => typeof value === "string" && value.length > 0,
+			)
+		);
+	const session = record(data.session),
+		user = record(data.user);
+	return (
+		(endpoint === "session-tasks/verify-mfa" ||
+			endpoint === "session-tasks/select-organization") &&
+		typeof session?.id === "string" &&
+		!!session.id &&
+		typeof user?.id === "string" &&
+		!!user.id &&
+		user.id === session.userId
+	);
 }
 
 function requestFailure(aborted: boolean): ClientResult<never> {
@@ -341,6 +456,7 @@ export function createBrowserClient(
 	onTwoFactorRedirect: (methods?: string[]) => void,
 	useStore: ReadStore = (_, read) => read(),
 	reactVersion?: string,
+	onSessionTaskRedirect?: (task?: AllAuthSessionTaskName) => void,
 ) {
 	const path = proxyBasePath(basePath);
 
@@ -410,7 +526,11 @@ export function createBrowserClient(
 				},
 			};
 		}
-		if (value === undefined && response.status !== 204) {
+		if (
+			(value === undefined && response.status !== 204) ||
+			(endpoint.startsWith("session-tasks/") &&
+				!validTaskResult(endpoint, fields))
+		) {
 			return {
 				data: null,
 				error: {
@@ -421,7 +541,18 @@ export function createBrowserClient(
 				},
 			};
 		}
-		if (fields?.twoFactorRedirect === true) {
+		if (fields?.sessionTaskRedirect === true) {
+			if (!endpoint.startsWith("session-tasks/")) {
+				// The server expired the previous browser session when it issued the pending proof.
+				invalidateIdentity(true);
+				broadcastSessionChange();
+				onSessionTaskRedirect?.(
+					fields.task === "select-organization" || fields.task === "enroll-mfa"
+						? fields.task
+						: undefined,
+				);
+			}
+		} else if (fields?.twoFactorRedirect === true) {
 			const methods = fields.twoFactorMethods;
 			onTwoFactorRedirect(
 				Array.isArray(methods)
@@ -819,7 +950,13 @@ export function createBrowserClient(
 		method: string,
 		data: Record<string, unknown> | null,
 	) {
-		if (data?.twoFactorRedirect === true) return;
+		if (data?.twoFactorRedirect === true || data?.sessionTaskRedirect === true)
+			return;
+		if (
+			endpoint.startsWith("session-tasks/") &&
+			(!record(data?.session)?.id || !record(data?.user)?.id)
+		)
+			return;
 		if (
 			endpoint === "organization/access-keys" ||
 			(endpoint === "organization/enrollment" && !data?.member)
@@ -855,6 +992,50 @@ export function createBrowserClient(
 	>(request);
 	return {
 		getSession,
+		/** Resume pending sign-in. Only a final session and user complete the flow. */
+		sessionTasks: {
+			status: postOptional<AllAuthSessionTask, { offset?: number }>(
+				"session-tasks/status",
+			),
+			selectOrganization: post<
+				AllAuthSessionTask | AllAuthSession,
+				{ organizationId: string }
+			>("session-tasks/select-organization"),
+			startMfa: postOptional<AllAuthTaskEnrollment, { password?: string }>(
+				"session-tasks/start-mfa",
+			),
+			verifyMfa: post<AllAuthSession, { code: string }>(
+				"session-tasks/verify-mfa",
+			),
+			cancel: postOptional<{ cancelled: true }, Record<never, never>>(
+				"session-tasks/cancel",
+			),
+		},
+		/** Manage verified secondary addresses. Successful verification can change the primary address. */
+		profileEmails: {
+			list: get<AllAuthProfileEmails>("profile/emails"),
+			request: post<{ requestId: string }, AllAuthProfileEmailRequest>(
+				"profile/emails/request",
+			),
+			verify: post<
+				AllAuthProfileEmails,
+				{ requestId: string; code: string; primaryCode?: string }
+			>("profile/emails/verify"),
+		},
+		/** Use the current browser session to manage remembered devices or verify credentials again. */
+		sessionSecurity: {
+			devices: postOptional<AllAuthDeviceSecurity, { offset?: number }>(
+				"session/devices",
+			),
+			forgetDevice: post<
+				{ forgotten: number },
+				Pick<AllAuthTrustedDevice, "id" | "kind"> | { all: true }
+			>("session/forget-device"),
+			reverify: post<
+				{ verified: true; expiresAt: string },
+				{ password: string; code?: string }
+			>("session/reverify"),
+		},
 		/** Issue a short-lived token for a configured application audience. Keep the result in memory. */
 		issueTemplateToken: post<
 			{ jwt: string; expiresAt: string },
@@ -1027,7 +1208,9 @@ export function createBrowserClient(
 			passkey: ceremonies.signInPasskey,
 		},
 		signUp: {
-			email: post<{ user: AllAuthUser }, SignupInput>("sign-up/email"),
+			email: post<{ user: AllAuthUser } & Pending, SignupInput>(
+				"sign-up/email",
+			),
 		},
 		signOut: postOptional<{ success: boolean }, Record<never, never>>(
 			"sign-out",
@@ -1088,7 +1271,7 @@ export function createBrowserClient(
 			{ email: string; callbackURL?: string }
 		>("send-verification-email"),
 		verifyEmail: get<
-			Redirect & { user: AllAuthUser | null; status: boolean },
+			Redirect & Pending & { user: AllAuthUser | null; status: boolean },
 			{ token: string; callbackURL?: string }
 		>("verify-email"),
 		emailOtp: {

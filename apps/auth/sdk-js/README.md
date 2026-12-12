@@ -61,3 +61,24 @@ Use `client.deviceAccounts.list()` to find other verified accounts on this brows
 Use `client.agentTasks.list()` to display the current owner's tasks. Render names and reasons as plain text. Explain every capability in trusted application copy. After the owner explicitly chooses, call `client.agentTasks.decide({ task_id, capabilities, action })` with the displayed list and either `"approve"` or `"deny"`. Call `client.agentTasks.revoke({ task_id })` to stop an open task. Refresh the list after each decision. Agent execution is separate and requires signed requests.
 
 Use `client.issueTemplateToken({ template: "reports" })` for a configured token template when signed in. Use the returned `jwt` only with its configured audience. Keep it in memory, discard it by `expiresAt`, and never treat it as an AllAuth session. The receiving service must verify the dedicated issuer, signature, type, expiration and audience.
+
+## Pending sign-in tasks
+
+Upgrade the signed application proxy with the browser client before enabling sign-in tasks. A successful sign-in or MFA request can return `sessionTaskRedirect: true`. The old session has been cleared. Keep the user in sign-in until the final step returns a matching session and user. Check `error` on every response. The optional `onSessionTaskRedirect` callback on `createAllAuthClient` fires when sign-in enters a pending task. It can be called without a task name following an HTTP redirect. Use `status()` to recover the current step.
+
+1. Call `client.sessionTasks.status()` after a pending result or on a same-origin sign-in callback with `challenge=session-task`. Treat the URL only as a prompt to check the pending cookie. If the task expired, restart sign-in.
+2. For `select-organization` render the supplied organisations. Use `status({ offset: 50 })` for the next page if `hasMore`. Call `selectOrganization({ organizationId })` on the same object with the selected ID. A new task may follow.
+3. For `enroll-mfa` call `startMfa({ password })` when `passwordRequired` is true, otherwise `startMfa()`. Let the user enter the `totpURI` secret in their authenticator and save the one-time `backupCodes` privately. Keep them in memory only, out of logs, third-party QR services and analytics. Call `verifyMfa({ code })` with the six-digit authenticator code.
+4. Offer `cancel()` to clear the pending sign-in. On `PASSWORD_RESET_REQUIRED` direct the user to password recovery.
+
+## Additional email addresses
+
+When profile email management is enabled, call `client.profileEmails.list()` for the primary address, verified contacts and `canPromote`. Secondary addresses are contacts only. Sign-in and account recovery use the primary. Address changes need a recent sign-in. The service rechecks eligibility when confirming a change.
+
+Use `client.profileEmails.request({ action: "add", email })` for a new address or supply the address `id` and action `"remove"` or `"promote"` for an existing contact. A request ID alone does not confirm delivery or eligibility. Call `client.profileEmails.verify({ requestId, code })` with the new address's code for addition or the primary's code for removal. For promotion, include both `code` from the proposed address and `primaryCode` from the current primary. Refresh displayed account details after confirmation.
+
+## Remembered devices and reverification
+
+Use `client.sessionSecurity.devices({ offset: 0 })` to read up to 50 recognised browsers and remembered MFA devices. Follow `hasMore` with offsets in steps of 50. Before forgetting a device, check `reverification.fresh`. A stale session requires a new sign-in for method `"sign-in"`. Otherwise use `client.sessionSecurity.reverify({ password })` and include a new six-digit `code` for `"password-totp"`. Never save credentials or proof cookies in application storage.
+
+After explicit confirmation call `client.sessionSecurity.forgetDevice({ id, kind })` or `forgetDevice({ all: true })` and refresh the list. If the server responds with `REVERIFICATION_REQUIRED`, fetch current requirements and ask the user to confirm again. Forgetting removes device recognition or MFA trust. Active sessions remain signed in.

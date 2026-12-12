@@ -86,7 +86,13 @@ export {
 import type {
 	AllAuthClient,
 	AllAuthClientError,
+	AllAuthDeviceSecurity,
 	AllAuthPermissions,
+	AllAuthProfileEmailRequest,
+	AllAuthProfileEmails,
+	AllAuthSession,
+	AllAuthSessionTask,
+	AllAuthTaskEnrollment,
 } from "./client";
 
 export type {
@@ -94,13 +100,20 @@ export type {
 	AllAuthClient,
 	AllAuthClientError,
 	AllAuthDeviceAccount,
+	AllAuthDeviceSecurity,
 	AllAuthOrganization,
 	AllAuthOrganizationMember,
 	AllAuthPermissions,
+	AllAuthProfileEmailRequest,
+	AllAuthProfileEmails,
 	AllAuthPublicMetadata,
 	AllAuthSession,
 	AllAuthSessionState,
+	AllAuthSessionTask,
+	AllAuthSessionTaskName,
+	AllAuthTaskEnrollment,
 	AllAuthTaskScope,
+	AllAuthTrustedDevice,
 	AllAuthUser,
 } from "./client";
 export type { TenantBillingScope, TenantBillingState } from "./tenant-billing";
@@ -118,6 +131,8 @@ export type AllAuthCapabilities = {
 	/** Whether the project engine can start enterprise sign-in. */
 	enterpriseSSO?: boolean;
 	tenantBilling?: boolean;
+	/** Verified secondary email contacts for opted-in projects. */
+	profileEmails?: boolean;
 	phoneSettings?: boolean;
 	sms?: boolean;
 	botChallenge?: boolean;
@@ -181,6 +196,8 @@ type AllAuthContextValue = {
 	reloadConfig: () => void;
 	challenge: boolean;
 	challengeMethods?: string[];
+	sessionTask: boolean;
+	setSessionTask: (value: boolean) => void;
 	setChallenge: (value: boolean, methods?: string[]) => void;
 };
 const AllAuthContext = createContext<AllAuthContextValue | null>(null);
@@ -199,6 +216,7 @@ export function AllAuthProvider({
 }: AllAuthProviderProps) {
 	const path = proxyBasePath(basePath);
 	const [challenge, setChallenge] = useState(false);
+	const [sessionTask, setSessionTask] = useState(false);
 	const [challengeMethods, setChallengeMethods] = useState<
 		string[] | undefined
 	>();
@@ -211,13 +229,25 @@ export function AllAuthProvider({
 	const [configVersion, setConfigVersion] = useState(0);
 	const client = useMemo(
 		() =>
-			createAllAuthClient(path, (methods) => {
-				setChallengeMethods(methods);
-				setChallenge(true);
-			}),
+			createAllAuthClient(
+				path,
+				(methods) => {
+					setSessionTask(false);
+					setChallengeMethods(methods);
+					setChallenge(true);
+				},
+				() => {
+					setChallenge(false);
+					setSessionTask(true);
+				},
+			),
 		[path],
 	);
 	useEffect(() => {
+		setSessionTask(
+			new URLSearchParams(window.location.search).get("challenge") ===
+				"session-task",
+		);
 		setChallenge(
 			["two-factor", "broker-two-factor"].includes(
 				new URLSearchParams(window.location.search).get("challenge") || "",
@@ -284,6 +314,8 @@ export function AllAuthProvider({
 		reloadConfig: () => setConfigVersion((version) => version + 1),
 		challenge,
 		challengeMethods,
+		sessionTask,
+		setSessionTask,
 		setChallenge: (value: boolean, methods?: string[]) => {
 			setChallengeMethods(methods);
 			setChallenge(value);
@@ -1244,6 +1276,7 @@ function TwoFactorChallenge({
 			if (response.error) throw response.error;
 			setCode("");
 			setChallenge(false);
+			if (response.data?.sessionTaskRedirect) return;
 			window.location.assign(appPath(afterSignInUrl));
 		} catch (error) {
 			setError(authError(error));
@@ -1458,6 +1491,7 @@ function AlternativeSignIn({
 			if (result.error) throw result.error;
 			if (
 				controller.signal.aborted ||
+				result.data?.sessionTaskRedirect ||
 				result.data?.twoFactorRedirect ||
 				result.data?.redirect
 			)
@@ -1603,7 +1637,8 @@ export function SignIn({
 		if (
 			data &&
 			typeof data === "object" &&
-			(("twoFactorRedirect" in data && data.twoFactorRedirect) ||
+			(("sessionTaskRedirect" in data && data.sessionTaskRedirect) ||
+				("twoFactorRedirect" in data && data.twoFactorRedirect) ||
 				("redirect" in data &&
 					data.redirect === true &&
 					"url" in data &&
@@ -1640,7 +1675,17 @@ export function SignIn({
 			setPassword("");
 			finishSignIn(response.data);
 		} catch (error) {
-			setError(authError(error));
+			if (
+				error &&
+				typeof error === "object" &&
+				"code" in error &&
+				error.code === "PASSWORD_RESET_REQUIRED"
+			) {
+				setPassword("");
+				setError(
+					"Reset your password before signing in. Use the password recovery option for this account.",
+				);
+			} else setError(authError(error));
 		} finally {
 			setBusy(false);
 		}
@@ -1714,7 +1759,9 @@ export function SignIn({
 			style={authCardStyle(style, publicBranding)}
 			aria-label="Sign in"
 		>
-			{challenge ? (
+			{context.sessionTask ? (
+				<SessionTasks afterSignInUrl={targetPath} />
+			) : challenge ? (
 				<TwoFactorChallenge afterSignInUrl={targetPath} logo={logo} />
 			) : (
 				<>
@@ -1795,7 +1842,9 @@ export function SignIn({
 									<PhoneSignIn
 										basePath={context.basePath}
 										complete={(result) => {
-											if (result.twoFactorRedirect)
+											if (result.sessionTaskRedirect)
+												context.setSessionTask(true);
+											else if (result.twoFactorRedirect)
 												context.setChallenge(true, result.twoFactorMethods);
 											else finishSignIn(result);
 										}}
@@ -1938,7 +1987,21 @@ export type SignUpProps = AuthAppearance &
 
 /** Apply the current project's registration settings before offering any new-account method. */
 export function SignUp(props: SignUpProps) {
-	const { capabilities, basePath } = useAllAuth();
+	const { capabilities, basePath, sessionTask, afterSignUpUrl } = useAllAuth();
+	const { targetPath } = useAuthReturnTo(
+		props.afterSignUpUrl,
+		afterSignUpUrl,
+		basePath,
+	);
+	if (sessionTask)
+		return (
+			<section
+				className={`allauth allauth-card allauth-auth-card ${props.className ?? ""}`}
+				style={props.style}
+			>
+				<SessionTasks afterSignInUrl={targetPath} />
+			</section>
+		);
 	if (
 		capabilities?.registration === undefined ||
 		capabilities.signUpEnabled === false
@@ -2216,6 +2279,7 @@ function SignUpForm({
 			});
 			if (response.error) throw response.error;
 			setPassword("");
+			if (response.data?.sessionTaskRedirect) return;
 			const session = await client.getSession();
 			if (session.error) throw session.error;
 			if (session.data) window.location.assign(targetPath);
@@ -3208,6 +3272,13 @@ export function UserProfile({
 						/>
 						{section !== "security" && (
 							<>
+								{context.capabilities?.profileEmails &&
+									session.data.user.emailVerified && (
+										<ProfileEmails
+											key={session.data.user.id}
+											onUpdated={onUpdated}
+										/>
+									)}
 								<ConnectedAccounts />
 								{context.capabilities?.tenantBilling && (
 									<TenantBillingPanel
@@ -3738,3 +3809,842 @@ export function OrganizationSwitcher({
 
 export { createTenantBillingClient } from "./tenant-billing";
 export { TenantBillingPanel };
+
+type SignInStep = AllAuthSessionTask | AllAuthTaskEnrollment;
+type TaskAnswer = SignInStep | AllAuthSession | { cancelled: true };
+
+function manualSetupKey(value: string) {
+	try {
+		const url = new URL(value);
+		if (
+			url.protocol !== "otpauth:" ||
+			url.host !== "totp" ||
+			url.username ||
+			url.password
+		)
+			return;
+		const key = url.searchParams.get("secret");
+		if (key && /^[A-Z2-7]{8,256}={0,6}$/i.test(key)) return key;
+	} catch {
+		return;
+	}
+}
+
+/** Resume the current browser's pending sign-in. A pending task does not create a session. */
+export function SessionTasks({
+	afterSignInUrl,
+}: {
+	afterSignInUrl?: string;
+} = {}) {
+	const {
+		client,
+		basePath,
+		afterSignInUrl: fallback,
+		signInUrl,
+	} = useAllAuth();
+	const { targetPath } = useAuthReturnTo(afterSignInUrl, fallback, basePath);
+	const restart = withAuthReturnTo(signInUrl, targetPath);
+	const [step, setStep] = useState<SignInStep>();
+	const [offset, setOffset] = useState(0);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [password, setPassword] = useState("");
+	const [saved, setSaved] = useState(false);
+	const [code, setCode] = useState("");
+	const active = useRef<AbortController | null>(null);
+	const id = useId();
+	const run = useCallback(
+		async (
+			operation: (signal: AbortSignal) => Promise<{
+				data: TaskAnswer | null;
+				error: AllAuthClientError | null;
+			}>,
+			page?: number,
+		) => {
+			if (active.current) return;
+			const controller = new AbortController();
+			active.current = controller;
+			setBusy(true);
+			setError("");
+			try {
+				const { data, error } = await operation(controller.signal);
+				if (controller.signal.aborted) return;
+				if (error) {
+					if (
+						error.code === "SESSION_TASK_EXPIRED" ||
+						error.code === "PASSWORD_RESET_REQUIRED"
+					)
+						setStep(undefined);
+					throw error;
+				}
+				if (!data) throw new Error("Sign-in could not be confirmed.");
+				if ("cancelled" in data && data.cancelled === true) {
+					setStep(undefined);
+					window.location.assign(restart);
+					return;
+				}
+				if (
+					"session" in data &&
+					data.session?.id &&
+					data.user?.id &&
+					data.session.userId === data.user.id
+				) {
+					setStep(undefined);
+					window.location.assign(targetPath);
+					return;
+				}
+				if ("task" in data && data.sessionTaskRedirect === true) {
+					if (
+						data.task === "select-organization" &&
+						Array.isArray(data.organizations) &&
+						data.organizations.every(
+							(item) =>
+								typeof item?.id === "string" && typeof item?.name === "string",
+						) &&
+						typeof data.hasMore === "boolean"
+					) {
+						setOffset(page ?? 0);
+						setStep(data);
+						return;
+					}
+					if (
+						data.task === "enroll-mfa" &&
+						typeof data.passwordRequired === "boolean"
+					) {
+						setStep(data);
+						return;
+					}
+				}
+				if (
+					"method" in data &&
+					data.method === "totp" &&
+					manualSetupKey(data.totpURI) &&
+					Array.isArray(data.backupCodes) &&
+					data.backupCodes.length &&
+					data.backupCodes.every((item) => typeof item === "string" && item)
+				) {
+					setStep(data);
+					setSaved(false);
+					return;
+				}
+				throw new Error("The next sign-in step is unavailable.");
+			} catch (error) {
+				if (!controller.signal.aborted) setError(authError(error));
+			} finally {
+				if (active.current === controller) {
+					setPassword("");
+					setCode("");
+					setBusy(false);
+					active.current = null;
+				}
+			}
+		},
+		[restart, targetPath],
+	);
+	const status = useCallback(
+		(offset = 0) =>
+			run(
+				(signal) => client.sessionTasks.status({ offset }, { signal }),
+				offset,
+			),
+		[client, run],
+	);
+	useEffect(() => {
+		void status();
+		return () => {
+			active.current?.abort();
+			active.current = null;
+		};
+	}, [status]);
+	const select = step && "task" in step && step.task === "select-organization";
+	return (
+		<div className="allauth allauth-stack" aria-label="Complete sign-in">
+			<h2>
+				{select
+					? "Choose an organisation"
+					: step
+						? "Set up an authenticator"
+						: "Complete sign-in"}
+			</h2>
+			<Notice error message={error} />
+			{!step && busy && <Loading />}
+			{!step && !busy && (
+				<a className="allauth-secondary" href={restart}>
+					Start sign-in again
+				</a>
+			)}
+			{select && (
+				<>
+					{step.organizations.map((org) => (
+						<button
+							key={org.id}
+							type="button"
+							className="allauth-secondary"
+							disabled={busy}
+							onClick={() =>
+								void run((signal) =>
+									client.sessionTasks.selectOrganization(
+										{ organizationId: org.id },
+										{ signal },
+									),
+								)
+							}
+						>
+							{org.name}
+						</button>
+					))}
+					{!step.organizations.length && (
+						<Notice message="No eligible organisation is available." />
+					)}
+					{(offset > 0 || step.hasMore) && (
+						<div className="allauth-row">
+							<button
+								type="button"
+								className="allauth-secondary"
+								disabled={busy || !offset}
+								onClick={() => void status(Math.max(0, offset - 50))}
+							>
+								Previous
+							</button>
+							<button
+								type="button"
+								className="allauth-secondary"
+								disabled={busy || !step.hasMore}
+								onClick={() => void status(offset + 50)}
+							>
+								Next
+							</button>
+						</div>
+					)}
+				</>
+			)}
+			{step && "task" in step && step.task === "enroll-mfa" && (
+				<form
+					className="allauth-stack"
+					onSubmit={(event) => {
+						event.preventDefault();
+						void run((signal) =>
+							client.sessionTasks.startMfa(
+								step.passwordRequired ? { password } : {},
+								{ signal },
+							),
+						);
+					}}
+				>
+					<p>
+						Have your authenticator app ready. You’ll need to save backup codes
+						before continuing.
+					</p>
+					{step.passwordRequired && (
+						<PasswordField
+							id={id + "-password"}
+							value={password}
+							onChange={setPassword}
+							autoComplete="current-password"
+							disabled={busy}
+						/>
+					)}
+					<button
+						type="submit"
+						className="allauth-primary"
+						disabled={busy || (step.passwordRequired && !password)}
+					>
+						Start setup
+					</button>
+				</form>
+			)}
+			{step && "totpURI" in step && (
+				<form
+					className="allauth-stack"
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (saved)
+							void run((signal) =>
+								client.sessionTasks.verifyMfa({ code }, { signal }),
+							);
+					}}
+				>
+					<p>
+						Add this time-based key manually in your authenticator app. Keep it
+						private.
+					</p>
+					<Field label="Manual setup key" id={id + "-key"}>
+						<input
+							id={id + "-key"}
+							value={manualSetupKey(step.totpURI)}
+							readOnly
+							autoComplete="off"
+						/>
+					</Field>
+					<p>
+						Save these one-time backup codes somewhere safe. They won’t be shown
+						again.
+					</p>
+					<pre className="allauth-backup-codes">
+						{step.backupCodes.join("\n")}
+					</pre>
+					<label>
+						<input
+							type="checkbox"
+							checked={saved}
+							disabled={busy}
+							onChange={(event) => setSaved(event.target.checked)}
+							required
+						/>{" "}
+						I saved my backup codes
+					</label>
+					<Field label="Authenticator code" id={id + "-code"}>
+						<input
+							id={id + "-code"}
+							autoComplete="one-time-code"
+							inputMode="numeric"
+							pattern="[0-9]{6}"
+							maxLength={6}
+							value={code}
+							onChange={(event) => setCode(event.target.value)}
+							required
+							disabled={busy}
+						/>
+					</Field>
+					<button
+						type="submit"
+						className="allauth-primary"
+						disabled={busy || !saved || code.length !== 6}
+					>
+						Verify and continue
+					</button>
+				</form>
+			)}
+			{step && (
+				<button
+					type="button"
+					className="allauth-back-button"
+					disabled={busy}
+					onClick={() =>
+						void run((signal) => client.sessionTasks.cancel({}, { signal }))
+					}
+				>
+					Cancel sign-in
+				</button>
+			)}
+		</div>
+	);
+}
+
+/** Manage the current user's verified secondary email addresses when enabled by their project. */
+export function ProfileEmails({
+	onUpdated,
+}: {
+	onUpdated?: () => void | Promise<void>;
+} = {}) {
+	const { client } = useAllAuth();
+	const session = client.useSession();
+	const user = session.data?.user;
+	if (!user?.emailVerified) return null;
+	return (
+		<VerifiedContacts key={user.id} client={client} onUpdated={onUpdated} />
+	);
+}
+
+function VerifiedContacts({
+	client,
+	onUpdated,
+}: {
+	client: AllAuthClient;
+	onUpdated?: () => void | Promise<void>;
+}) {
+	const [profile, setProfile] = useState<AllAuthProfileEmails>();
+	const [pending, setPending] = useState<{
+		requestId: string;
+		action: AllAuthProfileEmailRequest["action"];
+		email: string;
+	}>();
+	const [email, setEmail] = useState("");
+	const [code, setCode] = useState("");
+	const [primary, setPrimary] = useState("");
+	const [error, setError] = useState("");
+	const [busy, setBusy] = useState(false);
+	const id = useId();
+	useEffect(() => {
+		const controller = new AbortController();
+		void client.profileEmails
+			.list({ signal: controller.signal })
+			.then(({ data, error }) => {
+				if (controller.signal.aborted) return;
+				if (error || !data || !Array.isArray(data.addresses))
+					setError("Additional addresses are unavailable for this account.");
+				else setProfile(data);
+			});
+		return () => controller.abort();
+	}, [client]);
+	function reset() {
+		setPending(undefined);
+		setCode("");
+		setPrimary("");
+		setError("");
+	}
+	async function request(input: AllAuthProfileEmailRequest, target: string) {
+		if (busy) return;
+		setBusy(true);
+		reset();
+		try {
+			const { data, error } = await client.profileEmails.request(input);
+			if (error) throw error;
+			if (!data?.requestId) throw new Error("Verification could not start.");
+			setPending({
+				requestId: data.requestId,
+				action: input.action,
+				email: target,
+			});
+		} catch (error) {
+			setError(authError(error));
+		} finally {
+			setBusy(false);
+		}
+	}
+	async function verify(event: FormEvent) {
+		event.preventDefault();
+		if (!pending || busy) return;
+		setBusy(true);
+		setError("");
+		try {
+			const { data, error } = await client.profileEmails.verify({
+				requestId: pending.requestId,
+				code,
+				...(pending.action === "promote" && { primaryCode: primary }),
+			});
+			if (error) throw error;
+			if (!data || !Array.isArray(data.addresses))
+				throw new Error("Email change could not be confirmed.");
+			reset();
+			setEmail("");
+			setProfile(data);
+			await onUpdated?.();
+		} catch (error) {
+			setError(authError(error));
+		} finally {
+			setBusy(false);
+		}
+	}
+	return (
+		<section className="allauth allauth-profile-section allauth-stack">
+			<h3>Verified email addresses</h3>
+			<Notice error message={error} />
+			{!profile && !error && <Loading />}
+			{profile && (
+				<>
+					<p>{profile.primary} · Primary</p>
+					<p className="allauth-muted">
+						Only your primary address receives sign-in and password recovery
+						messages.
+					</p>
+					{profile.addresses.map((item) => (
+						<div key={item.id} className="allauth-row">
+							<span>{item.email}</span>
+							{!pending && (
+								<>
+									{profile.canPromote && (
+										<button
+											type="button"
+											className="allauth-secondary"
+											disabled={busy}
+											onClick={() =>
+												void request(
+													{ action: "promote", id: item.id },
+													item.email,
+												)
+											}
+										>
+											Make primary
+										</button>
+									)}
+									<button
+										type="button"
+										className="allauth-secondary"
+										disabled={busy}
+										onClick={() =>
+											void request(
+												{ action: "remove", id: item.id },
+												item.email,
+											)
+										}
+									>
+										Remove
+									</button>
+								</>
+							)}
+						</div>
+					))}
+					{pending ? (
+						<form className="allauth-stack" onSubmit={verify}>
+							<p>
+								{pending.action === "add"
+									? "If the address is available, check its inbox."
+									: pending.action === "remove"
+										? "Confirm removal of " + pending.email + "."
+										: "Confirm both addresses to switch your primary. Your previous primary stays on your profile."}{" "}
+								Codes expire in ten minutes.
+							</p>
+							<Field
+								label={
+									"Code for " +
+									(pending.action === "remove"
+										? profile.primary
+										: pending.email)
+								}
+								id={id + "-code"}
+							>
+								<input
+									id={id + "-code"}
+									value={code}
+									autoComplete="one-time-code"
+									inputMode="numeric"
+									pattern="[0-9]{6}"
+									maxLength={6}
+									onChange={(event) => setCode(event.target.value)}
+									required
+									disabled={busy}
+								/>
+							</Field>
+							{pending.action === "promote" && (
+								<Field
+									label={"Code for " + profile.primary}
+									id={id + "-primary"}
+								>
+									<input
+										id={id + "-primary"}
+										value={primary}
+										autoComplete="off"
+										inputMode="numeric"
+										pattern="[0-9]{6}"
+										maxLength={6}
+										onChange={(event) => setPrimary(event.target.value)}
+										required
+										disabled={busy}
+									/>
+								</Field>
+							)}
+							<button type="submit" className="allauth-primary" disabled={busy}>
+								Confirm change
+							</button>
+							<button
+								type="button"
+								className="allauth-back-button"
+								disabled={busy}
+								onClick={reset}
+							>
+								Back
+							</button>
+						</form>
+					) : (
+						profile.addresses.length < 4 && (
+							<form
+								className="allauth-stack"
+								onSubmit={(event) => {
+									event.preventDefault();
+									void request(
+										{ action: "add", email: email.trim() },
+										email.trim(),
+									);
+								}}
+							>
+								<Field label="Additional email address" id={id + "-email"}>
+									<input
+										id={id + "-email"}
+										type="email"
+										value={email}
+										onChange={(event) => setEmail(event.target.value)}
+										required
+										maxLength={320}
+										disabled={busy}
+									/>
+								</Field>
+								<button
+									type="submit"
+									className="allauth-secondary"
+									disabled={
+										busy ||
+										!email.trim() ||
+										email.trim().toLowerCase() === profile.primary.toLowerCase()
+									}
+								>
+									Send verification code
+								</button>
+							</form>
+						)
+					)}
+				</>
+			)}
+		</section>
+	);
+}
+
+/** Opt in to managing the signed-in user's remembered browsers. Requires the device security API. */
+export function TrustedDevices() {
+	const { client, signInUrl } = useAllAuth();
+	const user = client.useSession().data?.user;
+	if (!user?.emailVerified || user.isAnonymous) return null;
+	return <DeviceSecurity key={user.id} client={client} signInUrl={signInUrl} />;
+}
+
+function DeviceSecurity({
+	client,
+	signInUrl,
+}: {
+	client: AllAuthClient;
+	signInUrl: string;
+}) {
+	const [page, setPage] = useState<AllAuthDeviceSecurity>();
+	const [offset, setOffset] = useState(0);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [password, setPassword] = useState("");
+	const [code, setCode] = useState("");
+	const [confirmAll, setConfirmAll] = useState(false);
+	const active = useRef<AbortController | null>(null);
+	const id = useId();
+	type Change =
+		| { action: "reverify"; password: string; code?: string }
+		| {
+				action: "forget";
+				target: Parameters<AllAuthClient["sessionSecurity"]["forgetDevice"]>[0];
+		  };
+	const load = useCallback(
+		async (next: number, change?: Change) => {
+			if (active.current) return;
+			const controller = new AbortController();
+			const { signal } = controller;
+			active.current = controller;
+			setBusy(true);
+			setError("");
+			setConfirmAll(false);
+			try {
+				if (change) {
+					const result =
+						change.action === "forget"
+							? await client.sessionSecurity.forgetDevice(change.target, {
+									signal,
+								})
+							: await client.sessionSecurity.reverify(
+									{ password: change.password, code: change.code },
+									{ signal },
+								);
+					if (signal.aborted) return;
+					if (result.error) {
+						if (
+							!["REVERIFICATION_REQUIRED", "SIGN_IN_REQUIRED"].includes(
+								result.error.code ?? "",
+							)
+						)
+							throw result.error;
+						setError("Confirm your identity and try again.");
+					}
+				}
+				const { data, error } = await client.sessionSecurity.devices(
+					{ offset: next },
+					{ signal },
+				);
+				if (signal.aborted) return;
+				if (
+					error ||
+					!data ||
+					!Array.isArray(data.devices) ||
+					!data.reverification
+				) {
+					setPage(undefined);
+					throw error || new Error("Remembered devices are unavailable.");
+				}
+				setPage(data);
+				setOffset(next);
+			} catch (error) {
+				if (!signal.aborted) setError(authError(error));
+			} finally {
+				if (active.current === controller) {
+					setPassword("");
+					setCode("");
+					active.current = null;
+					setBusy(false);
+				}
+			}
+		},
+		[client],
+	);
+	useEffect(() => {
+		void load(0);
+		return () => {
+			active.current?.abort();
+			active.current = null;
+		};
+	}, [load]);
+	const proof = page?.reverification;
+	return (
+		<section className="allauth allauth-profile-section allauth-stack">
+			<h3>Remembered devices</h3>
+			<p>
+				Forgetting a device removes recognition or two-factor trust. Your active
+				sessions stay signed in.
+			</p>
+			<Notice error message={error} />
+			{!page && !error && <Loading />}
+			{!page && error && (
+				<button
+					type="button"
+					className="allauth-secondary"
+					disabled={busy}
+					onClick={() => void load(0)}
+				>
+					Try again
+				</button>
+			)}
+			{page && proof && (
+				<>
+					{!page.devices.length && <p>No remembered devices on this page.</p>}
+					{page.devices.length > 0 &&
+						!proof.fresh &&
+						(proof.method === "sign-in" ? (
+							<a className="allauth-secondary" href={signInUrl}>
+								Sign in again to forget devices
+							</a>
+						) : (
+							<form
+								className="allauth-stack"
+								onSubmit={(event) => {
+									event.preventDefault();
+									void load(offset, {
+										action: "reverify",
+										password,
+										...(proof.method === "password-totp" && { code }),
+									});
+								}}
+							>
+								<p>Confirm your identity before forgetting devices.</p>
+								<PasswordField
+									id={id + "-password"}
+									value={password}
+									onChange={setPassword}
+									disabled={busy}
+									autoComplete="current-password"
+									maxLength={128}
+								/>
+								{proof.method === "password-totp" && (
+									<Field id={id + "-code"} label="New authenticator code">
+										<input
+											id={id + "-code"}
+											value={code}
+											required
+											inputMode="numeric"
+											autoComplete="one-time-code"
+											pattern="[0-9]{6}"
+											maxLength={6}
+											disabled={busy}
+											onChange={(event) => setCode(event.target.value)}
+										/>
+									</Field>
+								)}
+								<button
+									type="submit"
+									className="allauth-primary"
+									disabled={
+										busy ||
+										!password ||
+										(proof.method === "password-totp" && code.length !== 6)
+									}
+								>
+									Confirm identity
+								</button>
+							</form>
+						))}
+					{page.devices.map((device) => (
+						<div key={device.kind + ":" + device.id} className="allauth-row">
+							<div>
+								<strong>
+									{device.kind === "mfa"
+										? "Two-factor trust"
+										: "Recognised device"}
+									{device.current ? " · This browser" : ""}
+								</strong>
+								<p>
+									{device.lastSeenAt
+										? "Last seen " +
+											new Date(device.lastSeenAt).toLocaleString()
+										: "Added " +
+											new Date(device.createdAt).toLocaleString()}{" "}
+									· Expires {new Date(device.expiresAt).toLocaleDateString()}
+								</p>
+							</div>
+							<button
+								type="button"
+								className="allauth-secondary"
+								disabled={busy || !proof.fresh}
+								onClick={() =>
+									void load(0, {
+										action: "forget",
+										target: { id: device.id, kind: device.kind },
+									})
+								}
+							>
+								Forget
+							</button>
+						</div>
+					))}
+					{(offset > 0 || page.hasMore) && (
+						<div className="allauth-row">
+							<button
+								type="button"
+								className="allauth-secondary"
+								disabled={busy || !offset}
+								onClick={() => void load(Math.max(0, offset - 50))}
+							>
+								Previous
+							</button>
+							<button
+								type="button"
+								className="allauth-secondary"
+								disabled={busy || !page.hasMore}
+								onClick={() => void load(offset + 50)}
+							>
+								Next
+							</button>
+						</div>
+					)}
+					{page.devices.length > 0 &&
+						(confirmAll ? (
+							<div className="allauth-stack">
+								<p>
+									Forget all devices, including this browser and devices on
+									other pages?
+								</p>
+								<button
+									type="button"
+									className="allauth-primary"
+									disabled={busy || !proof.fresh}
+									onClick={() =>
+										void load(0, { action: "forget", target: { all: true } })
+									}
+								>
+									Confirm forgetting all devices
+								</button>
+								<button
+									type="button"
+									className="allauth-secondary"
+									disabled={busy}
+									onClick={() => setConfirmAll(false)}
+								>
+									Cancel
+								</button>
+							</div>
+						) : (
+							<button
+								type="button"
+								className="allauth-secondary"
+								disabled={busy || !proof.fresh}
+								onClick={() => setConfirmAll(true)}
+							>
+								Forget all devices
+							</button>
+						))}
+				</>
+			)}
+		</section>
+	);
+}

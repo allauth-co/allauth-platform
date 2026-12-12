@@ -10,7 +10,11 @@ type Readiness = {
 	challenge: boolean;
 	siteKey: string | null;
 };
-type Completion = { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
+type Completion = {
+	twoFactorRedirect?: boolean;
+	twoFactorMethods?: string[];
+	sessionTaskRedirect?: boolean;
+};
 type Widget = {
 	render: (node: HTMLElement, options: Record<string, unknown>) => string;
 	remove: (id: string) => void;
@@ -291,7 +295,9 @@ function PhoneForm({
 					{ id, code: fields.get("code") },
 				);
 				if (complete) {
-					if (result.twoFactorRedirect === true) {
+					if (result.sessionTaskRedirect === true)
+						await complete({ sessionTaskRedirect: true });
+					else if (result.twoFactorRedirect === true) {
 						const methods = Array.isArray(result.twoFactorMethods)
 							? result.twoFactorMethods.filter(
 									(method): method is string => typeof method === "string",
