@@ -364,6 +364,21 @@ export function ConsoleSetupGuide({
 								label="Microsoft return URL"
 								value={`${selected.primaryOrigin}/api/allauth/callback/microsoft`}
 							/>
+							<p>
+								For GitLab, Twitch or a custom OpenID Connect issuer, open{" "}
+								<Link
+									className="underline"
+									href={managementHref(
+										"/admin/integrations",
+										selected.slug,
+										scope,
+									)}
+								>
+									Integrations
+								</Link>{" "}
+								and select one managed provider. Register the exact callbacks
+								shown under OAuth sign-in.
+							</p>
 							<p className="guide-note">
 								Use separate Development and Production connections. Install
 								this SDK in existing apps to receive the provider buttons
@@ -407,6 +422,17 @@ export function ConsoleSetupGuide({
 									>
 										Open users
 										<ArrowRight size={14} className="ml-2" />
+									</Link>
+								</Button>
+								<Button asChild variant="outline">
+									<Link
+										href={managementHref(
+											"/admin/plugins",
+											selected.slug,
+											scope,
+										)}
+									>
+										Check launch readiness
 									</Link>
 								</Button>
 								<Button asChild variant="outline">

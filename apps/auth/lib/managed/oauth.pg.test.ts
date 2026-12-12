@@ -8,6 +8,8 @@ import { readIssuerClient } from "../projects/owned-project-issuer-client";
 import { createOwnedProjectOAuth } from "../projects/owned-project-oauth";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { parseClientDocument, parseDiscovery } from "./oauth-documents";
+import { presetDocuments } from "./oauth-preset-fixtures";
+import { twitchIssuer } from "./oauth-presets";
 import {
 	approveDocument,
 	disableDocument,
@@ -177,7 +179,15 @@ describe.skipIf(!existsSync(marker))(
 			).toMatchObject({ disabled: true });
 		});
 
-		it("verifies signed OIDC identities with one-use state, PKCE and nonce before browser completion", async () => {
+		it.each([
+			metadata,
+			...presetDocuments,
+		])("verifies $issuer with one-use state, PKCE and nonce before browser completion", async (discovery) => {
+			const { issuer: signInIssuer } = discovery;
+			const providerMetadata = parseDiscovery(signInIssuer, discovery);
+			const twitch = signInIssuer === twitchIssuer;
+			const email = "one@" + new URL(signInIssuer).hostname;
+			const accountId = randomUUID();
 			const origin = "https://platform.example.com";
 			const complete = vi.fn(async () =>
 				Response.redirect(origin + "/done", 302),
@@ -194,7 +204,7 @@ describe.skipIf(!existsSync(marker))(
 				defaultErrorURL: origin + "/error",
 				complete,
 				allauth_oidc: {
-					metadata,
+					metadata: providerMetadata,
 					clientId: "fixture",
 					clientSecret: "fixture-client-secret",
 					version: 1,
@@ -224,6 +234,16 @@ describe.skipIf(!existsSync(marker))(
 				);
 				const data = (await result.json()) as { url: string };
 				const url = new URL(data.url);
+				expect(url.searchParams.get("scope")).toBe(
+					twitch ? "openid user:read:email" : "openid profile email",
+				);
+				expect(url.searchParams.get("claims")).toBe(
+					twitch
+						? JSON.stringify({
+								id_token: { email: null, email_verified: null },
+							})
+						: null,
+				);
 				expect(url.searchParams.get("code_challenge_method")).toBe("S256");
 				expect(url.searchParams.get("redirect_uri")).toBe(
 					origin + "/api/auth/callback/allauth_oidc",
@@ -240,26 +260,27 @@ describe.skipIf(!existsSync(marker))(
 				);
 				return { request, nonce: url.searchParams.get("nonce")! };
 			};
-			let subject = "one";
+			let subject = accountId;
 			let expectedNonce = "";
 			let verified = true;
 			transport.mockImplementation(async (request) => {
-				if (request.url === metadata.jwks_uri)
+				if (request.url === providerMetadata.jwks_uri)
 					return Response.json({ keys: [key] });
-				expect(request.url).toBe(metadata.token_endpoint);
-				expect(request.headers.get("authorization")).toMatch(/^Basic /);
-				expect(
-					new URLSearchParams(await request.text()).get("code_verifier")
-						?.length,
-				).toBeGreaterThan(42);
+				expect(request.url).toBe(providerMetadata.token_endpoint);
+				const form = new URLSearchParams(await request.text());
+				if (twitch) {
+					expect(request.headers.get("authorization")).toBeNull();
+					expect(form.get("client_secret")).toBe("fixture-client-secret");
+				} else expect(request.headers.get("authorization")).toMatch(/^Basic /);
+				expect(form.get("code_verifier")?.length).toBeGreaterThan(42);
 				const token = await new SignJWT({
 					nonce: expectedNonce,
 					email_verified: verified,
-					email: "one@example.com",
+					email,
 					name: "User",
 				})
 					.setProtectedHeader({ alg: "RS256", kid: "example" })
-					.setIssuer(issuer)
+					.setIssuer(signInIssuer)
 					.setIssuedAt()
 					.setSubject(subject)
 					.setAudience("fixture")
@@ -269,6 +290,9 @@ describe.skipIf(!existsSync(marker))(
 					id_token: token,
 					access_token: "example",
 					token_type: "bearer",
+					scope: twitch
+						? ["openid", "user:read:email"]
+						: "openid profile email",
 				});
 			});
 			const accepted = await start();
@@ -277,7 +301,7 @@ describe.skipIf(!existsSync(marker))(
 			expect(finished.headers.get("location")).toBe(body.callbackURL);
 			await oauth.callback(accepted.request, "allauth_oidc");
 			const duplicate = await start();
-			subject = "changed";
+			subject = randomUUID();
 			expectedNonce = duplicate.nonce;
 			await oauth.callback(duplicate.request, "allauth_oidc");
 			const unverified = await start();
@@ -286,8 +310,13 @@ describe.skipIf(!existsSync(marker))(
 			await oauth.callback(unverified.request, "allauth_oidc");
 			expect(complete).toHaveBeenCalledOnce();
 			expect(
-				(await database.query('SELECT "accountId" FROM public."account"')).rows,
-			).toEqual([{ accountId: "one" }]);
+				(
+					await database.query(
+						'SELECT "accountId" FROM public."account" a JOIN public."user" u ON a."userId"=u.id WHERE u.email=$1',
+						[email],
+					)
+				).rows,
+			).toEqual([{ accountId }]);
 		});
 		it("keeps signed Development preview callbacks on the selected origin", async () => {
 			const app = "https://app.example.com";

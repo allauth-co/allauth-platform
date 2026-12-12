@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { LaunchReadiness } from "@/components/console/launch-readiness";
 import { requireConsolePageScope } from "@/lib/console/page-scope";
-import { runtimeInventory } from "@/lib/features/runtime-status";
+import { runtimeOverview } from "@/lib/features/runtime-status";
 import { featureStatusLabels } from "@/lib/features/status";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ export default async function PluginsPage({
 	const { env, selected } = await requireConsolePageScope(project);
 	if (workspace !== undefined && workspace !== selected?.workspaceId)
 		redirect("/admin/workspaces");
-	const features = await runtimeInventory(env, selected);
+	const { features, checks } = await runtimeOverview(env, selected);
 	const scope = selected
 		? "?" +
 			new URLSearchParams({
@@ -39,11 +40,12 @@ export default async function PluginsPage({
 						: "AllAuth platform"}{" "}
 					· {features.length} features
 				</p>
-				<p className="mt-2 text-sm text-muted-foreground">
-					Statuses reflect saved settings and current service allowances. Test
-					external providers in Development before enabling them in Production.
-				</p>
 			</div>
+			<LaunchReadiness
+				checks={checks}
+				scope={scope}
+				environment={selected?.environment}
+			/>
 			<nav
 				className="flex flex-wrap gap-4 text-sm font-medium"
 				aria-label="Feature settings"

@@ -21,6 +21,7 @@ import {
 	parseDiscovery,
 	readOAuthDocument,
 } from "./oauth-documents";
+import { checkPresetDiscovery } from "./oauth-preset-protocol";
 import {
 	approveDocument,
 	connectionInput,
@@ -61,6 +62,7 @@ export async function resolveOAuthChange(
 			const value = await read(
 				issuer.replace(/\/$/, "") + "/.well-known/openid-configuration",
 			);
+			checkPresetDiscovery(issuer, value);
 			return { metadata: parseDiscovery(issuer, value) };
 		} catch {
 			throw httpError("BAD_REQUEST", {
