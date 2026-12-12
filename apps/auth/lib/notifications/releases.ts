@@ -606,6 +606,54 @@ export const sdkReleases: readonly [
 export const platformReleases: readonly PlatformRelease[] = [
 	{
 		kind: "platform",
+		id: "platform-session-security-2026-12-12",
+		slug: "platform-session-security-2026-12-12",
+		title: "Sign-in tasks, trusted devices and workspace reports",
+		summary:
+			"Applications can require additional sign-in steps, verify another contact address and share a session across trusted sites. Workspace managers can review sign-in attempts and share redacted reports.",
+		notes: [
+			"Use React and Next.js 2.3.0 or the JavaScript and server clients at 1.2.0 before enabling pending sign-in tasks. Test phone registration, SMS verification, authenticator setup and organisation selection in Development. Phone registration also verifies the email address.",
+			"Users can manage trusted devices and verify additional contact addresses. A secondary address does not become a sign-in method. Sharing a session across sites requires registered HTTPS origins and a signed-in primary account.",
+			"Check launch settings, configure GitLab or Twitch sign-in, limit registration by trusted network or country and send invitation or waitlist emails on request. Organisation owners can start DNS verification independently of enterprise sign-in. A manager must approve enrollment.",
+			"Review recorded sign-in attempts and retention by week. Share aggregate analytics or redacted audit events per environment. Forward redacted events through a signed webhook. Older events can lack a shared attempt ID.",
+			"Machine tokens can use a dedicated signing key through the HTTP API. Offline verification can take up to 60 seconds to reflect revocation. Opaque tokens remain the default. User templates can copy selected claims to application fields.",
+			"Stripe reporting can track subscription receipts and refunds by currency. Included seats, plan limits and invoice previews are available only in Development. Confirm any quantity changes in Stripe.",
+			"Self-hosted operators should back up PostgreSQL and rehearse the supplied migrations from 040 through 051. Allow time for email reservation backfill. Upgrade every replica before enabling controls. Resolve pending tasks and reset requirements and review the downgrade guide before rolling back.",
+		],
+		publishedAt: "2026-12-12T11:16:49Z",
+		dateConfidence: "known",
+		compatibility: "platform-update",
+		changelogUrl:
+			"https://allauth.co/releases/platform-session-security-2026-12-12",
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-platform/tree/9066334b763619fd6e4282b9be06b182cdbfd2f4",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-platform/blob/9066334b763619fd6e4282b9be06b182cdbfd2f4/docs/SELF_HOSTING.md",
+		announce: true,
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"The feature branch was published at 9066334b763619fd6e4282b9be06b182cdbfd2f4 on 2026-12-12T11:16:49Z. The linked guides describe project settings, supported clients and provider limits.",
+				files: [
+					"docs/content/docs/integrations/allauth-session-tasks.mdx",
+					"docs/content/docs/integrations/allauth-account-security.mdx",
+					"docs/content/docs/integrations/allauth-phone-verification.mdx",
+					"docs/content/docs/integrations/allauth-profile-emails.mdx",
+					"docs/content/docs/integrations/allauth-session-domains.mdx",
+					"docs/content/docs/integrations/allauth-registration.mdx",
+					"docs/content/docs/integrations/allauth-organization-enrollment.mdx",
+					"docs/content/docs/integrations/allauth-authentication-analytics.mdx",
+					"docs/content/docs/integrations/allauth-operator-reports.mdx",
+					"docs/content/docs/integrations/allauth-machine-identities.mdx",
+					"docs/content/docs/integrations/allauth-jwt-templates.mdx",
+					"docs/content/docs/integrations/allauth-tenant-billing.mdx",
+				],
+			},
+		],
+	},
+	{
+		kind: "platform",
 		id: "platform-account-access-2026-12-12",
 		slug: "platform-account-access-2026-12-12",
 		title: "Registration controls, machine identities and agent approvals",
