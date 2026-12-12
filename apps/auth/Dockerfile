@@ -2,7 +2,7 @@
 # cspell:ignore tsdown
 # Build with the repository root as context:
 # docker build -f apps/auth/Dockerfile -t allauth-auth .
-FROM node:22.22.3-bookworm-slim@sha256:e21fc383b50d5347dc7a9f1cae45b8f4e2f0d39f7ade28e4eef7d2934522b752 AS build-input
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS build-input
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -34,7 +34,7 @@ FROM build-input AS rehearsal-build
 RUN cp scripts/rehearsal/project-engine-selection.ts lib/projects/project-engine-rehearsal-selection.ts
 RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm run build
 
-FROM node:22.22.3-bookworm-slim@sha256:e21fc383b50d5347dc7a9f1cae45b8f4e2f0d39f7ade28e4eef7d2934522b752 AS runtime-base
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS runtime-base
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV AUTH_RUNTIME=node
