@@ -4372,7 +4372,12 @@ export function createOwnedProjectEngine(
 			...(providerOptions?.allauth_oidc
 				? { oidcLabel: providerOptions.allauth_oidc.label }
 				: {}),
-			...(providerOptions?.oauthPopup ? { oauthPopup: true } : {}),
+			// MFA and task continuations cannot return to the popup's API endpoint.
+			...(providerOptions?.oauthPopup &&
+			policy.mfaMode !== "required" &&
+			taskPolicy === undefined
+				? { oauthPopup: true }
+				: {}),
 			google: googleProvider !== null,
 			googleProvider,
 			apple,

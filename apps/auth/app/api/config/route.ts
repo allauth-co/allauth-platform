@@ -57,7 +57,10 @@ export function GET(request: Request) {
 					...(provider.provider?.enabled
 						? { oidcLabel: provider.provider.label }
 						: {}),
-					...(provider.popup ? { oauthPopup: true } : {}),
+					// MFA continuations cannot return to the popup's API endpoint.
+					...(provider.popup && policy.mfaMode !== "required"
+						? { oauthPopup: true }
+						: {}),
 					apple: false,
 					appleProvider: null,
 					microsoftProvider: available.microsoft ? "microsoft" : null,

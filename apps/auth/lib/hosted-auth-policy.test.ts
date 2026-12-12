@@ -86,6 +86,16 @@ describe("hosted sign-in advertises the effective authentication policy", () => 
 		expect(data).toMatchObject({ oidcLabel: "Acme", oauthPopup: true });
 		expect(JSON.stringify(data)).not.toContain("private");
 	});
+	/** @see ../../../docs/content/docs/integrations/allauth-managed-oauth.mdx */
+	it("retains the platform provider but hides popup sign-in with required MFA", async () => {
+		fixture.policy.mfaMode = "required";
+		fixture.policy.requireEmailVerification = true;
+		const data = await (
+			await GET(new Request("https://allauth.co/api/config"))
+		).json();
+		expect(data).toMatchObject({ oidcLabel: "Acme" });
+		expect(data).not.toHaveProperty("oauthPopup");
+	});
 	it("exposes the applied platform policy instead of unconditional signup and password UI", async () => {
 		expect(
 			await (await GET(new Request("https://allauth.co/api/config"))).json(),
