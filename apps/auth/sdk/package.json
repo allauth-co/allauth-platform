@@ -41,6 +41,7 @@
     "invitations.ts",
     "auth-return.ts",
     "support-server.ts",
+    "satellite-server.ts",
     "support-banner.tsx",
     "broker-two-factor-server.ts"
   ],

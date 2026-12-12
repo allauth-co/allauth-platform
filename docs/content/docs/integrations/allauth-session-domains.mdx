@@ -1,0 +1,39 @@
+---
+title: Share a session between trusted apps
+description: Let a signed-in user continue to a second HTTPS origin in the same AllAuth project.
+---
+
+Use this option only for apps you operate together. Each server can act for the same user.
+Register the primary app and each satellite as exact HTTPS origins in one project. Use the
+same project ID and proxy secret on both servers. Keep that secret off the client.
+
+Pass this option to the Next.js adapter or server proxy on both hosts at the default
+`/api/allauth` path. The primary must match the project's primary origin.
+
+```ts
+const satellite = {
+  primaryOrigin: "https://app.example.com",
+  satelliteOrigins: ["https://reports.example.org"],
+  returnPath: "/home",
+};
+```
+
+Offer a normal form on the signed-out satellite page. The user needs a verified email
+and a current, fully authenticated session in the primary app. Guest and impersonated
+sessions cannot transfer. An existing satellite session cookie prevents replacement.
+
+```html
+<form method="post" action="/api/allauth/satellite/start">
+  <button type="submit">Continue with my app account</button>
+</form>
+```
+
+Allow top-level browser navigation through both proxies. Exclude these routes from caching,
+redirect middleware and request URL logs. A signed request lasts 60 seconds. The primary
+issues a one-time code valid for 45 seconds. Redemption also needs the initiating browser's
+HTTP-only verifier cookie. The server checks the original session again before redirecting
+to the fixed local return path. On failure, return to the original app and sign in again.
+
+Both hosts now use the same session. Revoking that session invalidates access on
+both sites at the next server check. A cookie on the other host can remain until
+that site clears it. Recheck access on the server for protected operations.

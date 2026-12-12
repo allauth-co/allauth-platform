@@ -32,6 +32,7 @@ const modules = {
 		"next",
 		"broker-two-factor-server",
 		"support-server",
+		"satellite-server",
 		"helpers",
 		"oauth-popup",
 		"proxy-transport",

@@ -6,10 +6,13 @@ import {
 	responseCookies,
 	signProxyRequest,
 } from "./proxy-transport";
+import type { AllAuthSatelliteOptions } from "./satellite-server";
+import { createSatelliteRoutes } from "./satellite-server";
 import type { AllAuthSupportAccessOptions } from "./support-server";
 import { createSupportRoutes } from "./support-server";
 
 export type { AllAuthBrokerTwoFactorOptions } from "./broker-two-factor-server";
+export type { AllAuthSatelliteOptions } from "./satellite-server";
 export type { AllAuthSupportAccessOptions } from "./support-server";
 
 export interface AllAuthProxyOptions {
@@ -21,6 +24,8 @@ export interface AllAuthProxyOptions {
 	brokerTwoFactor?: AllAuthBrokerTwoFactorOptions;
 	/** Enable the explicitly registered support callback and safe session restoration. */
 	supportAccess?: AllAuthSupportAccessOptions;
+	/** Explicit session handoff between trusted HTTPS origins registered to this project. */
+	satellite?: AllAuthSatelliteOptions;
 	/** Extract the IP using headers verified by your hosting provider. */
 	getClientIP?: (request: Request) => string | undefined;
 }
@@ -386,6 +391,26 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 			signal: AbortSignal.timeout(15000),
 		});
 	};
+	const satellite = options.satellite
+		? createSatelliteRoutes(
+				app,
+				options.project,
+				options.proxySecret,
+				options.satellite,
+				(request, body, cookie) => {
+					const headers = new Headers(request.headers);
+					headers.set("content-type", "application/json");
+					return send(
+						new Request(request.url, { headers }),
+						"sdk/satellite",
+						"POST",
+						new TextEncoder().encode(JSON.stringify(body)),
+						cookie,
+					);
+				},
+				cookieHeaders,
+			)
+		: null;
 	const support = options.supportAccess?.enabled
 		? createSupportRoutes({
 				project: options.project,
@@ -427,6 +452,8 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 			);
 		if (request.method === "GET" && endpoint === "popup-return")
 			return popupCompletion();
+		if (satellite && endpoint.startsWith("satellite/"))
+			return satellite(request, endpoint);
 		if (support && endpoint.startsWith("support/"))
 			return support(request, endpoint);
 		if (brokerTwoFactor && endpoint === "broker-two-factor/accept")

@@ -167,6 +167,8 @@ import { uploadProjectAvatar } from "./project-avatar-upload";
 import { createProjectRegistration } from "./registration";
 import type { Project } from "./registry";
 import { consumeProxySessionCheck } from "./session-introspection-admission";
+import type { SatelliteBinding } from "./session-satellite";
+import { satelliteSession } from "./session-satellite";
 import { projectOrigin, projectSlug } from "./validation";
 
 const passwordFields = {
@@ -246,6 +248,7 @@ interface OwnedProjectEngineOptions {
 		"projectId" | "environment" | "authorize"
 	>;
 	sdk?: {
+		satellite?: SatelliteBinding;
 		avatar?: ProjectAvatarStorage;
 		nativePasskeys?: NativePasskeyCapability;
 		personalApiKeys?: boolean;
@@ -4364,6 +4367,33 @@ export function createOwnedProjectEngine(
 		}
 		const denied = await requireRecentSignIn(request.headers, path);
 		if (denied) return denied;
+		if (path === "/sdk/satellite") {
+			if (
+				platformAuthority ||
+				!options.sdk?.satellite ||
+				!secure ||
+				options.basePath === "/api/auth" ||
+				request.method !== "POST" ||
+				url.search ||
+				!trustedRequest(request.headers, true) ||
+				!request.headers.has("allauth-proxy-signature")
+			)
+				return forbidden();
+			return satelliteSession({
+				request,
+				store,
+				binding: options.sdk.satellite,
+				ip: options.trustedIP(request),
+				body: await requestBody(request, 1024),
+				active: (client) => currentSession(request.headers, client),
+				eligible: eligibleSession,
+				attach: (headers, token) => {
+					writeCookie(headers, sessionCookie, token);
+					writeCookie(headers, rememberCookie, "true");
+					writeCookie(headers, prefix + "session_data", "", 0);
+				},
+			});
+		}
 		if (
 			reauthentication &&
 			[
