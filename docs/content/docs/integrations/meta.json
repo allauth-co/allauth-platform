@@ -20,6 +20,7 @@
     "---Backend---",
     "allauth-server-sdk",
     "allauth-service-directory",
+    "allauth-jwt-templates",
     "allauth-managed-organizations",
     "allauth-organization-enrollment",
     "allauth-machine-identities",

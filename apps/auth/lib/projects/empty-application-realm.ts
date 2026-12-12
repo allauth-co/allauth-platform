@@ -86,6 +86,7 @@ const tables = [
 	"allauthTravel",
 	"allauthRegistration",
 	"allauthRegistrationAcceptance",
+	"allauthJwtTemplateSettings",
 ];
 const triggers = [
 	"enqueueAllauthWebhookEvent",

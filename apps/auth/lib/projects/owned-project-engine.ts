@@ -28,6 +28,8 @@ import {
 	isServerTokenRequest,
 } from "../features/helpers";
 import { rememberLoginMethod } from "../features/last-login-method";
+import { issueProjectJwt } from "../jwt-templates/issue";
+import { issueInput } from "../jwt-templates/settings";
 import type { ManagedOptions } from "../managed/phone";
 import { checkChallenge, handlePhone, phonePaths } from "../managed/phone";
 import { publicServiceFlags } from "../managed/storage";
@@ -4332,6 +4334,49 @@ export function createOwnedProjectEngine(
 		if (realmAdmin) return realmAdmin;
 		const directoryResponse = await directory?.dispatch(path, request);
 		if (directoryResponse) return directoryResponse;
+		if (path === "/jwt-templates/issue") {
+			const services = options.managedServices;
+			if (
+				!services ||
+				platformAuthority ||
+				options.basePath === "/api/auth" ||
+				request.method !== "POST" ||
+				url.search ||
+				!request.headers.has("allauth-proxy-signature") ||
+				request.headers.get("allauth-proxy-origin") !==
+					request.headers.get("origin") ||
+				!trustedRequest(request.headers, true)
+			)
+				return forbidden();
+			const input = issueInput.safeParse(await requestBody(request, 512));
+			if (!input.success)
+				return failure(400, "BAD_REQUEST", "Choose a template name.");
+			return store.transaction(async (client) => {
+				const limit = await admitOwnedProjectNativeRoute(
+					client,
+					options.trustedIP(request),
+					path,
+					{ max: 30, windowMs: 60_000 },
+				);
+				if (limit) return limit;
+				const current = await currentSession(request.headers, client);
+				if (!current || !current.user.emailVerified || current.user.isAnonymous)
+					return forbidden();
+				if (
+					await security.admit(client, request, { email: current.user.email })
+				)
+					return securityBlocked();
+				const result = await issueProjectJwt(client, {
+					project: options.project,
+					services,
+					current,
+					callerOrigin: request.headers.get("origin"),
+					template: input.data.template,
+					requireMfa: policy.mfaMode === "required",
+				});
+				return result ? json(result) : forbidden();
+			});
+		}
 		if (path === "/sdk/config" && request.method === "GET") {
 			if (!trustedRequest(request.headers, false)) return forbidden();
 			return publicSDKConfiguration();
