@@ -73,6 +73,12 @@ const tables = [
 	"allauthMachineGrant",
 	"allauthMachineToken",
 	"allauthOrganizationAccessKey",
+	"allauthOrganizationDomain",
+	"allauthOrganizationExclusion",
+	"allauthOrganizationRequest",
+	"allauthOrganizationRoleSet",
+	"allauthOrganizationRoleGrant",
+	"allauthOrganizationProfile",
 	"allauthPhone",
 	"allauthPhoneChallenge",
 	"allauthDelivery",
@@ -86,6 +92,9 @@ const triggers = [
 	"allauth_avatar_guard",
 	"allauth_guard_managed_organization_write",
 	"allauth_guard_managed_organization_enterprise",
+	"allauth_clear_organization_domain",
+	"allauth_clear_organization_requests",
+	"allauth_track_organization_membership",
 ];
 
 function realm(project: Project) {

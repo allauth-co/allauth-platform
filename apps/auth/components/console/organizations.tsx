@@ -26,6 +26,7 @@ import {
 	StateMessage,
 } from "./common";
 import { useConsoleOrganizationCollection } from "./organization-collection";
+import { OrganizationPolicy } from "./organization-policy";
 import {
 	ConsoleOrganizationTeam,
 	useConsoleOrganizationMembers,
@@ -1178,6 +1179,12 @@ function OrganizationDrawer({
 									provisioning from their application’s organization settings.
 								</p>
 							</section>
+							{project && (
+								<OrganizationPolicy
+									project={project}
+									organizationId={organizationId}
+								/>
+							)}
 							<section className="console-detail-section">
 								<h3>Delete organization</h3>
 								<p className="text-xs text-muted-foreground mb-4">

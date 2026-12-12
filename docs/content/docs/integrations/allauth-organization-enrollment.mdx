@@ -1,0 +1,71 @@
+---
+title: AllAuth organization enrollment and application roles
+description: Offer membership through verified domains, review requests and assign application permissions per organization.
+---
+
+## Enable an exact domain
+
+Every project starts with domain enrollment off. In the project's **Organizations** view, choose an organization and open **Settings → Edit organization policies**. A workspace owner, workspace administrator or platform administrator can manage these settings.
+
+1. Verify the organization's domain through the existing SSO provider's DNS challenge. Each address must match a verified domain exactly. Verifying `example.com` does not cover `division.example.com`.
+2. Choose **Offer invitation** to let eligible users accept an in-app invitation. Choose **Suggest membership with review** to require an administrator's approval. One organization can claim a given domain for enrollment in each project.
+3. On the hosted account's **Organizations** page, the user chooses whether to accept, decline, request membership or withdraw a request. Enabling a domain never adds members automatically. Offers appear in the account page without sending email.
+4. Reviewers use **People → Membership requests**. The reviewer needs both `member:create` and `invitation:create` in a single organization role. Owners and administrators have these permissions by default. Applicants share their verified address when submitting a request. Approval and acceptance both create an ordinary `member`, subject to the current membership limit.
+
+Requests expire after 30 days. Changing enrollment mode clears pending requests. Removing a provider or changing its organization, domain or verification cancels the associated policy and requests. Reverify and opt in again to resume. A change to the applicant's address or loss of verification also cancels their request.
+
+Enrollment requires an active, verified, non-anonymous project session. Project security rules apply at the time of enrollment and again at approval. Impersonation, backend credentials and machine credentials cannot enroll users. The service excludes directory-managed users, organizations with active directory provisioning and [application-managed organizations](./allauth-managed-organizations). A live direct invitation takes precedence.
+
+Leaving, removal, declining an offer or rejection suppresses future domain offers for the account in that organization. Use a direct invitation to authorize a return. On upgrade, migration `036` also restores exclusions from retained successful removal events that identify both the organization and user. Earlier events without a user ID and expired audit records cannot provide that history. For existing organizations with incomplete history, use the review mode.
+
+## Configure application roles
+
+In **Edit organization policies**, expand **Define project role sets**. Save a named role set, assign it to the organization, search its members and choose an application role for each member who needs one. A role set can be shared across organizations in the same project. For example, save this set as `reports`.
+
+```json
+{
+  "analyst": { "app.reports": ["read"] },
+  "publisher": { "app.reports": ["read", "publish"] }
+}
+```
+
+Names start with a lowercase letter and use up to 48 lowercase letters, digits or hyphens. Prefix resources with `app.`. Each set supports up to 32 roles, 32 resources per role and 32 actions per resource. AllAuth reserves `owner`, `admin` and `member` for its own roles. Application roles never grant AllAuth administration privileges.
+
+Changing a role's actions takes effect across all organizations assigned that set. Removing a role clears its grants. Switching sets clears the organization's old application grants. Removing a member also removes their grant. Joining grants no application role.
+
+Use the existing `organization/has-permission` operation. Require an affirmative result in your trusted server code for each protected operation. Check built-in permissions separately. Do not rely on a browser-supplied permission result.
+
+```json
+{
+  "organizationId": "org-id",
+  "permissions": { "app.reports": ["publish"] }
+}
+```
+
+## Scope profile metadata
+
+Save **Public to verified members** and **Private to workspace administrators** as separate JSON objects, up to 4,096 UTF-8 bytes each. Save replaces both objects. Use `{}` to clear one. Keep credentials out of both fields. The existing organization `metadata` field remains separate. Only the administration endpoint returns the private object.
+
+## API reference
+
+Use JSON over HTTPS. The existing authenticated project transport accepts `POST /api/projects/{slug}/auth/organization/enrollment`. Send the user's browser session with the trusted project origin. The hosted account UI uses its own verified same-origin transport. These actions require no new SDK archive. A proxy with an explicit route allowlist must support this POST path before a custom integration can call it.
+
+| Action | Other fields | Result |
+| --- | --- | --- |
+| `discover` | None | `offers` contains the matching organization's ID, name, mode and pending status. |
+| `accept`, `decline` | `organizationId` | Accept returns the new member. Decline suppresses the offer. |
+| `request`, `withdraw` | `organizationId` | Create one pending request or withdraw your own. |
+| `queue` | `organizationId`, optional `offset` | Up to 25 pending requests and a `more` flag. |
+| `review` | `organizationId`, `requestId`, `decision` | Use `approve` or `reject`. Approval returns the new member. |
+| `profile` | `organizationId` | A verified member receives `publicMetadata`, `roleSet` and their `applicationRole`. |
+
+The workspace console uses `POST /api/admin/projects/{slug}/organization-policy` with the administrator's current same-origin platform session. The maximum body size is 16 KiB.
+
+| Action | Other fields |
+| --- | --- |
+| `read` | `organizationId` and optionally `memberIds` for grants on up to 25 members. Returns domains, role sets, grants and the profile. |
+| `domain` | `organizationId`, `domain` and `mode` of `invitation`, `suggestion` or `off`. |
+| `metadata` | `organizationId`, `publicMetadata` and `privateMetadata`. |
+| `define` | Project-wide `name` and `roles` using the object shown above. |
+| `assign` | `organizationId` and `roleSet`. Use `null` to unassign. |
+| `grant` | `organizationId`, current `roleSet`, `memberId` and `role`. Use `null` for the role to revoke. |

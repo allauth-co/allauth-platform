@@ -2,6 +2,7 @@ import { authError } from "@/sdk/helpers";
 import { hostedSdkBasePath } from "./hosted-sdk-policy";
 
 type AccountEndpoint =
+	| "organization/enrollment"
 	| "update-user"
 	| "api-key/list"
 	| "api-key/create"

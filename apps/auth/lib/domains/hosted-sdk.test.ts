@@ -507,6 +507,7 @@ describe("hosted SDK transport", () => {
 			"list-roles",
 		];
 		const writes = [
+			"enrollment",
 			"check-slug",
 			"has-permission",
 			"update",
@@ -551,6 +552,7 @@ describe("hosted SDK transport", () => {
 			).status,
 		).toBe(404);
 		expect((await GET(request("organization/create-team"))).status).toBe(404);
+		expect((await GET(request("organization/enrollment"))).status).toBe(404);
 		expect(
 			(
 				await POST(
