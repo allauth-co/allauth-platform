@@ -880,6 +880,31 @@ function UserDrawer({
 									>
 										Revoke all sessions
 									</Button>
+									{project && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={
+												busy ||
+												!data.user.emailVerified ||
+												Boolean(data.user.banned || data.user.isAnonymous)
+											}
+											onClick={() => {
+												if (
+													window.confirm(
+														`Revoke all sessions for ${data.user.email} and require a password reset? They must use Forgot password to request a recovery email before signing in again.`,
+													)
+												)
+													void run(
+														() => client.admin.requirePasswordReset({ userId }),
+														"Sessions revoked. Password reset required.",
+													);
+											}}
+										>
+											Require password reset
+										</Button>
+									)}
 									<Button
 										type="button"
 										variant="outline"

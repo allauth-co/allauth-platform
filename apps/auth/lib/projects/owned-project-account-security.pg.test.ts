@@ -1,12 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { hash } from "bcryptjs";
+import { getTestInstance } from "better-auth/test";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { AccountSecurity } from "../auth-policy/policy";
+import type { AccountSecurity, AuthPolicy } from "../auth-policy/policy";
 import { defaultAuthPolicy } from "../auth-policy/policy";
+import { productionTwoFactor } from "../mfa";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { projectPostgresFixture } from "../testing/project-postgres-fixture";
+import { openLegacyMfaRecord } from "./legacy-mfa-record";
+import {
+	createOwnedProjectEmailOtpProof,
+	projectEmailOtpIdentifier,
+} from "./owned-project-email-otp-proof";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import type { ProjectSession } from "./owned-project-engine-store";
 import { createProjectEngineStore } from "./owned-project-engine-store";
@@ -67,6 +74,7 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 			"005-free-plugins",
 			"030-auth-methods",
 			"038-project-session-security",
+			"040-session-tasks",
 		]) {
 			await db.query(
 				readFileSync(
@@ -92,7 +100,11 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 		await admin?.end();
 	});
 
-	function project(accountSecurity?: AccountSecurity) {
+	function project(
+		accountSecurity?: AccountSecurity,
+		sessionTasks?: AuthPolicy["sessionTasks"],
+		extra?: Partial<Parameters<typeof createOwnedProjectEngine>[0]>,
+	) {
 		const engine = createOwnedProjectEngine({
 			database: db,
 			project: { slug, schemaName },
@@ -101,11 +113,17 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 			signingSecret: secret,
 			trustedOrigins: [],
 			trustedIP: (request) => request.headers.get("x-real-ip"),
-			policy: { ...defaultAuthPolicy, accountSecurity },
+			policy: { ...defaultAuthPolicy, accountSecurity, sessionTasks },
 			emailAliases: { [alias]: "owner" },
 			sdk: { personalApiKeys: true },
+			...extra,
 		});
-		return (path: string, body?: object, cookie = "") =>
+		return (
+			path: string,
+			body?: object,
+			cookie = "",
+			headers: Record<string, string> = {},
+		) =>
 			engine.dispatch(
 				new Request(origin + basePath + path, {
 					method: body ? "POST" : "GET",
@@ -114,11 +132,396 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 						"content-type": "application/json",
 						cookie,
 						"x-real-ip": "192.0.2." + ++address,
+						...headers,
 					},
 					body: body ? JSON.stringify(body) : undefined,
 				}),
 			);
 	}
+
+	async function setupMember() {
+		const id = randomUUID();
+		const email = id + "@example.test";
+		await db.query(
+			`INSERT INTO "user"(id,name,email,"emailVerified") VALUES ($1,'Member',$2,true)`,
+			[id, email],
+		);
+		await db.query(
+			`INSERT INTO "account"(id,"userId","accountId","providerId",password,"updatedAt") VALUES ($1,$1,$1,'credential',$2,now())`,
+			[id, await hash(password, 4)],
+		);
+		await db.query(
+			`INSERT INTO "organization"(id,name,slug,"createdAt") VALUES ($1,'Example',$1,now())`,
+			[id],
+		);
+		await db.query(
+			`INSERT INTO "member"(id,"organizationId","userId",role,"createdAt") VALUES ($1,$1,$1,'member',now())`,
+			[id],
+		);
+		return { id, credentials: { email, password } };
+	}
+
+	it("withholds a session until a live membership and authenticator enrollment both complete", async () => {
+		const { id, credentials } = await setupMember();
+		const call = project(undefined, {
+			selectOrganization: true,
+			requireMfaEnrollment: true,
+		});
+		const signed = await call("/sign-in/email", credentials);
+		expect(await signed.json()).toEqual({
+			sessionTaskRedirect: true,
+			task: "select-organization",
+		});
+		const pending = cookies(signed);
+		expect(pending).toContain(".session_task=");
+		expect(pending).not.toContain(".session_token=");
+		expect(
+			await (await call("/get-session", undefined, pending)).json(),
+		).toBeNull();
+		expect((await call("/sdk/sessions", undefined, pending)).status).toBe(401);
+		const action = (op: string, input: object = {}) =>
+			call("/session-tasks/" + op, input, pending);
+		expect(
+			(
+				await call("/session-tasks/status", {}, pending, {
+					origin: "https://untrusted.example",
+				})
+			).status,
+		).toBe(403);
+		expect(
+			(
+				await call("/session-tasks/status", {}, pending, {
+					authorization: "Bearer test",
+				})
+			).status,
+		).toBe(403);
+		expect(
+			(await call("/session-tasks/status", {}, pending + "x")).status,
+		).toBe(401);
+		expect(await (await action("status")).json()).toMatchObject({
+			organizations: [{ id, name: "Example" }],
+		});
+		expect((await action("start-mfa", { password })).status).toBe(400);
+		expect(
+			(await action("select-organization", { organizationId: "other" })).status,
+		).toBe(403);
+		expect(
+			await (
+				await action("select-organization", { organizationId: id })
+			).json(),
+		).toMatchObject({ task: "enroll-mfa", passwordRequired: true });
+		expect((await action("start-mfa", { password: "incorrect" })).status).toBe(
+			400,
+		);
+		const setup = await action("start-mfa", { password });
+		expect(await setup.json()).toMatchObject({
+			method: "totp",
+			totpURI: expect.stringContaining("otpauth://totp/"),
+			backupCodes: expect.any(Array),
+		});
+		const stored = (
+			await db.query('SELECT secret FROM "twoFactor" WHERE "userId"=$1', [id])
+		).rows[0];
+		const key = openLegacyMfaRecord(stored.secret, { secret });
+		const native = await getTestInstance(
+			{ plugins: [productionTwoFactor(origin)], logger: { disabled: true } },
+			{ disableTestUser: true },
+		);
+		const code = (await native.auth.api.generateTOTP({ body: { secret: key } }))
+			.code;
+		await db.query('DELETE FROM "member" WHERE id=$1', [id]);
+		expect((await action("verify-mfa", { code })).status).toBe(403);
+		await db.query(
+			`INSERT INTO "member"(id,"organizationId","userId",role,"createdAt") VALUES ($1,$1,$1,'member',now())`,
+			[id],
+		);
+		const results = await Promise.all([
+			action("verify-mfa", { code }),
+			action("verify-mfa", { code }),
+		]);
+		expect(results.map((result) => result.status).sort()).toEqual([200, 401]);
+		const active = cookies(results.find((result) => result.ok)!);
+		expect(active).toContain(".session_token=");
+		expect(
+			await (await call("/get-session", undefined, active)).json(),
+		).toMatchObject({
+			session: { activeOrganizationId: id },
+			user: { id, twoFactorEnabled: true },
+		});
+		expect((await action("status")).status).toBe(401);
+		expect(
+			(await call("/two-factor/disable", { password }, active)).status,
+		).toBe(403);
+		const again = await call("/sign-in/email", credentials);
+		expect(await again.json()).toMatchObject({ twoFactorRedirect: true });
+		const proved = await call(
+			"/two-factor/verify-totp",
+			{ code },
+			cookies(again),
+		);
+		expect(await proved.json()).toMatchObject({ task: "select-organization" });
+		expect(cookies(proved)).not.toContain(".session_token=");
+	});
+
+	it("cancels, replaces, expires and invalidates pending member proofs", async () => {
+		const { id, credentials } = await setupMember();
+		const call = project(undefined, { selectOrganization: true });
+		const signIn = async () =>
+			cookies(await call("/sign-in/email", credentials));
+		const choose = (token: string) =>
+			call("/session-tasks/select-organization", { organizationId: id }, token);
+		const previous = await signIn();
+		const current = await signIn();
+		expect((await choose(previous)).status).toBe(401);
+		expect((await call("/session-tasks/cancel", {}, current)).status).toBe(200);
+		expect((await choose(current)).status).toBe(401);
+		const stale = await signIn();
+		await db.query(
+			`UPDATE "allauthSessionTask" SET "expiresAt"=now()-interval '1 second' WHERE "userId"=$1`,
+			[id],
+		);
+		expect((await choose(stale)).status).toBe(401);
+		const revoked = await signIn();
+		await db.query('UPDATE "user" SET banned=true WHERE id=$1', [id]);
+		await db.query('UPDATE "user" SET banned=false WHERE id=$1', [id]);
+		expect((await choose(revoked)).status).toBe(401);
+		const verified = await choose(await signIn());
+		expect(await verified.json()).toMatchObject({
+			session: { activeOrganizationId: id },
+		});
+		expect((await call("/sign-in/email", login)).status).toBe(200);
+	});
+
+	/** @see ../../../../docs/content/docs/integrations/allauth-session-tasks.mdx */
+	it("requires verified workspace authority and configured recovery, revokes access, and clears the requirement on password reset", async () => {
+		const { id, credentials } = await setupMember();
+		await db.query(`CREATE TABLE public."user" (id text,role text,"emailVerified" boolean,banned boolean,"directoryDisabled" boolean,"isAnonymous" boolean);
+		CREATE TABLE public."session"(id text,"userId" text,"expiresAt" timestamptz,"impersonatedBy" text);
+		CREATE TABLE public."allauthWorkspace"(id text,protected boolean);
+		CREATE TABLE public."allauthProject"(id text,slug text,"schemaName" text,"workspaceId" text);
+		INSERT INTO public."user" VALUES ('admin','admin',true,false,false,false);
+		INSERT INTO public."session" VALUES ('browser','admin',now()+interval '1 hour',null);
+		INSERT INTO public."allauthWorkspace" VALUES ('space',false)`);
+		await db.query(
+			`INSERT INTO public."allauthProject" VALUES ('project',$1,$2,'space')`,
+			[slug, schemaName],
+		);
+		const adminDeletion = {
+			id: "project",
+			workspaceId: "space",
+			platformOrigin: origin,
+			readWorkspacePrincipal: async (headers: Headers) =>
+				headers.get("cookie") === "console=ok"
+					? {
+							user: {
+								id: "admin",
+								name: "Admin",
+								email: "admin@example.test",
+								emailVerified: true,
+								role: "admin",
+							},
+							session: { id: "browser", userId: "admin" },
+						}
+					: null,
+		};
+		const recovery: NonNullable<
+			Parameters<typeof createOwnedProjectEngine>[0]["recovery"]
+		> = {
+			publicLinkBaseURL: origin + basePath,
+			resetCallbackURLs: [origin + "/reset-password"],
+			verificationCallbackURLs: [origin + "/account"],
+			email: {
+				environment: {
+					EMAIL_FROM: "security@example.test",
+					EMAIL_PROVIDER: "resend",
+					RESEND_API_KEY: "re_fixture",
+				},
+			},
+			checkPasswordSafety: async () => "allowed",
+			admit: async () => ({ allowed: true, retryAfter: 0 }),
+			defer: () => {
+				throw new Error("No mail should be sent.");
+			},
+		};
+		const route = "/project-admin/require-password-reset";
+		const command = { userId: id };
+		const call = project(undefined, undefined, { adminDeletion, recovery });
+		const old = cookies(await call("/sign-in/email", credentials));
+		await db.query(
+			`INSERT INTO "verification"(id,identifier,value,"expiresAt") VALUES ('old-link',$1,$2,now()+interval '1 hour'),('old-code',$3,'fixture',now()+interval '1 hour')`,
+			[
+				"reset-password:" + "L".repeat(24),
+				id,
+				"forget-password-otp-" + credentials.email,
+			],
+		);
+		expect((await call(route, command)).status).toBe(403);
+		expect(
+			(
+				await project(undefined, undefined, { adminDeletion })(
+					route,
+					command,
+					"console=ok",
+				)
+			).status,
+		).toBe(409);
+		expect(
+			(
+				await project(undefined, undefined, {
+					adminDeletion,
+					recovery: { ...recovery, email: { environment: {} } },
+				})(route, command, "console=ok")
+			).status,
+		).toBe(409);
+		expect(() =>
+			project(undefined, undefined, {
+				adminDeletion,
+				recovery: {
+					...recovery,
+					resetCallbackURLs: ["https://elsewhere.example/reset-password"],
+				},
+			}),
+		).toThrow("Invalid authentication callback");
+		await db.query('UPDATE "user" SET "emailVerified"=false WHERE id=$1', [id]);
+		expect((await call(route, command, "console=ok")).status).toBe(409);
+		await db.query('UPDATE "user" SET "emailVerified"=true WHERE id=$1', [id]);
+		expect(
+			await (await call("/get-session", undefined, old)).json(),
+		).toMatchObject({ user: { id } });
+		const tasks = project(undefined, { selectOrganization: true });
+		const pending = cookies(await tasks("/sign-in/email", credentials));
+		expect((await call(route, command, "console=ok")).status).toBe(200);
+		expect(
+			(
+				await db.query(
+					`SELECT id FROM "verification" WHERE id IN ('old-link','old-code')`,
+				)
+			).rowCount,
+		).toBe(0);
+		expect(
+			await (await call("/get-session", undefined, old)).json(),
+		).toBeNull();
+		expect((await tasks("/session-tasks/status", {}, pending)).status).toBe(
+			401,
+		);
+		expect(
+			await (await call("/sign-in/email", credentials)).json(),
+		).toMatchObject({ code: "PASSWORD_RESET_REQUIRED" });
+		// Rehashing the existing credential must never substitute for a verified recovery.
+		await db.query('UPDATE "account" SET password=$2 WHERE "userId"=$1', [
+			id,
+			await hash(password, 4),
+		]);
+		expect(
+			await (await call("/sign-in/email", credentials)).json(),
+		).toMatchObject({ code: "PASSWORD_RESET_REQUIRED" });
+		const token = "P".repeat(24);
+		const otp = await createProjectEngineStore(db, schemaName).transaction(
+			(client) =>
+				createOwnedProjectEmailOtpProof(schemaName).issue(
+					client,
+					projectEmailOtpIdentifier("forget-password", credentials.email),
+				),
+		);
+		expect(
+			await (
+				await call("/email-otp/reset-password", {
+					email: credentials.email,
+					otp,
+					password,
+				})
+			).json(),
+		).toMatchObject({ code: "PASSWORD_REQUIREMENTS_NOT_MET" });
+		await db.query(
+			`INSERT INTO "verification"(id,identifier,value,"expiresAt") VALUES ('recovery',$1,$2,now()+interval '1 minute')`,
+			["reset-password:" + token, id],
+		);
+		expect(
+			await (
+				await call("/reset-password", { token, newPassword: password })
+			).json(),
+		).toMatchObject({ code: "PASSWORD_REQUIREMENTS_NOT_MET" });
+		expect(
+			await (await call("/sign-in/email", credentials)).json(),
+		).toMatchObject({ code: "PASSWORD_RESET_REQUIRED" });
+		expect(
+			(await call("/reset-password", { token, newPassword: password + "-new" }))
+				.status,
+		).toBe(200);
+		expect(
+			(
+				await call("/sign-in/email", {
+					...credentials,
+					password: password + "-new",
+				})
+			).status,
+		).toBe(200);
+		expect((await call(route, command, "console=ok")).status).toBe(200);
+		const fresh = await createProjectEngineStore(db, schemaName).transaction(
+			(client) =>
+				createOwnedProjectEmailOtpProof(schemaName).issue(
+					client,
+					projectEmailOtpIdentifier("forget-password", credentials.email),
+				),
+		);
+		expect(
+			(
+				await call("/email-otp/reset-password", {
+					email: credentials.email,
+					otp: fresh,
+					password: password + "-again",
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(
+				await call("/sign-in/email", {
+					...credentials,
+					password: password + "-again",
+				})
+			).status,
+		).toBe(200);
+	});
+
+	it("keeps pending MFA setup isolated by project, browser origin and attempt budget", async () => {
+		const { id, credentials } = await setupMember();
+		const policy = { requireMfaEnrollment: true };
+		const otherOrigin = "https://other.example";
+		const call = project(undefined, policy, { trustedOrigins: [otherOrigin] });
+		const pending = cookies(await call("/sign-in/email", credentials));
+		expect(
+			await (await call("/session-tasks/status", {}, pending)).json(),
+		).toMatchObject({ task: "enroll-mfa" });
+		expect(
+			(
+				await call("/session-tasks/status", {}, pending, {
+					origin: otherOrigin,
+				})
+			).status,
+		).toBe(401);
+		const otherSchema = "allauth_project_" + randomUUID().replaceAll("-", "");
+		const other = project(undefined, policy, {
+			project: { slug, schemaName: otherSchema },
+		});
+		await db.query('CREATE SCHEMA "' + otherSchema + '"');
+		await db.query(`CREATE TABLE "${otherSchema}"."allauthSessionTask" (LIKE "allauthSessionTask" INCLUDING ALL);
+			CREATE TABLE "${otherSchema}"."rateLimit" (LIKE "rateLimit" INCLUDING ALL)`);
+		expect((await other("/session-tasks/status", {}, pending)).status).toBe(
+			401,
+		);
+		for (let index = 0; index < 8; index++)
+			expect(
+				(await call("/session-tasks/verify-mfa", { code: "123456" }, pending))
+					.status,
+			).toBe(400);
+		expect(
+			(await call("/session-tasks/start-mfa", { password }, pending)).status,
+		).toBe(401);
+		expect(
+			(await db.query('SELECT id FROM "session" WHERE "userId"=$1', [id]))
+				.rowCount,
+		).toBe(0);
+	});
 
 	it("counts concurrent wrong passwords together across IPs, alias and username without revealing lock state", async () => {
 		const call = project({ passwordLockout: lockout });

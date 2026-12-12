@@ -9,7 +9,10 @@ import { authenticationEmail } from "../email/authentication";
 import type { EmailEnvironment } from "../email/send";
 import { emailConfigured, sendAuthEmail } from "../email/send";
 import type { PasswordSafety } from "./owned-password-reset";
-import { writeOwnedPasswordReset } from "./owned-password-reset";
+import {
+	repeatsRequiredPassword,
+	writeOwnedPasswordReset,
+} from "./owned-password-reset";
 import type {
 	OwnedProjectEmailAliases,
 	ProjectEmailIdentity,
@@ -232,6 +235,19 @@ export function createOwnedEmailOTPRecovery(options: Options) {
 			return failure(status, code, message);
 		}
 
+		if (
+			await repeatsRequiredPassword(
+				options.database,
+				options.schemaName,
+				before.userId,
+				password,
+			)
+		)
+			return failure(
+				400,
+				"PASSWORD_REQUIREMENTS_NOT_MET",
+				"Choose a password different from your current one.",
+			);
 		// Verify possession before contacting the breach corpus. Recheck the same
 		// locked challenge before writes, with no database lock held during egress or KDF.
 		const safety = await options

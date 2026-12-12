@@ -117,7 +117,10 @@ async function configurationResponse(
 				message:
 					"Registration controls apply to application environments only.",
 			});
-		if (scope.type !== "project" && input.policy.accountSecurity)
+		if (
+			scope.type !== "project" &&
+			(input.policy.accountSecurity || input.policy.sessionTasks)
+		)
 			throw httpError("BAD_REQUEST", {
 				message: "Account controls require an application project.",
 			});
@@ -129,12 +132,15 @@ async function configurationResponse(
 		if (
 			scope.type === "project" &&
 			(!input.policy.accountSecurity ||
+				!input.policy.sessionTasks ||
 				(!input.policy.registration && !input.clearRegistration))
 		) {
 			// A legacy settings editor omits policies it does not yet understand.
 			const existing = (await dependencies.read(scope.id)).policy;
 			if (existing.accountSecurity && !input.policy.accountSecurity)
 				input.policy.accountSecurity = existing.accountSecurity;
+			if (existing.sessionTasks && !input.policy.sessionTasks)
+				input.policy.sessionTasks = existing.sessionTasks;
 			if (
 				existing.registration &&
 				!input.policy.registration &&
@@ -148,6 +154,15 @@ async function configurationResponse(
 				input.policy.registration = existing.registration;
 			}
 		}
+		if (
+			(input.policy.sessionTasks?.requireMfaEnrollment ||
+				input.policy.sessionTasks?.selectOrganization) &&
+			!input.policy.requireEmailVerification
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Require verified email addresses before enabling sign-in tasks.",
+			});
 		if (
 			input.policy.accountSecurity?.verifyNewDevices &&
 			(!input.policy.requireEmailVerification ||

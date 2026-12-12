@@ -1324,3 +1324,56 @@ it("exposes only the account owner's agent task review and decisions through the
 	verifiedFixture(id, "frontend-api");
 	expect((await GET(request("agent/tasks"))).status).toBe(403);
 });
+
+it("permits same-origin session task POSTs and exposes enrollment material only during setup", async () => {
+	verifiedFixture();
+	const credentials = {
+		method: "totp",
+		totpURI: "otpauth://totp/Example?secret=ABCDEFGH",
+		backupCodes: ["abcde-fghij"],
+	};
+	gateway.dispatch.mockImplementation(async () =>
+		Response.json({
+			...credentials,
+			token: "hidden",
+			secret: "private",
+			task: "enroll-mfa",
+			passwordRequired: true,
+		}),
+	);
+	for (const action of [
+		"status",
+		"select-organization",
+		"start-mfa",
+		"verify-mfa",
+		"cancel",
+	]) {
+		const path = "session-tasks/" + action;
+		expect((await GET(request(path))).status).toBe(404);
+		const bearer = request(path, "POST", { origin });
+		bearer.headers.set("authorization", "Bearer fixture");
+		expect((await POST(bearer)).status).toBe(403);
+		expect(
+			(await POST(request(path, "POST", { origin: "https://other.example" })))
+				.status,
+		).toBe(403);
+		const result = await POST(request(path, "POST", { origin }));
+		expect(result.status).toBe(200);
+		expect(await result.json()).toEqual(
+			action === "start-mfa"
+				? credentials
+				: { method: "totp", task: "enroll-mfa", passwordRequired: true },
+		);
+	}
+	expect(
+		(await POST(request("session-tasks/skip", "POST", { origin }))).status,
+	).toBe(404);
+	gateway.dispatch.mockImplementation(async () =>
+		Response.json({ sessionTaskRedirect: true, task: "enroll-mfa" }),
+	);
+	expect(
+		await (
+			await POST(request("sign-in/phone-number", "POST", { origin }))
+		).json(),
+	).toEqual({ twoFactorRedirect: true, twoFactorMethods: ["session-task"] });
+});

@@ -27,6 +27,7 @@ import { sealLegacyUnversionedRecord } from "../legacy-encrypted-record";
 import type { ProjectEmailAliasMap } from "../project-email-alias-config";
 import { projectEmailAliases } from "../project-email-aliases";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { createOwnedProjectEmailAliases } from "./owned-project-email-aliases";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import type { RecoveryHttpOptions } from "./owned-recovery-http";
@@ -146,13 +147,7 @@ describe.skipIf(!existsSync(fixturePath))(
 				container: string;
 				DATABASE_URL: string;
 			};
-			const url = new URL(fixture.DATABASE_URL);
-			if (
-				fixture.container !== "allauth-production-test-20261007" ||
-				url.hostname !== "127.0.0.1" ||
-				url.port !== "55445"
-			)
-				throw new Error("OTP recovery requires isolated fixture PostgreSQL.");
+			const url = projectPostgresFixture(fixture);
 			administrator = new Pool({ connectionString: url.href, max: 1 });
 			await administrator.query(`CREATE DATABASE "${databaseName}"`);
 			created = true;

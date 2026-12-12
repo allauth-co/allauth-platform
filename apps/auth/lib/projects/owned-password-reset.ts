@@ -59,6 +59,18 @@ export async function findOwnedPasswordResetUser(
 	return verification.rows[0]?.value ?? null;
 }
 
+/** Read the private reset requirement without exposing it in profiles or depending on schema rollout order. */
+export async function projectPasswordResetRequired(
+	client: PoolClient,
+	userId: string,
+) {
+	const row = await client.query(
+		`SELECT 1 FROM "user" u WHERE id=$1 AND (to_jsonb(u)->>'allauthPasswordResetRequired')::boolean IS TRUE`,
+		[userId],
+	);
+	return Boolean(row.rowCount);
+}
+
 /** Replace a locked account's password and revoke its existing access in the proof transaction. */
 export async function writeOwnedPasswordReset(
 	client: PoolClient,
@@ -107,6 +119,12 @@ export async function writeOwnedPasswordReset(
 			targetId: accountId,
 			metadata: { path, provider: "credential" },
 		});
+	}
+	if (await projectPasswordResetRequired(client, userId)) {
+		await client.query(
+			`UPDATE "user" SET "allauthPasswordResetRequired"=false, "updatedAt"=statement_timestamp() WHERE id=$1`,
+			[userId],
+		);
 	}
 	await client.query(
 		`DELETE FROM "verification" WHERE identifier IN ($2, $3) OR (value = $1 AND (
@@ -175,6 +193,25 @@ export async function writeOwnedPasswordReset(
 	return true;
 }
 
+/** Compare the replacement only after proof of email ownership. Run the KDF outside database locks. */
+export async function repeatsRequiredPassword(
+	database: Pool,
+	namespace: CredentialNamespace,
+	userId: string,
+	password: string,
+) {
+	const schema = credentialSchema(namespace);
+	const { rows } = await database.query<{ password: string }>(
+		`SELECT a.password FROM "${schema}"."user" u JOIN "${schema}"."account" a ON a."userId"=u.id
+		WHERE u.id=$1 AND (to_jsonb(u)->>'allauthPasswordResetRequired')::boolean IS TRUE AND a."providerId"='credential' AND a."accountId"=$1 LIMIT 1`,
+		[userId],
+	);
+	const hash = rows[0]?.password;
+	return Boolean(
+		hash && (await clerkCompatiblePasswords.verify({ hash, password })),
+	);
+}
+
 /** A transaction-only candidate for consuming legacy password reset links. */
 export function createOwnedPasswordReset(options: PasswordResetOptions) {
 	const schema = credentialSchema(options.schemaName);
@@ -210,6 +247,19 @@ export function createOwnedPasswordReset(options: PasswordResetOptions) {
 			input.token,
 		);
 		if (!userId) return { status: "invalid-token" };
+		if (
+			await repeatsRequiredPassword(
+				options.database,
+				options.schemaName,
+				userId,
+				input.newPassword,
+			)
+		)
+			return {
+				status: "password-policy",
+				code: "PASSWORD_REQUIREMENTS_NOT_MET",
+				message: "Choose a password different from your current one.",
+			};
 
 		const safe = await options
 			.checkPasswordSafety(input.newPassword)

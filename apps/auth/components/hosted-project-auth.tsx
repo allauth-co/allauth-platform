@@ -33,9 +33,11 @@ import {
 	HostedProjectUsername,
 	HostedRegistration,
 } from "./hosted-project-forms";
+import { HostedSessionTasks } from "./hosted-session-tasks";
 import "@/sdk/styles.css";
 
 type HostedProjectAuthProps = {
+	sessionTask?: boolean;
 	view: HostedSdkForm;
 	basePath: string;
 	destination: string;
@@ -338,6 +340,7 @@ function HostedProjectSignUp({
 
 /** First-party project account forms using only the verified same-origin hosted transport. */
 export function HostedProjectAuth({
+	sessionTask,
 	view,
 	basePath,
 	destination,
@@ -438,7 +441,12 @@ export function HostedProjectAuth({
 				{view === "enterpriseSignIn" && (
 					<HostedProjectSso showPassword={showPassword} {...continuation} />
 				)}
-				{view === "twoFactor" && <HostedProjectMfa {...continuation} />}
+				{view === "twoFactor" &&
+					(sessionTask ? (
+						<HostedSessionTasks destination={destination} basePath={basePath} />
+					) : (
+						<HostedProjectMfa {...continuation} />
+					))}
 				{view === "signOut" && (
 					<HostedProjectSignOut destination={destination} />
 				)}

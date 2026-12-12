@@ -65,6 +65,7 @@ async function handle(request: Request) {
 		}
 		if (
 			(endpoint === "account-info" ||
+				endpoint.startsWith("session-tasks/") ||
 				endpoint === "two-factor/enable" ||
 				endpoint === "two-factor/generate-backup-codes") &&
 			bound.headers.has("authorization")

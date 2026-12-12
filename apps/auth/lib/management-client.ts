@@ -37,6 +37,8 @@ function createManagementClient(project?: string) {
 			setRole: (input: Account & { role: string }) => write("set-role", input),
 			revokeUserSessions: (input: Account) =>
 				write("revoke-user-sessions", input),
+			requirePasswordReset: (input: Account) =>
+				write("require-password-reset", input),
 			impersonateUser: (input: Account) => write("impersonate-user", input),
 			stopImpersonating: () => write("stop-impersonating", {}),
 			banUser: (input: Account & { banReason: string }) =>
