@@ -430,6 +430,30 @@ describe("first-party SDK client", () => {
 	});
 });
 
+it("requests a named token with no caller-defined claims", async () => {
+	browser();
+	const response = {
+		jwt: "signed.fixture.value",
+		expiresAt: "2099-01-01T00:00:00Z",
+	};
+	const fetch = vi
+		.fn<typeof globalThis.fetch>()
+		.mockResolvedValueOnce(Response.json(response));
+	vi.stubGlobal("fetch", fetch);
+	const client = createAllAuthClient("/api/allauth", vi.fn());
+	expect(
+		(await client.issueTemplateToken({ template: "reports" })).data,
+	).toEqual(response);
+	expect(fetch).toHaveBeenCalledWith(
+		"https://customer.example/api/allauth/jwt-templates/issue",
+		expect.objectContaining({
+			method: "POST",
+			body: JSON.stringify({ template: "reports" }),
+			cache: "no-store",
+		}),
+	);
+});
+
 it("sends owner decisions only for the exact displayed task permissions", async () => {
 	browser();
 	const calls: unknown[] = [];

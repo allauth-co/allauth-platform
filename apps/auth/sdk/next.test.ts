@@ -40,6 +40,7 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 		"organization/enrollment",
 		"agent/tasks/decide",
 		"agent/tasks/revoke",
+		"jwt-templates/issue",
 		"organization/access-keys",
 		"registration/request",
 		"registration/accept",
@@ -96,6 +97,8 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 	});
 	it.each([
 		"managed-organizations",
+		"jwt-templates",
+		"jwt-templates/issue?template=other",
 		"machines",
 		"machines/organization-keys",
 		"organization/access-keys?key=other",

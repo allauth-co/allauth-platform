@@ -2,7 +2,7 @@
 
 Use AllAuth from browser JavaScript with a same-origin signed proxy. The package supplies ES modules and TypeScript declarations. It has no React dependency.
 
-Install the verified archive with `pnpm add ./allauth-js-1.0.0.tgz`. Mount the server SDK's `createAllAuthProxy` at `/api/allauth/*` or use the matching Next.js adapter. Keep the project proxy secret on your server.
+Install the verified archive with `pnpm add ./allauth-js-1.1.0.tgz`. Mount the server SDK's `createAllAuthProxy` at `/api/allauth/*` or use the matching Next.js adapter. Keep the project proxy secret on your server.
 
 ## Render a signed-in state
 
@@ -59,3 +59,5 @@ For registration policies use `client.registration.request({ email })` with a fr
 Use `client.deviceAccounts.list()` to find other verified accounts on this browser. Call `switch({ handle })` or `remove({ handle })` on the same object using a current handle. Reload the page and discard account-specific state after switching.
 
 Use `client.agentTasks.list()` to display the current owner's tasks. Render names and reasons as plain text. Explain every capability in trusted application copy. After the owner explicitly chooses, call `client.agentTasks.decide({ task_id, capabilities, action })` with the displayed list and either `"approve"` or `"deny"`. Call `client.agentTasks.revoke({ task_id })` to stop an open task. Refresh the list after each decision. Agent execution is separate and requires signed requests.
+
+Use `client.issueTemplateToken({ template: "reports" })` for a configured token template when signed in. Use the returned `jwt` only with its configured audience. Keep it in memory, discard it by `expiresAt`, and never treat it as an AllAuth session. The receiving service must verify the dedicated issuer, signature, type, expiration and audience.

@@ -2,7 +2,7 @@
 
 Use a trusted server or worker to read live AllAuth sessions, enforce organization permissions, manage application-owned organizations, query the project directory and verify identity webhooks. The SDK uses Fetch and Web Crypto and has no runtime dependencies.
 
-Install the verified `allauth-server-1.0.0.tgz` archive with `pnpm add ./allauth-server-1.0.0.tgz`. Keep the SDK and credentials in server-only modules. Use the exact project slug and corresponding credentials for the selected environment.
+Install the verified `allauth-server-1.1.0.tgz` archive with `pnpm add ./allauth-server-1.1.0.tgz`. Keep the SDK and credentials in server-only modules. Use the exact project slug and corresponding credentials for the selected environment.
 
 ## Mount the browser proxy
 

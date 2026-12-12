@@ -399,6 +399,8 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 						endpoint === "organization/enrollment" ||
 						endpoint === "agent/tasks/decide" ||
 						endpoint === "agent/tasks/revoke" ||
+						(endpoint === "jwt-templates/issue" &&
+							!new URL(request.url).search) ||
 						endpoint === "registration/request" ||
 						endpoint === "registration/accept" ||
 						endpoint === "sdk/device-accounts/switch" ||

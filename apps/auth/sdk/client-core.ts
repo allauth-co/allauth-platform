@@ -855,6 +855,11 @@ export function createBrowserClient(
 	>(request);
 	return {
 		getSession,
+		/** Issue a short-lived token for a configured application audience. Keep the result in memory. */
+		issueTemplateToken: post<
+			{ jwt: string; expiresAt: string },
+			{ template: string }
+		>("jwt-templates/issue"),
 		/** Present the exact requested capabilities for an explicit owner decision. */
 		agentTasks: {
 			list: get<{
