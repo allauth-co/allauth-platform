@@ -152,6 +152,81 @@ describe("configuration console authority and admission", () => {
 		});
 		expect(state.update).toHaveBeenCalledOnce();
 	});
+	it("accepts bounded project account controls, preserves them on legacy updates and permits explicit removal", async () => {
+		const accountSecurity = {
+			passwordLockout: {
+				maxFailures: 4,
+				windowSeconds: 900,
+				blockSeconds: 900,
+			},
+			verifyNewDevices: true,
+			idleSeconds: 600,
+			absoluteSeconds: 3600,
+			reverificationSeconds: 180,
+		};
+		const document = {
+			version: 0,
+			policy: { ...defaultAuthPolicy, accountSecurity },
+		};
+		const save = async (body: object) =>
+			(await (await state.request("PATCH", body)).json()) as ReturnType<
+				typeof defaultStoredAuthPolicy
+			>;
+		const stored = await save(document);
+		expect(stored.policy.accountSecurity).toEqual(accountSecurity);
+		state.read.mockResolvedValue(stored);
+		expect(
+			(await save({ version: 1, policy: defaultAuthPolicy })).policy
+				.accountSecurity,
+		).toEqual(accountSecurity);
+		expect(
+			(
+				await save({
+					version: 1,
+					policy: { ...defaultAuthPolicy, accountSecurity: {} },
+				})
+			).policy.accountSecurity,
+		).toEqual({});
+	});
+	it("rejects platform account controls, unsafe lockouts, impossible timeouts and unavailable verification", async () => {
+		const save = (accountSecurity: object) =>
+			state.request("PATCH", {
+				version: 0,
+				policy: { ...defaultAuthPolicy, accountSecurity },
+			});
+		for (const settings of [
+			{
+				passwordLockout: {
+					maxFailures: 1,
+					windowSeconds: 600,
+					blockSeconds: 600,
+				},
+			},
+			{
+				passwordLockout: {
+					maxFailures: 5,
+					windowSeconds: 600,
+					blockSeconds: 86401,
+				},
+			},
+			{ idleSeconds: 0 },
+			{ reverificationSeconds: 30 },
+			{ idleSeconds: 1200, absoluteSeconds: 900 },
+			{ absoluteSeconds: 31536001 },
+			{ verifyNewDevices: "true" },
+			{ secret: "invalid" },
+		])
+			await expect(save(settings)).rejects.toThrow();
+		state.providers.mockResolvedValue({ ...state.providers(), email: false });
+		await expect(save({ verifyNewDevices: true })).rejects.toMatchObject({
+			statusCode: 400,
+		});
+		state.resolveScope.mockResolvedValue({ ...scope, type: "platform" });
+		await expect(save({ idleSeconds: 600 })).rejects.toMatchObject({
+			statusCode: 400,
+		});
+		expect(state.update).not.toHaveBeenCalled();
+	});
 	it("reports the selected realm's live managed capabilities", async () => {
 		state.capabilities.mockResolvedValue({ sms: true, challenge: true });
 		const document = await (await state.request()).json();

@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import type { AccountSecurity } from "../auth-policy/policy";
 import {
 	controlEventAttributes,
 	sanitizeControlMetadata,
@@ -108,9 +109,24 @@ export async function checkpointOwnedProjectWrites(client: PoolClient) {
 }
 
 /** All calls in a transaction, including database triggers, use the selected realm's schema. */
-export function createProjectEngineStore(database: Pool, schemaName: string) {
+export function createProjectEngineStore(
+	database: Pool,
+	schemaName: string,
+	limits?: AccountSecurity,
+) {
 	const schema =
 		schemaName === "public" ? "public" : checkedProjectSchema(schemaName);
+	const bounded = Boolean(limits?.absoluteSeconds || limits?.idleSeconds);
+	const renewalDeadline = bounded
+		? 'COALESCE(s."allauthRenewalExpiresAt", s."expiresAt")'
+		: 's."expiresAt"';
+	// Sample database time after acquiring the row lock. A queued touch or
+	// renewal can outlive the session it observed at statement start.
+	const lockedClock = `WITH locked AS MATERIALIZED (
+		SELECT id FROM "${schema}"."session" WHERE token=$1 FOR UPDATE
+	), checked AS MATERIALIZED (
+		SELECT id, clock_timestamp() AS checked_at FROM locked
+	)`;
 
 	async function transaction<T>(work: (client: PoolClient) => Promise<T>) {
 		const client = await database.connect();
@@ -203,12 +219,12 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 			refreshDue: boolean;
 			expired: boolean;
 		}>(
-			`SELECT row_to_json(s) AS session, row_to_json(u) AS "user",
-				s."expiresAt" <= statement_timestamp() + $2::int * interval '1 second' AS "refreshDue",
+			`SELECT row_to_json(exposed) AS session, row_to_json(u) AS "user",
+				${renewalDeadline} <= statement_timestamp() + $2::int * interval '1 second' AS "refreshDue",
 				s."expiresAt" <= statement_timestamp() AS expired
-			FROM (SELECT ${sessionFields} FROM "${schema}"."session" s
-				WHERE s.token = $1 AND ($3::boolean OR s."expiresAt" > statement_timestamp())) s
-			JOIN LATERAL (SELECT ${userFields} FROM "${schema}"."user" u WHERE u.id = s."userId") u ON true`,
+			FROM "${schema}"."session" s CROSS JOIN LATERAL (SELECT ${sessionFields}) exposed
+			JOIN LATERAL (SELECT ${userFields} FROM "${schema}"."user" u WHERE u.id = s."userId") u ON true
+			WHERE s.token = $1 AND ($3::boolean OR s."expiresAt" > statement_timestamp())`,
 			[token, refreshWindow, options?.includeExpired ?? false],
 		);
 		return result.rows[0] ?? null;
@@ -221,17 +237,24 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 			token: string;
 			userId: string;
 			expiresIn: number;
+			priorSignIn?: string;
 			ip: string;
 			userAgent: string;
 			activeOrganizationId?: string | null;
 			activeTeamId?: string | null;
 		},
 	) {
+		const started = "COALESCE($9::timestamptz, statement_timestamp())";
+		const renewal = "statement_timestamp() + $4::int * interval '1 second'";
+		const absolute = `${started} + $10::int * interval '1 second'`;
+		const expires = bounded
+			? `LEAST(${renewal}, ${absolute}, statement_timestamp() + $11::int * interval '1 second')`
+			: renewal;
 		const result = await client.query<{ session: ProjectSession }>(
 			`WITH inserted AS (INSERT INTO "session" (id, token, "userId", "createdAt", "updatedAt", "expiresAt", "ipAddress", "userAgent",
-				"activeOrganizationId", "activeTeamId")
-			 VALUES ($1, $2, $3, statement_timestamp(), statement_timestamp(),
-				statement_timestamp() + $4::int * interval '1 second', $5, $6, $7, $8) RETURNING *)
+				"activeOrganizationId", "activeTeamId"${bounded ? ', "allauthRenewalExpiresAt", "allauthAbsoluteExpiresAt"' : ""})
+			 VALUES ($1, $2, $3, ${started}, statement_timestamp(),
+				${expires}, $5, $6, $7, $8${bounded ? `, ${renewal}, ${absolute}` : ""}) RETURNING *)
 			 SELECT row_to_json(s) AS session FROM (SELECT ${sessionFields} FROM inserted s) s`,
 			[
 				data.id,
@@ -242,6 +265,10 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 				data.userAgent,
 				data.activeOrganizationId ?? null,
 				data.activeTeamId ?? null,
+				data.priorSignIn ?? null,
+				...(bounded
+					? [limits?.absoluteSeconds ?? null, limits?.idleSeconds ?? null]
+					: []),
 			],
 		);
 		return result.rows[0]!.session;
@@ -254,19 +281,28 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 		client?: PoolClient,
 	) {
 		// An expired, concurrently revoked or concurrently refreshed session cannot be extended here.
+		const renewal = "checked.checked_at + $2::int * interval '1 second'";
+		const writeExpiry = bounded
+			? `"allauthRenewalExpiresAt" = ${renewal}, "expiresAt" = LEAST(${renewal},s."allauthAbsoluteExpiresAt",checked.checked_at + $4::int * interval '1 second')`
+			: `"expiresAt" = ${renewal}`;
 		const result = await (client ?? database).query<{
 			expiresAt: Date;
 			updatedAt: Date;
 		}>(
-			`UPDATE "${schema}"."session" s
-			SET "expiresAt" = statement_timestamp() + $2::int * interval '1 second', "updatedAt" = statement_timestamp()
-			FROM "${schema}"."user" u
-			WHERE s.token = $1 AND u.id = s."userId" AND s."expiresAt" > statement_timestamp()
-				AND s."expiresAt" <= statement_timestamp() + ($2::int - $3::int) * interval '1 second'
+			`${lockedClock} UPDATE "${schema}"."session" s
+			SET ${writeExpiry}, "updatedAt" = checked.checked_at
+			FROM "${schema}"."user" u, checked
+			WHERE s.id=checked.id AND s.token = $1 AND u.id = s."userId" AND s."expiresAt" > checked.checked_at
+				AND ${renewalDeadline} <= checked.checked_at + ($2::int - $3::int) * interval '1 second'
 				AND s."impersonatedBy" IS NULL AND u.banned IS DISTINCT FROM true
 				AND u."directoryDisabled" IS DISTINCT FROM true
 			RETURNING s."expiresAt", s."updatedAt"`,
-			[token, expiresIn, updateAge],
+			[
+				token,
+				expiresIn,
+				updateAge,
+				...(bounded ? [limits?.idleSeconds ?? null] : []),
+			],
 		);
 		const row = result.rows[0];
 		return row
@@ -275,6 +311,22 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 					updatedAt: row.updatedAt.toISOString(),
 				}
 			: null;
+	}
+
+	/** Count active use without renewing a cookie, a rolling grant or an expired session. */
+	async function touch(token: string) {
+		if (!limits?.idleSeconds) return undefined;
+		const { rows } = await database.query<{ expiresAt: Date }>(
+			`${lockedClock} UPDATE "${schema}"."session" s SET "allauthRenewalExpiresAt"=COALESCE(s."allauthRenewalExpiresAt", s."expiresAt"), "expiresAt" = LEAST(
+				COALESCE(s."allauthRenewalExpiresAt",s."expiresAt"),
+				s."allauthAbsoluteExpiresAt", checked.checked_at+$2::int*interval '1 second')
+			FROM "${schema}"."user" u,checked WHERE s.id=checked.id AND s.token=$1 AND s."expiresAt">checked.checked_at
+				AND s."impersonatedBy" IS NULL AND u.id=s."userId"
+				AND u.banned IS DISTINCT FROM true AND u."directoryDisabled" IS DISTINCT FROM true
+			RETURNING s."expiresAt"`,
+			[token, limits.idleSeconds],
+		);
+		return rows[0]?.expiresAt.toISOString() ?? null;
 	}
 
 	async function list(userId: string, client?: PoolClient) {
@@ -434,6 +486,7 @@ export function createProjectEngineStore(database: Pool, schemaName: string) {
 		refresh,
 		revoke,
 		session,
+		touch,
 		transaction,
 	};
 }

@@ -1,5 +1,5 @@
-/** Agent integration tests run on CI's disposable cluster or a separate loopback-only task fixture. */
-export function agentPostgresFixture(record: {
+/** Project integration tests run on CI's disposable cluster or a separate loopback-only task fixture. */
+export function projectPostgresFixture(record: {
 	container: string;
 	DATABASE_URL: string;
 }): URL {
@@ -19,7 +19,7 @@ export function agentPostgresFixture(record: {
 		!(isolated || tasks)
 	) {
 		throw new Error(
-			"Agent compatibility requires disposable loopback PostgreSQL.",
+			"Project compatibility requires disposable loopback PostgreSQL.",
 		);
 	}
 	return url;

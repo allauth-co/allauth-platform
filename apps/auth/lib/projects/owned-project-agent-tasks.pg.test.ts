@@ -4,8 +4,8 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { defaultAuthPolicy } from "../auth-policy/policy";
-import { agentPostgresFixture } from "../testing/agent-postgres-fixture";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { assertOwnedProjectAgentAdmission } from "./owned-project-agent-admission";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 
@@ -44,7 +44,7 @@ describe.skipIf(!existsSync(fixture))(
 				container: string;
 				DATABASE_URL: string;
 			};
-			const url = agentPostgresFixture(record);
+			const url = projectPostgresFixture(record);
 			admin = new Pool({ connectionString: url.href, max: 1 });
 			await admin.query(`CREATE DATABASE "${name}"`);
 			created = true;

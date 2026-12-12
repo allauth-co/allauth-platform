@@ -41,6 +41,7 @@ import { createAuth } from "../legacy-auth-fixture";
 import { productionTwoFactor } from "../mfa";
 import { projectEmailAliases } from "../project-email-aliases";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
 import { projectManagement } from "./management-plugin";
 import { createOwnedEmailVerification } from "./owned-email-verification";
@@ -121,15 +122,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			const fixture: { container: string; DATABASE_URL: string } = JSON.parse(
 				readFileSync(fixturePath, "utf8"),
 			);
-			const url = new URL(fixture.DATABASE_URL);
-			if (
-				fixture.container !== "allauth-production-test-20261007" ||
-				url.hostname !== "127.0.0.1" ||
-				url.port !== "55445"
-			)
-				throw new Error(
-					"Owned engine tests require the isolated PostgreSQL fixture.",
-				);
+			const url = projectPostgresFixture(fixture);
 			administrator = new Pool({
 				connectionString: fixture.DATABASE_URL,
 				max: 1,
@@ -1249,6 +1242,21 @@ describe.skipIf(!existsSync(fixturePath))(
 				.split("; ")
 				.find((value) => value.includes(".trust_device="));
 			expect(trustCookie).toBeTruthy();
+			const protectedProject = engine(schema, "203.0.113.137", {
+				policy: {
+					...defaultAuthPolicy,
+					accountSecurity: { verifyNewDevices: true },
+				},
+			});
+			const challenge = await protectedProject.dispatch(
+				request(
+					"/sign-in/email",
+					{ email, password },
+					{ cookie: trustCookie! },
+				),
+			);
+			expect(await challenge.json()).toMatchObject({ twoFactorRedirect: true });
+			expect(cookies(challenge)).not.toContain(".session_token");
 			const trusted = await owner.dispatch(
 				request(
 					"/sign-in/email",

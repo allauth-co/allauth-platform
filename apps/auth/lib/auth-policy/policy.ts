@@ -53,6 +53,44 @@ export const applicationSupportSchema = z
 	})
 	.strict();
 
+/** Opt-in controls for a customer project. Omitted controls retain legacy behavior. */
+export const accountSecuritySchema = z
+	.object({
+		passwordLockout: z
+			.object({
+				maxFailures: z.number().int().min(3).max(100),
+				windowSeconds: z.number().int().min(60).max(86400),
+				blockSeconds: z.number().int().min(60).max(86400),
+			})
+			.strict()
+			.optional(),
+		verifyNewDevices: z.boolean().optional(),
+		idleSeconds: z
+			.number()
+			.int()
+			.min(60)
+			.max(sessionLifetime.maximumSeconds)
+			.optional(),
+		absoluteSeconds: z
+			.number()
+			.int()
+			.min(300)
+			.max(365 * 86400)
+			.optional(),
+		reverificationSeconds: z.number().int().min(60).max(86400).optional(),
+	})
+	.strict()
+	.refine(
+		(value) =>
+			!value.absoluteSeconds ||
+			!value.idleSeconds ||
+			value.idleSeconds <= value.absoluteSeconds,
+		{
+			message: "The idle timeout cannot exceed the absolute session lifetime.",
+		},
+	);
+export type AccountSecurity = z.infer<typeof accountSecuritySchema>;
+
 /** Versioned, credential-free settings applied to one native authentication realm. */
 export const authPolicySchema = z
 	.object({
@@ -61,6 +99,7 @@ export const authPolicySchema = z
 		registration: registrationPolicySchema.optional(),
 		requireEmailVerification: z.boolean(),
 		passwordPolicy: passwordPolicySchema.default(defaultPasswordPolicy),
+		accountSecurity: accountSecuritySchema.optional(),
 		sessionExpiresInSeconds: z
 			.number()
 			.int()

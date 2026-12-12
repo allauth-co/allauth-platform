@@ -132,6 +132,65 @@ it("presents GitHub only where an operator can configure it", async () => {
 	expect(container.textContent).toContain("GitHub");
 });
 
+it("keeps account controls project-only and sends the selected policy with its version", async () => {
+	await render();
+	expect(container.textContent).not.toContain("Account security");
+	await render("project-a");
+	await click("Account security");
+	for (const label of [
+		"Lock repeated password failures",
+		"Verify unfamiliar devices",
+		"Idle timeout",
+		"Absolute lifetime",
+		"Recent sign-in",
+	]) {
+		const button = container.querySelector<HTMLButtonElement>(
+			`[aria-label="${label}"]`,
+		)!;
+		expect(button.getAttribute("aria-checked")).toBe("false");
+		await act(async () => button.click());
+	}
+	const input = container.querySelector<HTMLInputElement>(
+		'[aria-label="Absolute lifetime in seconds"]',
+	)!;
+	const update = async (value: string) =>
+		act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)!.set!.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	await update("900");
+	expect(container.textContent).toContain(
+		"The idle timeout cannot exceed the absolute lifetime.",
+	);
+	await click("Save changes");
+	expect(state.save).not.toHaveBeenCalled();
+	await update("3600");
+	await click("Save changes");
+	expect(state.save.mock.calls[0][0]).toBe(
+		"/api/admin/configuration?project=project-a",
+	);
+	expect(JSON.parse(state.save.mock.calls[0][1].body)).toEqual({
+		version: 0,
+		policy: {
+			...defaultAuthPolicy,
+			accountSecurity: {
+				passwordLockout: {
+					maxFailures: 5,
+					windowSeconds: 900,
+					blockSeconds: 900,
+				},
+				verifyNewDevices: true,
+				idleSeconds: 1800,
+				absoluteSeconds: 3600,
+				reverificationSeconds: 300,
+			},
+		},
+	});
+});
+
 describe("support configuration controls", () => {
 	it("exposes project-only opt-in and persists the exact callback", async () => {
 		await render();
