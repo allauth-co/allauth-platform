@@ -1,5 +1,6 @@
 "use client";
 
+import { DeviceAccounts } from "./device-accounts";
 import { PhoneSettings, PhoneSignIn, useRegistrationChallenge } from "./phone";
 
 export { PhoneSettings, PhoneSignIn, useRegistrationChallenge };
@@ -90,6 +91,7 @@ import type {
 export type {
 	AllAuthClient,
 	AllAuthClientError,
+	AllAuthDeviceAccount,
 	AllAuthOrganization,
 	AllAuthOrganizationMember,
 	AllAuthPermissions,
@@ -2266,6 +2268,21 @@ export function SignUp({
 				</p>
 			</AuthFooter>
 		</section>
+	);
+}
+
+/** Switch verified browser accounts and reload the application unless the host refreshes its own data. */
+export function AccountSwitcher({ onSwitched }: { onSwitched?: () => void }) {
+	const { client } = useAllAuth();
+	const session = client.useSession();
+	if (!session.data?.user.emailVerified || session.data.user.isAnonymous)
+		return null;
+	return (
+		<DeviceAccounts
+			client={client}
+			key={session.data.session.id}
+			onSwitched={onSwitched}
+		/>
 	);
 }
 

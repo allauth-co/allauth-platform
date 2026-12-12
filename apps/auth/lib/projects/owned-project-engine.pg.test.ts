@@ -2262,6 +2262,96 @@ describe.skipIf(!existsSync(fixturePath))(
 			]);
 		});
 
+		/** @see docs/content/docs/integrations/allauth-device-accounts.mdx */
+		it("selects browser accounts using bound handles without disclosing credentials", async () => {
+			const users = ["first", "second"].map(
+				(id) => id + "-device@fixture.example",
+			);
+			const owner = engine(schema, "203.0.113.208");
+			const jar = new Map<string, string>();
+			const save = (response: Response) => {
+				for (const header of response.headers.getSetCookie()) {
+					const pair = header.split(";", 1)[0];
+					const key = pair.split("=", 1)[0];
+					if (/;\s*Max-Age=0(?:;|$)/i.test(header)) jar.delete(key);
+					else jar.set(key, pair);
+				}
+			};
+			const cookies = () => [...jar.values()].join("; ");
+			const route = "/sdk/device-accounts";
+			const call = (action = "", body?: object, cookie = cookies()) =>
+				owner.dispatch(request(route + action, body, { cookie }));
+			for (const email of users) {
+				await seed(email);
+				const login = await owner.dispatch(
+					request("/sign-in/email", { email, password }, { cookie: cookies() }),
+				);
+				expect(login.status).toBe(200);
+				save(login);
+			}
+			const result = await call();
+			expect(result.status).toBe(200);
+			expect(result.headers.get("cache-control")).toBe("no-store");
+			const accounts = (await result.json()) as {
+				email: string;
+				current: boolean;
+				handle: string;
+			}[];
+			expect(accounts).toHaveLength(2);
+			const first = accounts.find((a) => a.email === users[0])!;
+			expect(first).toEqual({
+				email: users[0],
+				name: "Owned fixture user",
+				current: false,
+				handle: expect.stringMatching(/^[a-f0-9]{64}$/),
+			});
+			expect(accounts.find((a) => a.current)?.email).toBe(users[1]);
+			const handle = first.handle;
+			expect((await call("/switch", { handle }, "")).status).toBe(401);
+			expect(
+				(await call("/switch", { handle }, jar.get(cookieName)!)).status,
+			).toBe(401);
+			expect(
+				(await call("/switch", { handle, sessionToken: "invalid" })).status,
+			).toBe(400);
+			const foreign = await owner.dispatch(
+				request(
+					route + "/switch",
+					{ handle },
+					{ cookie: cookies(), Origin: "https://foreign.example" },
+				),
+			);
+			expect(foreign.status).toBe(403);
+			const bearer = await owner.dispatch(
+				request(route, undefined, {
+					cookie: cookies(),
+					authorization: "Bearer anonymous",
+				}),
+			);
+			expect(bearer.status).toBe(403);
+			const switched = await call("/switch", { handle });
+			expect(await switched.json()).toEqual({ success: true });
+			save(switched);
+			expect((await call("/remove", { handle })).status).toBe(401);
+			const updated = (await (await call()).json()) as typeof accounts;
+			expect(updated.find((a) => a.current)?.email).toBe(users[0]);
+			expect(
+				(
+					await call("/remove", {
+						handle: updated.find((a) => a.current)!.handle,
+					})
+				).status,
+			).toBe(409);
+			const removable = updated.find((a) => !a.current)!;
+			const removed = await call("/remove", { handle: removable.handle });
+			expect(await removed.json()).toEqual({ success: true });
+			expect((await call("/switch", { handle: removable.handle })).status).toBe(
+				401,
+			);
+			save(removed);
+			expect(await (await call()).json()).toHaveLength(1);
+		});
+
 		it("switches, replaces and revokes browser-owned accounts across engines", async () => {
 			const emails = [
 				"switch-legacy-one@fixture.example",

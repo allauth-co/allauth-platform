@@ -367,6 +367,7 @@ export function hostedSdkViewRequest(
 }
 
 const getEndpoints = new Set([
+	"sdk/device-accounts",
 	"sdk/config",
 	"get-session",
 	"api-key/list",
@@ -390,6 +391,8 @@ const getEndpoints = new Set([
 	"passkey/generate-register-options",
 ]);
 const postEndpoints = new Set([
+	"sdk/device-accounts/switch",
+	"sdk/device-accounts/remove",
 	"phone-number/status",
 	"phone-number/send-otp",
 	"phone-number/verify",

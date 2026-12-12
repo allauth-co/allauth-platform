@@ -37,6 +37,10 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 	it.each([
 		"sign-in/sso",
 		"organization/join-managed",
+		"registration/request",
+		"registration/accept",
+		"sdk/device-accounts/switch",
+		"sdk/device-accounts/remove",
 	])("signs only same-origin POSTs to %s", async (path) => {
 		const handler = createAllAuthProxy({
 			project,

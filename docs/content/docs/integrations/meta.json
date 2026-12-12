@@ -13,6 +13,7 @@
     "tanstack",
     "waku",
     "allauth-react-authentication",
+    "allauth-device-accounts",
     "allauth-js-sdk",
     "---Backend---",
     "allauth-server-sdk",

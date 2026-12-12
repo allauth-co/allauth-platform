@@ -282,7 +282,11 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 			const value = request.headers.get(name);
 			if (value) headers.set(name, value);
 		}
-		if (endpoint === "sign-up/email" || endpoint === "phone-number/send-otp") {
+		if (
+			endpoint === "sign-up/email" ||
+			endpoint === "phone-number/send-otp" ||
+			endpoint === "registration/request"
+		) {
 			const challenge = request.headers.get("x-allauth-challenge");
 			if (challenge && challenge.length <= 2048)
 				headers.set("x-allauth-challenge", challenge);
@@ -385,7 +389,12 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 				pluginPath.test(endpoint) ||
 				(request.method === "POST" &&
 					(endpoint === "sign-in/sso" ||
-						endpoint === "organization/join-managed")) ||
+						endpoint === "organization/join-managed" ||
+						endpoint === "registration/request" ||
+						endpoint === "registration/accept" ||
+						endpoint === "sdk/device-accounts/switch" ||
+						endpoint === "sdk/device-accounts/remove")) ||
+				(request.method === "GET" && endpoint === "sdk/device-accounts") ||
 				(request.method === "GET" &&
 					/^sso\/callback\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/.test(
 						endpoint,

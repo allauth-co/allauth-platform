@@ -186,6 +186,14 @@ type RequestOptions = ClientQueryOptions & {
 	method?: "GET" | "POST";
 };
 
+/** An account already signed in on this browser. Refresh handles after switching. */
+export interface AllAuthDeviceAccount {
+	handle: string;
+	current: boolean;
+	email: string;
+	name: string;
+}
+
 const sessionActions = new Set([
 	"sign-out",
 	"update-user",
@@ -219,6 +227,7 @@ const organizationListActions = new Set([
 	"organization/accept-invitation",
 ]);
 const identityActions = new Set([
+	"sdk/device-accounts/switch",
 	"sign-in/phone-number",
 	"sign-in/email",
 	"sign-in/username",
@@ -715,6 +724,26 @@ export function createBrowserClient(
 	>(request);
 	return {
 		getSession,
+		/** Switch between verified browser accounts without reading their credentials. */
+		deviceAccounts: {
+			list: get<AllAuthDeviceAccount[]>("sdk/device-accounts"),
+			switch: post<{ success: true }, { handle: string }>(
+				"sdk/device-accounts/switch",
+			),
+			remove: post<{ success: true }, { handle: string }>(
+				"sdk/device-accounts/remove",
+			),
+		},
+		/** Submit a waitlist request or record explicit acceptance of the displayed terms. */
+		registration: {
+			request: post<{ received: true }, { email: string }>(
+				"registration/request",
+			),
+			accept: post<
+				{ accepted: true },
+				{ accepted: true; url: string; version: string }
+			>("registration/accept"),
+		},
 		/** Observe the session while this page is active. Returns a cleanup function. */
 		subscribeSession(listener: (state: AllAuthSessionState) => void) {
 			const previous = session.read();

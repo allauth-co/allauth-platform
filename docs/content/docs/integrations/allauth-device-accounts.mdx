@@ -1,0 +1,29 @@
+---
+title: Switch between signed-in accounts
+description: Let a verified user switch between existing accounts on one browser without exposing credentials.
+---
+
+Use this feature for a browser with multiple verified accounts in the same project environment. Keep the same signed application proxy on every request. Another device, project or browser profile has its own set of accounts.
+
+## React
+
+Render `<AccountSwitcher />` inside `AllAuthProvider`. The component loads account names only when the user opens the switcher. Switching reloads the page to clear application data. If you provide `onSwitched`, clear account-specific caches and refresh protected content in that callback. The hosted project account page includes the same control.
+
+## Custom screens
+
+```ts
+const result = await client.deviceAccounts.list()
+if (result.error) return showError(result.error.message)
+for (const account of result.data ?? []) {
+  if (account.current) continue
+  showAccountButton(account.email, async () => {
+    const selected = await client.deviceAccounts.switch({ handle: account.handle })
+    if (selected.error) return refreshAccountList()
+    window.location.reload()
+  })
+}
+```
+
+The signed proxy accepts `GET sdk/device-accounts`, `POST sdk/device-accounts/switch` and `POST sdk/device-accounts/remove`. Both writes accept only a JSON object with the current list's `handle`. The server checks its signed browser cookies and current session on each request. A handle stops working after an account switch. Keep the list in memory and refresh it after any session change.
+
+To sign out an inactive account, ask for confirmation before calling `client.deviceAccounts.remove({ handle })`. Select another account before removing the current one. The ordinary sign-out action signs out all accounts on that browser for this project.

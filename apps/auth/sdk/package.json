@@ -18,6 +18,7 @@
     "phone.tsx",
     "client.ts",
     "client-core.ts",
+    "device-accounts.tsx",
     "client-query.ts",
     "client-passkeys.ts",
     "helpers.ts",

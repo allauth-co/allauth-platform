@@ -1926,6 +1926,80 @@ export function createOwnedProjectEngine(
 		writeCookie(headers, sessionCookie, token, maxAge);
 	}
 
+	// Device handles identify one browser-owned account while this session is active.
+	// Neither the signed cookie nor the underlying bearer token crosses the JSON boundary.
+	async function sdkDeviceAccounts(
+		request: Request,
+		action: "list" | "switch" | "remove",
+	) {
+		if (!trustedRequest(request.headers, action !== "list")) return forbidden();
+		const unavailable = () =>
+			failure(
+				401,
+				"ACCOUNT_UNAVAILABLE",
+				"Sign in again to manage accounts on this device.",
+			);
+		const active = await currentSession(request.headers);
+		if (!active || active.user.isAnonymous || !active.user.emailVerified)
+			return unavailable();
+		const selection =
+			action === "list"
+				? undefined
+				: z
+						.strictObject({ handle: z.string().regex(/^[a-f0-9]{64}$/) })
+						.safeParse(await requestBody(request, 1024));
+		if (selection && !selection.success)
+			return failure(
+				400,
+				"INVALID_BODY",
+				"Select an account from this browser.",
+			);
+		const accounts = [];
+		const entries = multiSessionTokens(request.headers);
+		if (!entries.some((entry) => entry.token === active.token))
+			entries.unshift({ name: sessionCookie, token: active.token });
+		const users = new Set<string>();
+		for (const { token } of entries) {
+			const handle = createHmac("sha256", options.signingSecret)
+				.update(
+					JSON.stringify(["sdk/device-accounts", slug, active.token, token]),
+				)
+				.digest("hex");
+			if (selection && selection.data.handle !== handle) continue;
+			const account =
+				token === active.token ? active : await eligibleSession(token);
+			if (
+				!account ||
+				account.user.isAnonymous ||
+				!account.user.emailVerified ||
+				users.has(account.user.id)
+			)
+				continue;
+			users.add(account.user.id);
+			const current = token === active.token;
+			if (action === "list") {
+				accounts.push({
+					handle,
+					current,
+					name: account.user.name,
+					email: account.user.email,
+				});
+				continue;
+			}
+			if (current)
+				return failure(409, "ACCOUNT_ACTIVE", "Select another account first.");
+			if (action === "remove") {
+				const response = await revokeDeviceSession(request, token);
+				if (!response.ok) return response;
+				return json({ success: true }, 200, new Headers(response.headers));
+			}
+			const headers = new Headers();
+			setActiveDeviceCookie(headers, request, token);
+			return json({ success: true }, 200, headers);
+		}
+		return action === "list" ? json(accounts) : unavailable();
+	}
+
 	async function deviceSessionAction(request: Request, revoke: boolean) {
 		if (!trustedRequest(request.headers, true)) return forbidden();
 		const body = deviceSessionInput.safeParse(await requestBody(request));
@@ -1947,6 +2021,14 @@ export function createOwnedProjectEngine(
 			return json(publicDeviceSession(current), 200, headers);
 		}
 
+		return revokeDeviceSession(request, token);
+	}
+
+	async function revokeDeviceSession(request: Request, token: string) {
+		const name = `${multiCookiePrefix}${token.toLowerCase()}`;
+		const headers = new Headers();
+		const invalid = () =>
+			failure(401, "INVALID_SESSION_TOKEN", "Invalid session token", headers);
 		const path = "/multi-session/revoke";
 		return store.transaction(async (client) => {
 			const observed = await readBrowserRouteSession(
@@ -4067,6 +4149,12 @@ export function createOwnedProjectEngine(
 			if (!trustedRequest(request.headers, false)) return forbidden();
 			return publicSDKConfiguration();
 		}
+		if (path === "/sdk/device-accounts" && request.method === "GET")
+			return sdkDeviceAccounts(request, "list");
+		if (path === "/sdk/device-accounts/switch" && request.method === "POST")
+			return sdkDeviceAccounts(request, "switch");
+		if (path === "/sdk/device-accounts/remove" && request.method === "POST")
+			return sdkDeviceAccounts(request, "remove");
 		if (path === "/sdk/sessions" && request.method === "GET")
 			return listSdkSessions(request);
 		if (path === "/sdk/avatar" && request.method === "POST") {

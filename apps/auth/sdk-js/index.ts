@@ -4,6 +4,7 @@ import { createTenantBillingClient } from "../sdk/tenant-billing";
 
 export type {
 	AllAuthClientError,
+	AllAuthDeviceAccount,
 	AllAuthInvitation,
 	AllAuthOrganization,
 	AllAuthOrganizationMember,
