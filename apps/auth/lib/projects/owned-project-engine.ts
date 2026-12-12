@@ -88,6 +88,7 @@ import {
 	afterOwnedProjectCommit,
 	createProjectEngineStore,
 	projectUserResponse,
+	resumeAuthAttempt,
 } from "./owned-project-engine-store";
 import type { ProjectGuestProof } from "./owned-project-guest";
 import { createOwnedProjectGuest } from "./owned-project-guest";
@@ -1655,6 +1656,8 @@ export function createOwnedProjectEngine(
 			);
 			if (result.status === "rejected") {
 				await store.transaction(async (client) => {
+					if ("attemptId" in result && typeof result.attemptId === "string")
+						await resumeAuthAttempt(client, result.attemptId);
 					await security.failed(client, request, path);
 					await recordPrimaryFailure(client, request, path, result.code);
 				});

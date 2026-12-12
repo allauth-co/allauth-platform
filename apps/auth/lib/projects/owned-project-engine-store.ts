@@ -108,6 +108,23 @@ export async function checkpointOwnedProjectWrites(client: PoolClient) {
 	};
 }
 
+/** Resume only an internal identifier read from a verified proof under a row lock. */
+export async function resumeAuthAttempt(
+	client: PoolClient,
+	attemptId?: string | null,
+) {
+	if (
+		attemptId &&
+		/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(
+			attemptId,
+		)
+	)
+		await client.query(
+			"SELECT set_config('allauth.auth_attempt_id', $1, true)",
+			[attemptId],
+		);
+}
+
 /** All calls in a transaction, including database triggers, use the selected realm's schema. */
 export function createProjectEngineStore(
 	database: Pool,
@@ -136,7 +153,13 @@ export function createProjectEngineStore(
 		commitEffects.set(client, effects);
 		try {
 			await client.query("BEGIN");
-			await client.query(`SET LOCAL search_path TO "${schema}", pg_temp`);
+			// Only the current transaction can supply an attempt ID. Old writers and
+			// pre-migration realms continue to use the same event insert contract.
+			await client.query(
+				// SET preserves the caller's option to choose transaction isolation
+				// before the first query. Both values are server-owned.
+				`SET LOCAL search_path TO "${schema}", pg_temp; SET LOCAL allauth.auth_attempt_id TO '${crypto.randomUUID()}'`,
+			);
 			result = await work(client);
 			await client.query("COMMIT");
 		} catch (error) {

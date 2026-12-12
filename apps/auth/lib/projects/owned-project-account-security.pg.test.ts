@@ -80,6 +80,7 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 			"030-auth-methods",
 			"038-project-session-security",
 			"040-session-tasks",
+			"049-authentication-attempts",
 		]) {
 			await db.query(
 				readFileSync(
@@ -259,6 +260,13 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 		).toBe(403);
 		const again = await call("/sign-in/email", credentials);
 		expect(await again.json()).toMatchObject({ twoFactorRedirect: true });
+		const retry = await call(
+			"/two-factor/verify-totp",
+			{ code: "invalid" },
+			cookies(again),
+		);
+		expect(retry.status).toBe(401);
+		expect(await retry.json()).not.toHaveProperty("attemptId");
 		const proved = await call(
 			"/two-factor/verify-totp",
 			{ code },
@@ -266,6 +274,39 @@ describe.skipIf(!existsSync(fixture))("opt-in project account controls", () => {
 		);
 		expect(await proved.json()).toMatchObject({ task: "select-organization" });
 		expect(cookies(proved)).not.toContain(".session_token=");
+		const completed = await call(
+			"/session-tasks/select-organization",
+			{ organizationId: id },
+			cookies(proved),
+		);
+		expect(completed.status).toBe(200);
+		const attempts = await db.query(
+			`SELECT "authAttemptId",array_agg(type ORDER BY "createdAt") AS types
+			FROM "allauthEvent" WHERE "authAttemptId" IN (
+				SELECT "authAttemptId" FROM "allauthEvent" WHERE type='auth.sign-in' AND "userId"=$1
+			) AND type IN ('auth.mfa-required','auth.session-task-required','auth.session-task-completed','auth.sign-in')
+			GROUP BY "authAttemptId" ORDER BY min("createdAt")`,
+			[id],
+		);
+		expect(attempts.rows.map((row) => row.types)).toEqual([
+			[
+				"auth.session-task-required",
+				"auth.sign-in",
+				"auth.session-task-completed",
+			],
+			[
+				"auth.mfa-required",
+				"auth.sign-in",
+				"auth.session-task-required",
+				"auth.sign-in",
+				"auth.session-task-completed",
+			],
+		]);
+		for (const row of attempts.rows) {
+			expect(
+				cookies(again) + cookies(proved) + cookies(completed),
+			).not.toContain(row.authAttemptId);
+		}
 	});
 
 	it("binds fresh proof to the browser, account, realm, origin and session without resetting session age", async () => {
