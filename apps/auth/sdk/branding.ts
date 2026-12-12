@@ -89,6 +89,48 @@ export function publicBranding(value: unknown): AllAuthPublicBranding | null {
 	};
 }
 
+/** The public part of project registration settings. Address restrictions stay on the server. */
+export type AllAuthRegistration = {
+	mode: "open" | "invite-only" | "waitlist";
+	terms?: { url: string; version: string };
+};
+
+/** Check links before displaying them and keep only public registration fields. */
+export function publicRegistration(value: unknown): AllAuthRegistration {
+	const invalid = () => new Error("Registration settings could not be loaded.");
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw invalid();
+	const { mode, terms } = value as Record<string, unknown>;
+	if (mode !== "open" && mode !== "invite-only" && mode !== "waitlist")
+		throw invalid();
+	if (terms === undefined) return { mode };
+	if (!terms || typeof terms !== "object" || Array.isArray(terms))
+		throw invalid();
+	const { url, version } = terms as Record<string, unknown>;
+	if (
+		typeof version !== "string" ||
+		!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(version) ||
+		typeof url !== "string" ||
+		url.length > 512
+	)
+		throw invalid();
+	try {
+		const link = new URL(url);
+		if (
+			link.protocol !== "https:" ||
+			link.username ||
+			link.password ||
+			link.search ||
+			link.hash ||
+			link.href !== url
+		)
+			throw invalid();
+	} catch {
+		throw invalid();
+	}
+	return { mode, terms: { url, version } };
+}
+
 /** Accept the original capability contract and optional centrally managed application branding. */
 export function publicSDKConfiguration(value: unknown) {
 	if (!value || typeof value !== "object" || Array.isArray(value))
@@ -184,6 +226,9 @@ export function publicSDKConfiguration(value: unknown) {
 		throw new Error("Sign-in options could not be loaded.");
 	return {
 		capabilities: {
+			...(fields.registration === undefined
+				? {}
+				: { registration: publicRegistration(fields.registration) }),
 			...(typeof enterpriseSSO === "boolean" ? { enterpriseSSO } : {}),
 			...(tenantBilling === true ? { tenantBilling } : {}),
 			...(phoneSettings === true ? { phoneSettings } : {}),

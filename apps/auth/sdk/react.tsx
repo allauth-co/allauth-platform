@@ -31,10 +31,11 @@ import { TenantBillingPanel } from "./tenant-billing-panel";
 export { signInWithPopup } from "./oauth-popup";
 
 import { AllAuthWordmark } from "./allauth-wordmark";
-import type { AllAuthPublicBranding } from "./branding";
+import type { AllAuthPublicBranding, AllAuthRegistration } from "./branding";
 import {
 	brandForeground,
 	brandLinkColor,
+	publicRegistration,
 	publicSDKConfiguration,
 } from "./branding";
 import { googleIcon } from "./google-icon";
@@ -134,6 +135,8 @@ export type AllAuthCapabilities = {
 	twoFactor: boolean;
 	/** False when the environment disallows registration; omitted by older servers. */
 	signUpEnabled?: boolean;
+	/** Optional new-account admission and explicit terms agreement. */
+	registration?: AllAuthRegistration;
 	/** Whether password signup must wait for email verification; older servers default to true. */
 	emailVerificationRequired?: boolean;
 	/** True only when the native server has profile image storage configured. */
@@ -1929,8 +1932,206 @@ export type SignUpProps = AuthAppearance &
 		checkEmailUrl?: string;
 	};
 
-/** Create an account and keep pending email verification separate from the final callback. */
-export function SignUp({
+/** Apply the current project's registration settings before offering any new-account method. */
+export function SignUp(props: SignUpProps) {
+	const { capabilities, basePath } = useAllAuth();
+	if (
+		capabilities?.registration === undefined ||
+		capabilities.signUpEnabled === false
+	)
+		return <SignUpForm {...props} />;
+	let settings: AllAuthRegistration;
+	try {
+		settings = publicRegistration(capabilities.registration);
+	} catch {
+		return (
+			<Notice message="Registration settings could not be loaded." error />
+		);
+	}
+	return (
+		<Registration
+			key={JSON.stringify([basePath, settings])}
+			settings={settings}
+			form={props}
+		/>
+	);
+}
+
+function Registration({
+	settings,
+	form,
+}: {
+	settings: AllAuthRegistration;
+	form: SignUpProps;
+}) {
+	const {
+		client,
+		capabilities,
+		basePath,
+		publicBranding,
+		signInUrl,
+		afterSignUpUrl,
+	} = useAllAuth();
+	const { intent } = useAuthReturnTo(
+		form.afterSignUpUrl,
+		afterSignUpUrl,
+		basePath,
+	);
+	const [waiting, setWaiting] = useState(settings.mode === "waitlist");
+	const [received, setReceived] = useState(false);
+	const [checked, setChecked] = useState(false);
+	const [accepted, setAccepted] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const id = useId();
+	const active = useRef<AbortController | null>(null);
+	useEffect(() => () => active.current?.abort(), []);
+	const bot = useRegistrationChallenge(
+		basePath,
+		waiting && !received && capabilities?.botChallenge === true,
+	);
+	const terms = settings.terms;
+	if (!waiting && (!terms || accepted)) return <SignUpForm {...form} />;
+	const heading = waiting ? "Join the waitlist" : "Review the terms";
+	async function submit(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (active.current || !event.currentTarget.reportValidity()) return;
+		if (waiting ? received || bot.blocked : !checked || !terms) return;
+		const controller = new AbortController();
+		active.current = controller;
+		const { signal } = controller;
+		setError("");
+		setBusy(true);
+		try {
+			if (waiting) {
+				const email = String(
+					new FormData(event.currentTarget).get("email") ?? "",
+				).trim();
+				const result = await client.registration.request(
+					{ email },
+					{ ...bot.fetchOptions, signal },
+				);
+				if (result.error) throw result.error;
+				if (result.data?.received !== true)
+					throw new Error("Please request access again.");
+				if (!signal.aborted) setReceived(true);
+			} else if (terms) {
+				const result = await client.registration.accept(
+					{ accepted: true, ...terms },
+					{ signal },
+				);
+				if (result.error) throw result.error;
+				if (result.data?.accepted !== true)
+					throw new Error("Reload this page to review the current terms.");
+				if (!signal.aborted) setAccepted(true);
+			}
+		} catch (reason) {
+			if (!signal.aborted) setError(authError(reason));
+		} finally {
+			if (!signal.aborted) {
+				if (waiting) bot.reset();
+				active.current = null;
+				setBusy(false);
+			}
+		}
+	}
+	return (
+		<section
+			className={`allauth allauth-card allauth-auth-card ${form.className ?? ""}`}
+			style={authCardStyle(form.style, publicBranding)}
+			aria-label={heading}
+		>
+			<AuthHeader
+				logo={form.logo}
+				defaultTitle={heading}
+				defaultSubtitle={
+					waiting
+						? "Request access with your email address."
+						: "Finish signing up in this browser within 15 minutes."
+				}
+			/>
+			<div className="allauth-auth-body">
+				<Notice message={error} error />
+				{waiting ? (
+					<>
+						{received ? (
+							<Notice message="Request received. An administrator can review eligible requests." />
+						) : (
+							<form className="allauth-auth-form" onSubmit={submit}>
+								<Field label="Email address" id={id}>
+									<input
+										id={id}
+										name="email"
+										type="email"
+										maxLength={320}
+										autoComplete="email"
+										required
+										disabled={busy}
+									/>
+								</Field>
+								{bot.field}
+								<button
+									type="submit"
+									className="allauth-primary"
+									disabled={busy || bot.blocked}
+								>
+									Request access
+								</button>
+							</form>
+						)}
+						<button
+							type="button"
+							className="allauth-secondary"
+							disabled={busy}
+							onClick={() => {
+								setError("");
+								setWaiting(false);
+							}}
+						>
+							I have an invitation or approval
+						</button>
+					</>
+				) : (
+					terms && (
+						<form className="allauth-auth-form" onSubmit={submit}>
+							<label>
+								<input
+									type="checkbox"
+									checked={checked}
+									disabled={busy}
+									required
+									onChange={(event) => setChecked(event.target.checked)}
+								/>{" "}
+								I agree to the{" "}
+								<a href={terms.url} target="_blank" rel="noopener noreferrer">
+									terms of service
+								</a>{" "}
+								(version {terms.version}).
+							</label>
+							<button
+								type="submit"
+								className="allauth-primary"
+								disabled={busy || !checked}
+							>
+								Continue
+							</button>
+						</form>
+					)
+				)}
+			</div>
+			<AuthFooter>
+				<p>
+					Already have an account?{" "}
+					<a href={withAuthReturnTo(form.signInUrl ?? signInUrl, intent)}>
+						Sign in
+					</a>
+				</p>
+			</AuthFooter>
+		</section>
+	);
+}
+
+function SignUpForm({
 	className = "",
 	style,
 	afterSignUpUrl: target,
@@ -2114,6 +2315,11 @@ export function SignUp({
 					/>
 				) : (
 					<>
+						{!message &&
+							capabilities.registration &&
+							capabilities.registration.mode !== "open" && (
+								<Notice message="Use the email address your administrator approved." />
+							)}
 						{!message && alternatives.buttons}
 						{capabilities.oauthPopup &&
 							(capabilities.oidcLabel ||
