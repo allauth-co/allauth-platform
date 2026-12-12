@@ -93,7 +93,8 @@ it("keeps the hosted SMS challenge ahead of membership selection", async () => {
 	}
 });
 
-it("selects a membership and presents setup and one-time backup codes before checking an authenticator", async () => {
+/** @see ../../../../docs/content/docs/integrations/allauth-session-tasks.mdx */
+it("allows a retry after a mistyped authenticator code and clears setup details when verification expires", async () => {
 	const fetcher = vi
 		.fn()
 		.mockResolvedValueOnce(
@@ -113,7 +114,19 @@ it("selects a membership and presents setup and one-time backup codes before che
 			}),
 		)
 		.mockResolvedValueOnce(
-			Response.json({ message: "Invalid code" }, { status: 401 }),
+			Response.json(
+				{ code: "INVALID_CODE", message: "Invalid code" },
+				{ status: 401 },
+			),
+		)
+		.mockResolvedValueOnce(
+			Response.json(
+				{
+					code: "SESSION_TASK_EXPIRED",
+					message: "Start sign-in again to continue.",
+				},
+				{ status: 401 },
+			),
 		);
 	vi.stubGlobal("fetch", fetcher);
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -162,6 +175,16 @@ it("selects a membership and presents setup and one-time backup codes before che
 		expect(element.querySelector('[role="alert"]')?.textContent).toBe(
 			"Invalid code",
 		);
+		expect(element.textContent).toContain("abcde-fghij");
+		await click("Verify and sign in");
+		expect(element.querySelector('[role="alert"]')?.textContent).toBe(
+			"Start sign-in again to continue.",
+		);
+		expect(element.textContent).not.toContain("ABCDEFGH");
+		expect(element.textContent).not.toContain("abcde-fghij");
+		expect(element.querySelector("svg")).toBeNull();
+		expect(element.querySelector("form")).toBeNull();
+		expect(element.querySelector("a")?.getAttribute("href")).toBe("/sign-in");
 	} finally {
 		await act(async () => root.unmount());
 		element.remove();

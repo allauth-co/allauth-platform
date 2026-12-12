@@ -78,14 +78,20 @@ export function HostedSessionTasks({
 				const value: unknown = await response.json();
 				controller.signal.throwIfAborted();
 				if (!response.ok) {
-					const parsed = z.object({ message: z.string() }).safeParse(value);
-					if (response.status === 401 && action !== "verify-mfa")
+					const failure = z
+						.object({
+							code: z.string().optional(),
+							message: z.string().optional(),
+						})
+						.safeParse(value).data;
+					// Invalid codes and expired tasks both return 401. Only a live
+					// challenge can still use the displayed setup key and recovery codes.
+					if (
+						failure?.code === "SESSION_TASK_EXPIRED" ||
+						(response.status === 401 && action !== "verify-mfa")
+					)
 						setStep(undefined);
-					setError(
-						parsed.success
-							? parsed.data.message
-							: "Start sign-in again to continue.",
-					);
+					setError(failure?.message || "Start sign-in again to continue.");
 					return;
 				}
 				const data = status.parse(value);
