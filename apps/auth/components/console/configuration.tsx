@@ -97,11 +97,16 @@ function ScopedConfiguration({
 		!!policy?.supportAccess &&
 		!supportCallbackSchema.safeParse(policy.supportAccess.callbackUrl).success;
 	const invalidAccountSecurity =
-		!!policy?.accountSecurity &&
-		(!accountSecuritySchema.safeParse(policy.accountSecurity).success ||
-			(policy.accountSecurity.verifyNewDevices &&
-				(!policy.requireEmailVerification ||
-					(!data?.providers.email && policy.mfaMode !== "required"))));
+		(Boolean(
+			policy?.sessionTasks?.requireMfaEnrollment ||
+				policy?.sessionTasks?.selectOrganization,
+		) &&
+			!policy?.requireEmailVerification) ||
+		(!!policy?.accountSecurity &&
+			(!accountSecuritySchema.safeParse(policy.accountSecurity).success ||
+				(policy.accountSecurity.verifyNewDevices &&
+					(!policy.requireEmailVerification ||
+						(!data?.providers.email && policy.mfaMode !== "required")))));
 	const cannotSave =
 		busy ||
 		invalidPasswordPolicy ||
@@ -488,15 +493,62 @@ function ScopedConfiguration({
 								</div>
 							)}
 							{tab === "Account security" && project && (
-								<AccountControls
-									value={policy.accountSecurity ?? {}}
-									busy={busy}
-									canVerify={
-										policy.requireEmailVerification &&
-										(data.providers.email || policy.mfaMode === "required")
-									}
-									change={(value) => change("accountSecurity", value)}
-								/>
+								<>
+									<div className="console-card mb-6">
+										<div className="console-card-heading">
+											<div>
+												<h2>Sign-in tasks</h2>
+												<p>
+													Users receive a session after they finish all required
+													steps. Require verified email addresses first. Use
+													hosted sign-in or add the task routes to your app
+													before turning these on.
+												</p>
+											</div>
+										</div>
+										<Setting
+											title="Set up MFA at sign-in"
+											description="Ask people without a second factor to set up an authenticator app. Existing required MFA rules still apply."
+											disabled={
+												busy ||
+												(!policy.requireEmailVerification &&
+													!policy.sessionTasks?.requireMfaEnrollment)
+											}
+											checked={!!policy.sessionTasks?.requireMfaEnrollment}
+											onChange={(requireMfaEnrollment) =>
+												change("sessionTasks", {
+													...policy.sessionTasks,
+													requireMfaEnrollment,
+												})
+											}
+										/>
+										<Setting
+											title="Choose an organization"
+											description="Ask members to select a current organization when signing in. People without memberships can still sign in and accept invitations."
+											disabled={
+												busy ||
+												(!policy.requireEmailVerification &&
+													!policy.sessionTasks?.selectOrganization)
+											}
+											checked={!!policy.sessionTasks?.selectOrganization}
+											onChange={(selectOrganization) =>
+												change("sessionTasks", {
+													...policy.sessionTasks,
+													selectOrganization,
+												})
+											}
+										/>
+									</div>
+									<AccountControls
+										value={policy.accountSecurity ?? {}}
+										busy={busy}
+										canVerify={
+											policy.requireEmailVerification &&
+											(data.providers.email || policy.mfaMode === "required")
+										}
+										change={(value) => change("accountSecurity", value)}
+									/>
+								</>
 							)}
 							{tab === "Support access" && project && (
 								<div className="console-card">

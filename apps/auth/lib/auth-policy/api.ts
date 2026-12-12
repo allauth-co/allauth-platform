@@ -104,16 +104,33 @@ async function configurationResponse(
 	const managed = await dependencies.capabilities?.(scope);
 	let stored: StoredAuthPolicy;
 	if (input) {
-		if (scope.type !== "project" && input.policy.accountSecurity)
+		if (
+			scope.type !== "project" &&
+			(input.policy.accountSecurity || input.policy.sessionTasks)
+		)
 			throw httpError("BAD_REQUEST", {
 				message: "Account controls require an application project.",
 			});
-		if (scope.type === "project" && !input.policy.accountSecurity) {
+		if (
+			scope.type === "project" &&
+			(!input.policy.accountSecurity || !input.policy.sessionTasks)
+		) {
 			// Legacy editors omit this field. Explicitly sending {} clears all controls.
-			const existing = (await dependencies.read(scope.id)).policy
-				.accountSecurity;
-			if (existing) input.policy.accountSecurity = existing;
+			const existing = (await dependencies.read(scope.id)).policy;
+			if (existing.accountSecurity && !input.policy.accountSecurity)
+				input.policy.accountSecurity = existing.accountSecurity;
+			if (existing.sessionTasks && !input.policy.sessionTasks)
+				input.policy.sessionTasks = existing.sessionTasks;
 		}
+		if (
+			(input.policy.sessionTasks?.requireMfaEnrollment ||
+				input.policy.sessionTasks?.selectOrganization) &&
+			!input.policy.requireEmailVerification
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Require verified email addresses before enabling sign-in tasks.",
+			});
 		if (
 			input.policy.accountSecurity?.verifyNewDevices &&
 			(!input.policy.requireEmailVerification ||

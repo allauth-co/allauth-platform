@@ -165,6 +165,34 @@ describe("configuration console authority and admission", () => {
 			).policy.accountSecurity,
 		).toEqual({});
 	});
+	it("preserves sign-in tasks across legacy updates and requires a project and verified email", async () => {
+		const sessionTasks = {
+			requireMfaEnrollment: true,
+			selectOrganization: true,
+		};
+		const save = (overrides: object) =>
+			state.request("PATCH", {
+				version: 0,
+				policy: { ...defaultAuthPolicy, ...overrides },
+			});
+		const stored = (await (await save({ sessionTasks })).json()) as ReturnType<
+			typeof defaultStoredAuthPolicy
+		>;
+		expect(stored.policy.sessionTasks).toEqual(sessionTasks);
+		state.read.mockResolvedValue(stored);
+		expect(await (await save({})).json()).toMatchObject({
+			policy: { sessionTasks },
+		});
+		await expect(
+			save({ requireEmailVerification: false }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		await expect(save({ sessionTasks: { skip: true } })).rejects.toThrow();
+		state.resolveScope.mockResolvedValue({ ...scope, type: "platform" });
+		await expect(save({ sessionTasks })).rejects.toMatchObject({
+			statusCode: 400,
+		});
+	});
+
 	it("rejects platform account controls, unsafe lockouts, impossible timeouts and unavailable verification", async () => {
 		const save = (accountSecurity: object) =>
 			state.request("PATCH", {

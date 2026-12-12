@@ -51,6 +51,7 @@ import {
 import { createOwnedProjectMfa } from "./owned-mfa";
 import { createOwnedMfaEnrollment } from "./owned-mfa-enrollment";
 import { createOwnedProjectPasskeyHttp } from "./owned-passkey-http";
+import { projectPasswordResetRequired } from "./owned-password-reset";
 import type { OwnedProjectAccountDeletionOptions } from "./owned-project-account-deletion";
 import { createOwnedProjectAccountDeletion } from "./owned-project-account-deletion";
 import type { ProjectAccountLinkOptions } from "./owned-project-account-links";
@@ -140,6 +141,7 @@ import {
 } from "./owned-project-security";
 import { createOwnedProjectSecurityManagement } from "./owned-project-security-management";
 import { createOwnedProjectServiceDirectory } from "./owned-project-service-directory";
+import { createProjectSessionTasks } from "./owned-project-session-tasks";
 import type { OwnedProjectSsoOptions } from "./owned-project-sso";
 import {
 	createOwnedProjectSso,
@@ -467,6 +469,12 @@ export function createOwnedProjectEngine(
 	const accountSecurity = platformAuthority
 		? undefined
 		: policy.accountSecurity;
+	const taskPolicy =
+		!platformAuthority &&
+		(policy.sessionTasks?.requireMfaEnrollment ||
+			policy.sessionTasks?.selectOrganization)
+			? policy.sessionTasks
+			: undefined;
 	if (
 		platformAuthority &&
 		(options.project.schemaName !== "public" ||
@@ -824,6 +832,7 @@ export function createOwnedProjectEngine(
 		rememberMe: boolean,
 		path: string,
 		prior?: ProjectSession,
+		selectedOrganization?: string,
 	) {
 		const id = randomUUID();
 		const token = btoa(
@@ -843,7 +852,7 @@ export function createOwnedProjectEngine(
 					: undefined,
 			ip: security.trustedIP(request) ?? "",
 			userAgent: request.headers.get("user-agent")?.slice(0, 512) ?? "",
-			activeOrganizationId: prior?.activeOrganizationId,
+			activeOrganizationId: selectedOrganization ?? prior?.activeOrganizationId,
 			activeTeamId: prior?.activeTeamId,
 		});
 		await store.recordEvent(client, {
@@ -863,6 +872,7 @@ export function createOwnedProjectEngine(
 		rememberMe: boolean,
 		path: string,
 		prior?: ProjectSession,
+		selectedOrganization?: string,
 	) {
 		const eventMetadata = primaryAuditMetadata(path);
 		const headers = new Headers();
@@ -959,6 +969,7 @@ export function createOwnedProjectEngine(
 			rememberMe,
 			eventMetadata.path,
 			prior,
+			selectedOrganization,
 		);
 		const id = session.id;
 		const primaryPath = isPrimaryAuthenticationPath(path);
@@ -1045,12 +1056,18 @@ export function createOwnedProjectEngine(
 		return { headers, session, token, user: projectUserResponse(user) };
 	}
 
-	function mfaContinuation(callback: string): string {
+	function mfaContinuation(callback: string, sessionTask = false): string {
 		const callbackURL = new URL(callback);
 		const callbackOrigin = callbackURL.origin;
 		const projectProxy = options.basePath !== "/api/auth";
 		const target = new URL(
-			projectProxy ? "/sign-in?challenge=two-factor" : "/two-factor",
+			projectProxy
+				? sessionTask
+					? "/sign-in?challenge=session-task"
+					: "/sign-in?challenge=two-factor"
+				: sessionTask
+					? "/two-factor?sessionTask=1"
+					: "/two-factor",
 			callbackOrigin,
 		);
 		if (
@@ -1085,6 +1102,43 @@ export function createOwnedProjectEngine(
 		return new Response(null, { status: 302, headers });
 	}
 
+	const taskCookie = `${prefix}session_task`;
+	const tasks =
+		taskPolicy &&
+		createProjectSessionTasks({
+			project: options.project,
+			store,
+			policy: taskPolicy,
+			origin,
+			secure,
+			issuer: options.appName ?? options.passkeys?.name ?? "AllAuth",
+			keys: options.mfaKeys ?? { secret: options.signingSecret },
+			readCookie: (headers) => tokenFrom(headers, taskCookie),
+			writeCookie: (headers, value, age) =>
+				writeCookie(headers, taskCookie, value, age),
+			clearPrimary(headers) {
+				writeCookie(headers, sessionCookie, "", 0);
+				writeCookie(headers, `${prefix}session_data`, "", 0);
+			},
+			readBody: requestBody,
+			admit: (request, operation) =>
+				factorAdmission(request, "session-tasks/" + operation),
+			deny: async (client, request, user) =>
+				(policy.mfaMode === "required" && !user.twoFactorEnabled) ||
+				(await security.admit(client, request, { email: user.email })),
+			auditContext: browserEventContext,
+			finish: (client, request, user, task) =>
+				createSession(
+					client,
+					user,
+					request,
+					task.rememberMe,
+					task.path,
+					undefined,
+					task.organizationId ?? undefined,
+				),
+		});
+
 	async function primaryResult(
 		client: PoolClient,
 		user: ProjectUser | null,
@@ -1115,6 +1169,15 @@ export function createOwnedProjectEngine(
 		if (missingSupportAdapter) return unsupported();
 		if (await security.denySession(client, request, user.email))
 			return securityBlocked();
+		if (
+			!platformAuthority &&
+			(await projectPasswordResetRequired(client, user.id))
+		)
+			return failure(
+				403,
+				"PASSWORD_RESET_REQUIRED",
+				"Use Forgot password to reset your password before signing in.",
+			);
 		if (policy.mfaMode === "required" && !user.twoFactorEnabled)
 			return forbidden();
 		const unfamiliar =
@@ -1197,6 +1260,27 @@ export function createOwnedProjectEngine(
 				headers,
 			);
 		}
+		const pending = await tasks?.begin(
+			client,
+			user,
+			request,
+			rememberMe,
+			primaryAuditMetadata(path).path,
+			callback,
+		);
+		if (pending?.ok && device?.setCookie)
+			pending.headers.append("Set-Cookie", device.setCookie);
+		if (pending)
+			return pending.ok &&
+				callback &&
+				!["/sign-in/email", "/sign-in/username", "/sign-in/email-otp"].includes(
+					path,
+				)
+				? redirect(
+						new Headers(pending.headers),
+						mfaContinuation(callback, true),
+					)
+				: pending;
 		const {
 			headers,
 			session,
@@ -1307,7 +1391,9 @@ export function createOwnedProjectEngine(
 		keys: options.mfaKeys ?? { secret: options.signingSecret },
 		issuer: options.appName ?? options.passkeys?.name ?? "AllAuth",
 		secureCookies: secure,
-		mfaRequired: policy.mfaMode === "required",
+		mfaRequired:
+			policy.mfaMode === "required" ||
+			Boolean(taskPolicy?.requireMfaEnrollment),
 		auditContext: browserEventContext,
 		async lockAuthority(client, request, { fresh }) {
 			const current = await currentSession(request.headers, client);
@@ -1485,6 +1571,19 @@ export function createOwnedProjectEngine(
 					if (verifyOnly) return { verifiedUser: projectUserResponse(user) };
 					if (await security.denySession(client, request, user.email))
 						throw deniedMfa;
+					if (
+						!platformAuthority &&
+						(await projectPasswordResetRequired(client, user.id))
+					)
+						throw changedMfaOwner;
+					const task = await tasks?.begin(
+						client,
+						user,
+						request,
+						!pending.dontRememberMe,
+						path,
+					);
+					if (task) return { task };
 					return createSession(
 						client,
 						user,
@@ -1510,6 +1609,12 @@ export function createOwnedProjectEngine(
 			}
 			if ("verifiedUser" in result.session)
 				return json({ user: result.session.verifiedUser }, 200, browserHeaders);
+			if ("task" in result.session) {
+				const response = result.session.task;
+				for (const cookie of result.setCookies)
+					response.headers.append("Set-Cookie", cookie);
+				return response;
+			}
 			const { session, user, headers } = result.session;
 			// Expire the old primary before writing the newly authenticated session.
 			const cookies = new Set([
@@ -3105,6 +3210,10 @@ export function createOwnedProjectEngine(
 			},
 		});
 	async function clearUserAuthentication(client: PoolClient, userId: string) {
+		if (tasks)
+			await client.query('DELETE FROM "allauthSessionTask" WHERE "userId"=$1', [
+				userId,
+			]);
 		await client.query('DELETE FROM "oauthAccessToken" WHERE "userId"=$1', [
 			userId,
 		]);
@@ -3216,6 +3325,12 @@ export function createOwnedProjectEngine(
 			origin,
 			basePath: options.basePath,
 			policy,
+			// Creating recoveryHttp validates the trusted reset links and callbacks.
+			passwordRecoveryAvailable: Boolean(
+				recoveryHttp &&
+					recoveryOptions &&
+					emailConfigured(recoveryOptions.email.environment),
+			),
 			readBody: requestBody,
 			checkPasswordSafety: options.passwordChange?.checkPasswordSafety,
 			blockCreation: (client, request, email) =>
@@ -4038,6 +4153,10 @@ export function createOwnedProjectEngine(
 		const path = url.pathname.slice(options.basePath.length);
 		const denied = await requireRecentSignIn(request.headers, path);
 		if (denied) return denied;
+		if (tasks && path.startsWith("/session-tasks/")) {
+			if (!trustedRequest(request.headers, true)) return forbidden();
+			return tasks.dispatch(request, path);
+		}
 		if (options.managedServices && phonePaths.has(path)) {
 			if (request.method !== "POST" || !trustedRequest(request.headers, true))
 				return forbidden();

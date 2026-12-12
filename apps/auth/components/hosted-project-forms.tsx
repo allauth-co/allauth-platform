@@ -88,6 +88,12 @@ function useHostedAction() {
 }
 
 function complete(data: Record<string, unknown>, destination: string) {
+	if (data.sessionTaskRedirect === true) {
+		window.location.assign(
+			`/two-factor?${new URLSearchParams({ sessionTask: "1", callbackUrl: destination })}`,
+		);
+		return;
+	}
 	if (data.twoFactorRedirect === true) {
 		const query = new URLSearchParams({ callbackUrl: destination });
 		window.location.assign(`/two-factor?${query}`);
@@ -293,6 +299,12 @@ function PasswordForm({
 				callbackURL: appCallback(destination, window.location.origin),
 			});
 			if (!result.ok) {
+				if (result.data.code === "PASSWORD_RESET_REQUIRED") {
+					window.location.assign(
+						withAuthReturnTo("/forgot-password", destination),
+					);
+					return;
+				}
 				if (
 					(result.data.code ?? fields(result.data.error).code) ===
 					"EMAIL_NOT_VERIFIED"
@@ -470,6 +482,10 @@ export function HostedProjectSignIn({
 						<PhoneSignIn
 							basePath={basePath}
 							complete={(result) => {
+								if (result.twoFactorMethods?.includes("session-task")) {
+									complete({ sessionTaskRedirect: true }, destination);
+									return;
+								}
 								if (result.twoFactorRedirect) {
 									setMethods(result.twoFactorMethods);
 									setChallenge(true, result.twoFactorMethods);

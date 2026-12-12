@@ -55,6 +55,16 @@ export function useHostedPasskeySignIn({
 				if (signal.aborted) return;
 				if (result.error) throw result.error;
 				const target = appPath(destination);
+				if (
+					result.data &&
+					"sessionTaskRedirect" in result.data &&
+					result.data.sessionTaskRedirect === true
+				) {
+					window.location.assign(
+						`/two-factor?${new URLSearchParams({ sessionTask: "1", callbackUrl: target })}`,
+					);
+					return;
+				}
 				if (result.data?.twoFactorRedirect === true) {
 					if (inlineMfa) setChallenge(true);
 					else

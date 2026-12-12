@@ -461,6 +461,11 @@ const postEndpoints = new Set([
 	"two-factor/generate-backup-codes",
 	"two-factor/verify-totp",
 	"two-factor/verify-backup-code",
+	"session-tasks/status",
+	"session-tasks/select-organization",
+	"session-tasks/start-mfa",
+	"session-tasks/verify-mfa",
+	"session-tasks/cancel",
 ]);
 
 /** Keep the browser transport limited to endpoints used by the hosted SDK views. */

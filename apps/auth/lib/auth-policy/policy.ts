@@ -98,6 +98,12 @@ export const authPolicySchema = z
 		requireEmailVerification: z.boolean(),
 		passwordPolicy: passwordPolicySchema.default(defaultPasswordPolicy),
 		accountSecurity: accountSecuritySchema.optional(),
+		sessionTasks: z
+			.strictObject({
+				requireMfaEnrollment: z.boolean().optional(),
+				selectOrganization: z.boolean().optional(),
+			})
+			.optional(),
 		sessionExpiresInSeconds: z
 			.number()
 			.int()
