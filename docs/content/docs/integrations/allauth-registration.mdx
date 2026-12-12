@@ -25,6 +25,8 @@ Workspace managers can also use a same-origin console session with `/api/admin/p
 
 ## Restrict addresses
 
+Versioned settings updates preserve registration controls when an older editor omits them. To turn them off through the settings API, send `clearRegistration: true` alongside `version` and `policy`, and omit `policy.registration`. The console sends that flag when you turn off registration controls.
+
 Enter one domain or email per line, with up to 50 unique entries per list. The complete registration settings object can contain up to 2,600 characters of JSON. Entries are case insensitive.
 
 * Leave the allowed list empty to permit all domains. An allowed domain matches exactly.

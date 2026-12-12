@@ -113,11 +113,32 @@ async function configurationResponse(
 			throw httpError("BAD_REQUEST", {
 				message: "Account controls require an application project.",
 			});
-		if (scope.type === "project" && !input.policy.accountSecurity) {
-			// Legacy editors omit this field. Explicitly sending {} clears all controls.
-			const existing = (await dependencies.read(scope.id)).policy
-				.accountSecurity;
-			if (existing) input.policy.accountSecurity = existing;
+		if (
+			input.clearRegistration &&
+			(input.policy.registration || scope.type !== "project")
+		)
+			throw httpError("BAD_REQUEST");
+		if (
+			scope.type === "project" &&
+			(!input.policy.accountSecurity ||
+				(!input.policy.registration && !input.clearRegistration))
+		) {
+			// A legacy settings editor omits policies it does not yet understand.
+			const existing = (await dependencies.read(scope.id)).policy;
+			if (existing.accountSecurity && !input.policy.accountSecurity)
+				input.policy.accountSecurity = existing.accountSecurity;
+			if (
+				existing.registration &&
+				!input.policy.registration &&
+				!input.clearRegistration
+			) {
+				if (!input.policy.requireEmailVerification)
+					throw httpError("BAD_REQUEST", {
+						message:
+							"Turn off registration controls before disabling email verification.",
+					});
+				input.policy.registration = existing.registration;
+			}
 		}
 		if (
 			input.policy.accountSecurity?.verifyNewDevices &&

@@ -129,6 +129,45 @@ describe("configuration console authority and admission", () => {
 	beforeEach(async () => {
 		state = await setup();
 	});
+	/** @see ../../../../docs/content/docs/integrations/allauth-registration.mdx */
+	it("preserves registration rules on older settings writes and allows explicit removal", async () => {
+		const registration = {
+			mode: "invite-only" as const,
+			allow: [],
+			deny: [],
+			blockAliases: true,
+			blockDisposable: true,
+		};
+		state.read.mockResolvedValue({
+			...defaultStoredAuthPolicy(),
+			policy: { ...defaultAuthPolicy, registration },
+		});
+		const update = { version: 0, policy: defaultAuthPolicy };
+		expect(
+			(await (await state.request("PATCH", update)).json()).policy.registration,
+		).toEqual(registration);
+		expect(
+			(
+				await (
+					await state.request("PATCH", { ...update, clearRegistration: true })
+				).json()
+			).policy.registration,
+		).toBeUndefined();
+		await expect(
+			state.request("PATCH", {
+				...update,
+				policy: { ...defaultAuthPolicy, requireEmailVerification: false },
+			}),
+		).rejects.toMatchObject({ statusCode: 400 });
+		await expect(
+			state.request("PATCH", {
+				...update,
+				policy: { ...defaultAuthPolicy, registration },
+				clearRegistration: true,
+			}),
+		).rejects.toMatchObject({ statusCode: 400 });
+	});
+
 	it("keeps opt-in registration controls off the shared issuer", async () => {
 		const registration = {
 			mode: "invite-only",

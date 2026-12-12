@@ -123,7 +123,13 @@ function ScopedConfiguration({
 		try {
 			await managementRequest<Configuration>(path, {
 				method: "PATCH",
-				body: JSON.stringify({ version: data.version, policy }),
+				body: JSON.stringify({
+					version: data.version,
+					policy,
+					...(data.policy.registration && !policy.registration
+						? { clearRegistration: true }
+						: {}),
+				}),
 			});
 			if (active.current) {
 				toast.success("Settings saved");

@@ -154,6 +154,7 @@ export const defaultStoredAuthPolicy = (): StoredAuthPolicy => ({
 });
 export const authPolicyUpdateSchema = z
 	.object({
+		clearRegistration: z.literal(true).optional(),
 		version: z.number().int().min(0).max(2147483646),
 		policy: authPolicySchema,
 	})
