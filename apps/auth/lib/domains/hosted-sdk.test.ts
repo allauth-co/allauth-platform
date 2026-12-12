@@ -1393,3 +1393,40 @@ it("permits same-origin session task POSTs and exposes enrollment material only 
 		).json(),
 	).toEqual({ twoFactorRedirect: true, twoFactorMethods: ["session-task"] });
 });
+
+it("permits only same-origin account POSTs for reauthentication and device trust", async () => {
+	verifiedFixture();
+	gateway.dispatch.mockImplementation(async () =>
+		Response.json({ verified: true, password: "private", secret: "private" }),
+	);
+	for (const endpoint of [
+		"session/devices",
+		"session/forget-device",
+		"session/reverify",
+	]) {
+		expect((await GET(request(endpoint))).status).toBe(404);
+		const bearer = request(endpoint, "POST", { origin, body: {} });
+		bearer.headers.set("authorization", "Bearer fixture");
+		expect((await POST(bearer)).status).toBe(403);
+		expect(
+			(
+				await POST(
+					request(endpoint, "POST", {
+						origin: "https://evil.example",
+						body: {},
+					}),
+				)
+			).status,
+		).toBe(403);
+		const response = await POST(
+			request(endpoint, "POST", { origin, body: {} }),
+		);
+		expect(await response.json()).toEqual({ verified: true });
+		expect(response.headers.get("cache-control")).toBe("no-store");
+	}
+	verifiedFixture(id, "frontend-api");
+	expect(
+		(await POST(request("session/devices", "POST", { origin, body: {} })))
+			.status,
+	).toBe(403);
+});

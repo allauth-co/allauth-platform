@@ -475,6 +475,9 @@ const postEndpoints = new Set([
 	"session-tasks/start-mfa",
 	"session-tasks/verify-mfa",
 	"session-tasks/cancel",
+	"session/devices",
+	"session/reverify",
+	"session/forget-device",
 ]);
 
 /** Keep the browser transport limited to endpoints used by the hosted SDK views. */
