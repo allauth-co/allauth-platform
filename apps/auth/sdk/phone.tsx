@@ -3,6 +3,7 @@
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { proxyBasePath } from "./helpers";
+import { useAllAuthLocalization } from "./localization";
 
 type Readiness = {
 	sms: boolean;
@@ -47,10 +48,13 @@ async function submit(
 		throw new Error("This sign-in method is unavailable.");
 	const response = data as Record<string, unknown>;
 	if (!result.ok)
-		throw new Error(
-			typeof response.message === "string"
-				? response.message
-				: "Try another sign-in method.",
+		throw Object.assign(
+			new Error(
+				typeof response.message === "string"
+					? response.message
+					: "Try another sign-in method.",
+			),
+			{ code: typeof response.code === "string" ? response.code : undefined },
 		);
 	return response;
 }
@@ -107,6 +111,8 @@ function Turnstile({
 	action: string;
 	onChange: (value: string) => void;
 }) {
+	const { t } = useAllAuthLocalization();
+
 	const container = useRef<HTMLDivElement>(null);
 	const [error, setError] = useState(false);
 	useEffect(() => {
@@ -169,12 +175,7 @@ function Turnstile({
 	return (
 		<>
 			<div ref={container} />
-			{error && (
-				<p role="alert">
-					The bot check could not load. Reload this page or try another sign-in
-					method.
-				</p>
-			)}
+			{error && <p role="alert">{t("botLoadError")}</p>}
 		</>
 	);
 }
@@ -183,6 +184,8 @@ function useChallenge(
 	status: Readiness | null | undefined,
 	action: "register" | "sms",
 ) {
+	const { t } = useAllAuthLocalization();
+
 	const [token, setToken] = useState("");
 	const [version, setVersion] = useState(0);
 	useEffect(() => {
@@ -197,9 +200,7 @@ function useChallenge(
 				onChange={setToken}
 			/>
 		) : (
-			<p role="status">
-				Bot checks are unavailable. Choose another sign-in method.
-			</p>
+			<p role="status">{t("botUnavailable")}</p>
 		),
 		blocked: Boolean(status?.challenge && !token),
 		token,
@@ -225,6 +226,8 @@ function useActionChallenge(
 	enabled: boolean,
 	action: "register" | "sms",
 ) {
+	const { t } = useAllAuthLocalization();
+
 	const [retry, reload] = useState(0);
 	const status = useStatus(basePath, retry, enabled);
 	const challenge = useChallenge(enabled ? status : undefined, action);
@@ -236,13 +239,13 @@ function useActionChallenge(
 			field:
 				status === null ? (
 					<div role="alert">
-						Could not load the required bot check.{" "}
+						{t("botRequired")}{" "}
 						<button type="button" onClick={() => reload((value) => value + 1)}>
-							Retry bot check
+							{t("retryBot")}
 						</button>
 					</div>
 				) : (
-					<p role="status">Loading bot check…</p>
+					<p role="status">{t("loadingBot")}</p>
 				),
 			fetchOptions: undefined,
 		};
@@ -261,6 +264,8 @@ function PhoneForm({
 	basePath: string;
 	complete?: (result: Completion) => void | Promise<void>;
 }) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const [version, setVersion] = useState(0);
 	const status = useStatus(basePath, version);
 	const bot = useChallenge(status, "sms");
@@ -275,7 +280,7 @@ function PhoneForm({
 				className="allauth-secondary"
 				onClick={() => setVersion((value) => value + 1)}
 			>
-				Retry SMS options
+				{t("retrySms")}
 			</button>
 		);
 	if (
@@ -311,8 +316,7 @@ function PhoneForm({
 					},
 					bot.token,
 				);
-				if (typeof response.id !== "string")
-					throw new Error("Try again later.");
+				if (typeof response.id !== "string") throw new Error(t("retryLater"));
 				setId(response.id);
 				return;
 			} else {
@@ -340,28 +344,37 @@ function PhoneForm({
 						"id" in result.user
 					)
 						await complete({});
-					else throw new Error("Sign-in could not be confirmed.");
+					else throw new Error(t("signInFailed"));
 					return;
 				}
 			}
 			reset();
 			setVersion((value) => value + 1);
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "Try again later.");
+			setError(
+				errorText(
+					cause,
+					cause instanceof Error ? cause.message : t("retryLater"),
+				),
+			);
 		} finally {
 			bot.reset();
 			setBusy(false);
 		}
 	}
 	return (
-		<section className="allauth-stack" aria-label="SMS sign-in">
+		<section
+			{...attributes}
+			className="allauth-stack"
+			aria-label={t("smsTitle")}
+		>
 			{!complete && (
 				<p>
 					{enrolled
-						? "Verified phone ending in " + enrolled
+						? t("enrolledPhone", { suffix: enrolled })
 						: status.smsSecondFactor
-							? "Verify a phone to receive a second sign-in code by SMS."
-							: "Verify a phone to sign in with SMS. This does not change MFA or account recovery."}
+							? t("verifySecondFactor")
+							: t("verifyPhoneHelp")}
 				</p>
 			)}
 			{!open ? (
@@ -371,27 +384,24 @@ function PhoneForm({
 					onClick={() => setOpen(true)}
 				>
 					{complete
-						? "Sign in with SMS"
+						? t("smsSignIn")
 						: enrolled
-							? "Remove phone"
-							: "Verify a phone"}
+							? t("removePhone")
+							: t("addPhone")}
 				</button>
 			) : (
 				<form className="allauth-auth-form" onSubmit={handle}>
 					{enrolled ? (
 						<p>
 							{status.smsSecondFactor
-								? "Remove this number from your account?"
-								: "Remove this number and disable SMS sign-in for this account?"}
+								? t("removePhoneQuestion")
+								: t("disableSmsQuestion")}
 						</p>
 					) : id ? (
 						<>
-							<p>
-								If this number is eligible, enter the code sent to your phone
-								within five minutes.
-							</p>
+							<p>{t("smsExpires")}</p>
 							<label className="allauth-field">
-								SMS code
+								{t("smsCode")}
 								<input
 									key="code"
 									name="code"
@@ -405,7 +415,7 @@ function PhoneForm({
 					) : (
 						<>
 							<label className="allauth-field">
-								Phone with country code
+								{t("phone")}
 								<input
 									key="phone"
 									name="phone"
@@ -430,10 +440,10 @@ function PhoneForm({
 						disabled={busy || (!id && !enrolled && bot.blocked)}
 					>
 						{enrolled
-							? "Confirm removal"
+							? t("confirmRemoval")
 							: id
-								? "Verify code"
-								: "Send SMS code"}
+								? t("verifyCode")
+								: t("sendSms")}
 					</button>
 					<button
 						type="button"
@@ -441,7 +451,7 @@ function PhoneForm({
 						disabled={busy}
 						onClick={reset}
 					>
-						Cancel
+						{t("cancel")}
 					</button>
 				</form>
 			)}
@@ -474,17 +484,25 @@ type SmsFactorProps = SmsProps & { suffix: string } & (
 
 /** Ask for the enrolled number, send a challenge and continue the pending sign-in. */
 export function SmsFactor(props: SmsFactorProps) {
+	const { t, attributes } = useAllAuthLocalization();
+
 	const [version, setVersion] = useState(0);
 	const status = useStatus(props.basePath, version);
-	if (status === undefined) return <p role="status">Loading SMS options…</p>;
+	if (status === undefined)
+		return (
+			<p {...attributes} role="status">
+				{t("loadingSms")}
+			</p>
+		);
 	if (!status?.smsSecondFactor || !status.sms || !/^\d{4}$/.test(props.suffix))
 		return (
 			<button
+				{...attributes}
 				type="button"
 				className="allauth-secondary"
 				onClick={() => setVersion((value) => value + 1)}
 			>
-				Retry SMS options
+				{t("retrySms")}
 			</button>
 		);
 	return (
@@ -520,6 +538,8 @@ function PhoneProof({
 	suffix?: string;
 	verify: (input: SmsCode, signal: AbortSignal) => Promise<void>;
 }) {
+	const { t, attributes, errorText } = useAllAuthLocalization();
+
 	const [id, setId] = useState("");
 	const [phone, setPhone] = useState("");
 	const [code, setCode] = useState("");
@@ -556,16 +576,17 @@ function PhoneProof({
 				);
 				if (controller.signal.aborted) return;
 				if (typeof result.id !== "string" || !result.id)
-					throw new Error("SMS verification is unavailable.");
+					throw new Error(t("smsUnavailable"));
 				setId(result.id);
 				setPhone("");
 			}
 		} catch (cause) {
 			if (!controller.signal.aborted)
 				setError(
-					cause instanceof Error
-						? cause.message
-						: "SMS verification could not be completed.",
+					errorText(
+						cause,
+						cause instanceof Error ? cause.message : t("smsFailed"),
+					),
 				);
 		} finally {
 			if (active.current === controller) {
@@ -577,18 +598,12 @@ function PhoneProof({
 		}
 	}
 	return (
-		<form className="allauth-auth-form" onSubmit={handle}>
+		<form {...attributes} className="allauth-auth-form" onSubmit={handle}>
 			{!id ? (
 				<>
-					<p>
-						{suffix
-							? "Enter the phone number ending in " +
-								suffix +
-								" to receive a sign-in code."
-							: "Verify your phone, then confirm an email address to finish creating your account."}
-					</p>
+					<p>{suffix ? t("phonePrompt", { suffix }) : t("smsSignUpHelp")}</p>
 					<label className="allauth-field">
-						Phone with country code
+						{t("phone")}
 						<input
 							key="phone"
 							type="tel"
@@ -605,11 +620,9 @@ function PhoneProof({
 				</>
 			) : (
 				<>
-					<p>
-						If the number is eligible, check your phone for the text message.
-					</p>
+					<p>{t("smsSent")}</p>
 					<label className="allauth-field">
-						SMS code
+						{t("smsCode")}
 						<input
 							key="code"
 							required
@@ -634,7 +647,7 @@ function PhoneProof({
 				className="allauth-primary"
 				disabled={disabled || busy || (!id && bot.blocked)}
 			>
-				{id ? "Verify SMS code" : "Send SMS code"}
+				{id ? t("verifySms") : t("sendSms")}
 			</button>
 			{id && (
 				<button
@@ -647,7 +660,7 @@ function PhoneProof({
 						setError("");
 					}}
 				>
-					Enter phone again
+					{t("reenterPhone")}
 				</button>
 			)}
 		</form>
@@ -666,6 +679,8 @@ export function PhoneSignUp({
 	onOpen?: () => void;
 	complete: (result: { sessionTaskRedirect?: boolean }) => void | Promise<void>;
 }) {
+	const { t, attributes } = useAllAuthLocalization();
+
 	const status = useStatus(basePath, 0);
 	const [open, setOpen] = useState(false);
 	const [id, setId] = useState("");
@@ -679,6 +694,7 @@ export function PhoneSignUp({
 	if (!open)
 		return (
 			<button
+				{...attributes}
 				type="button"
 				className="allauth-secondary"
 				disabled={disabled}
@@ -687,11 +703,15 @@ export function PhoneSignUp({
 					setOpen(true);
 				}}
 			>
-				Sign up with SMS
+				{t("smsSignUp")}
 			</button>
 		);
 	return (
-		<section className="allauth-stack" aria-label="Sign up with SMS">
+		<section
+			{...attributes}
+			className="allauth-stack"
+			aria-label={t("smsSignUp")}
+		>
 			{id ? (
 				<PhoneRegistration
 					key={id}
@@ -716,8 +736,7 @@ export function PhoneSignUp({
 							signal,
 						);
 						if (signal.aborted) return;
-						if (result.verified !== true)
-							throw new Error("Your phone could not be verified.");
+						if (result.verified !== true) throw new Error(t("phoneFailed"));
 						setId(input.id);
 					}}
 				/>
@@ -728,7 +747,7 @@ export function PhoneSignUp({
 				disabled={disabled || busy}
 				onClick={reset}
 			>
-				Cancel
+				{t("cancel")}
 			</button>
 		</section>
 	);
@@ -747,6 +766,8 @@ function PhoneRegistration({
 	complete: (result: { sessionTaskRedirect?: boolean }) => void | Promise<void>;
 	setBusy: (busy: boolean) => void;
 }) {
+	const { t, errorText } = useAllAuthLocalization();
+
 	const [name, setName] = useState("");
 	const [email, setEmail] = useState("");
 	const [otp, setOtp] = useState("");
@@ -779,8 +800,7 @@ function PhoneRegistration({
 					controller.signal,
 				);
 				if (controller.signal.aborted) return;
-				if (result.success !== true)
-					throw new Error("Email verification could not start.");
+				if (result.success !== true) throw new Error(t("emailFailed"));
 				setSent(true);
 				return;
 			}
@@ -811,15 +831,16 @@ function PhoneRegistration({
 				!user.id ||
 				session.userId !== user.id
 			)
-				throw new Error("Account creation could not be confirmed.");
+				throw new Error(t("creationUnconfirmed"));
 			setConfirmed(true);
 			await complete({});
 		} catch (cause) {
 			if (!controller.signal.aborted)
 				setError(
-					cause instanceof Error
-						? cause.message
-						: "Account creation could not be completed.",
+					errorText(
+						cause,
+						cause instanceof Error ? cause.message : t("creationFailed"),
+					),
 				);
 		} finally {
 			if (active.current === controller) {
@@ -834,15 +855,15 @@ function PhoneRegistration({
 		return error ? (
 			<p role="alert">{error}</p>
 		) : (
-			<p role="status">Continuing sign-in…</p>
+			<p role="status">{t("continuingSignIn")}</p>
 		);
 	return (
 		<form className="allauth-auth-form" onSubmit={handle}>
 			{sent ? (
 				<>
-					<p>Enter the six-digit code sent to {email.trim()}.</p>
+					<p>{t("emailPrompt", { email: email.trim() })}</p>
 					<label className="allauth-field">
-						Email code
+						{t("emailCode")}
 						<input
 							key="email-code"
 							value={otp}
@@ -859,11 +880,9 @@ function PhoneRegistration({
 				</>
 			) : (
 				<>
-					<p>
-						Phone verified. Confirm your email to finish creating your account.
-					</p>
+					<p>{t("phoneVerified")}</p>
 					<label className="allauth-field">
-						Full name
+						{t("fullName")}
 						<input
 							key="name"
 							autoComplete="name"
@@ -875,7 +894,7 @@ function PhoneRegistration({
 						/>
 					</label>
 					<label className="allauth-field">
-						Email address
+						{t("email")}
 						<input
 							key="email"
 							type="email"
@@ -899,7 +918,7 @@ function PhoneRegistration({
 				className="allauth-primary"
 				disabled={disabled || !name.trim() || (sent && bot.blocked)}
 			>
-				{sent ? "Create account" : "Send email code"}
+				{sent ? t("createAccount") : t("sendEmailCode")}
 			</button>
 			{sent && (
 				<button
@@ -913,7 +932,7 @@ function PhoneRegistration({
 						bot.reset();
 					}}
 				>
-					Change email
+					{t("changeEmail")}
 				</button>
 			)}
 		</form>
