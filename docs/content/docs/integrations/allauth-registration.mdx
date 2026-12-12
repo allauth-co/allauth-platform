@@ -15,6 +15,14 @@ In the project's authentication settings, turn on email verification, open **Reg
 
 Sign in with an existing account as usual. The rules cover new accounts created through email and password, username, email codes, magic links, social providers and enterprise sign-in. A social provider must supply a verified email. Anonymous and wallet-only accounts cannot be created while registration controls are enabled. Administrative creation, directory provisioning and imports remain separate trusted operations.
 
+### Limit registration by network or country
+
+In **Registration**, enter one IPv4 or IPv6 range per line under **Blocked IP networks**. Use CIDR notation such as `192.0.2.0/24`, `2001:db8::/32` or a single address with `/32` or `/128`. Use IPv4 notation for mapped IPv4 addresses. Under **Blocked countries**, enter one ISO 3166-1 alpha-2 code per line. Each list allows up to 50 unique entries within the existing settings size limit. Saved policies use the optional `blockedNetworks` and `blockedCountries` arrays.
+
+The service checks the trusted network address at waitlist entry and again when creating an account, including provider callbacks and approved invitations. The waitlist response stays the same for denied requests. The browser receives neither list. Network rules require a trusted client IP. Country rules also require a readable GeoLite2 City or GeoIP2 City file at the absolute path in `ALLAUTH_GEOIP_DATABASE` on every replica. The service looks up the network country locally. A proxy or VPN can change the observed location. No additional coordinates or country history are saved.
+
+Test the proxy, hosted domain and provider callbacks in Development. Configure the edge to overwrite client IP headers and ensure the signed proxy passes a trusted client address. If the required address or country is unavailable, the service denies new registrations. Existing sign-in still works. Clear the affected lists and save to disable the restrictions.
+
 ## Invite or approve an address
 
 Save the mode before granting access. Enter a person's email under **Invitations and requests** or approve a request in the queue. Share your application's sign-up link with the person yourself. This action sends no email. Approval grants permission to register and does not verify the recipient's identity or add them to an organization.

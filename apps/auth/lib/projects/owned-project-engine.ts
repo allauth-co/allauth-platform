@@ -33,7 +33,7 @@ import { issueInput } from "../jwt-templates/settings";
 import type { ManagedOptions } from "../managed/phone";
 import { checkChallenge, handlePhone, phonePaths } from "../managed/phone";
 import { publicServiceFlags } from "../managed/storage";
-import { observeSignInTravel } from "../managed/travel";
+import { observeSignInTravel, registrationCountry } from "../managed/travel";
 import { applicationMfaCallback } from "../mfa-continuation";
 import { oauthBrowserReturnPath } from "../oauth-browser";
 import type { ProjectEmailAliasMap } from "../project-email-alias-config";
@@ -525,6 +525,11 @@ export function createOwnedProjectEngine(
 					secure,
 					signingSecret: options.signingSecret,
 					policy: policy.registration,
+					trustedIP: options.trustedIP,
+					country: async (ip) =>
+						options.managedServices
+							? registrationCountry(options.managedServices.env, ip)
+							: null,
 					projectId: options.managedServices?.scope.realmId,
 				})
 			: undefined;
@@ -4205,7 +4210,7 @@ export function createOwnedProjectEngine(
 				if (failure) return failure;
 			}
 			return store.transaction((client) =>
-				registration.requestAccess(client, input),
+				registration.requestAccess(client, input, request),
 			);
 		}
 		const denied = await requireRecentSignIn(request.headers, path);

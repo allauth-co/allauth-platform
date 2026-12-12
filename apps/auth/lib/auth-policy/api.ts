@@ -27,7 +27,7 @@ export interface ConfigurationProviders {
 export interface ConfigurationDependencies {
 	capabilities?: (
 		scope: ConfigurationScope,
-	) => Promise<{ sms: boolean; challenge: boolean }>;
+	) => Promise<{ sms: boolean; challenge: boolean; countryLookup?: boolean }>;
 	origin: string;
 	authorize: (
 		headers: Headers,
@@ -104,6 +104,14 @@ async function configurationResponse(
 	const managed = await dependencies.capabilities?.(scope);
 	let stored: StoredAuthPolicy;
 	if (input) {
+		if (
+			input.policy.registration?.blockedCountries?.length &&
+			!managed?.countryLookup
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Country rules require a readable local location database. Clear these rules or restore the database before saving.",
+			});
 		if (input.policy.registration && scope.type !== "project")
 			throw httpError("BAD_REQUEST", {
 				message:
@@ -232,6 +240,7 @@ async function configurationResponse(
 				enterpriseSSO: true,
 				sms: managed?.sms === true,
 				challenge: managed?.challenge === true,
+				countryLookup: managed?.countryLookup === true,
 				requiredMFA: true,
 				requiredMFANeedsEnrollment: true,
 				verificationPolicyAppliesTo: "sign-in",

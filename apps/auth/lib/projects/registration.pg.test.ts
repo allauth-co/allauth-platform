@@ -178,6 +178,56 @@ describe.skipIf(!existsSync(marker))(
 				),
 			);
 
+		it("checks trusted IPv4, mapped addresses, IPv6 and country before account insertion", async () => {
+			const input = request("sign-up/email");
+			input.headers.set("x-real-ip", "198.51.100.8");
+			input.headers.set("cf-ipcountry", "NZ");
+			for (const [ip, region, allowed] of [
+				["192.0.2.7", "NZ", false],
+				["::ffff:192.0.2.7", "NZ", false],
+				["2001:db8:ab::9", "NZ", false],
+				["2001:db8:ac::9", "NZ", true],
+				["198.51.100.1", "AU", false],
+				["198.51.100.1", "NZ", true],
+				["198.51.100.1", null, false],
+				[null, "NZ", false],
+				["unknown", "NZ", false],
+			] as const) {
+				const gate = createProjectRegistration({
+					...settings,
+					projectId: undefined,
+					trustedIP: () => ip,
+					country: async () => region,
+					policy: {
+						...restricted,
+						mode: "open",
+						terms: undefined,
+						blockedCountries: ["AU"],
+						blockedNetworks: ["192.0.2.0/24", "2001:db8:ab::/48"],
+					},
+				});
+				expect(gate.publicSettings).toEqual({ mode: "open" });
+				const reserved = await store.transaction((client) =>
+					gate.reserve(client, input, "region@example.com"),
+				);
+				expect(!!reserved).toBe(allowed);
+			}
+		});
+		it("keeps waitlist responses neutral and does not retain blocked addresses", async () => {
+			const email = "region-wait@example.com";
+			const gate = createProjectRegistration({
+				...settings,
+				projectId: undefined,
+				trustedIP: () => "203.0.113.7",
+				policy: { ...restricted, blockedNetworks: ["203.0.113.7/32"] },
+			});
+			const result = await store.transaction((client) =>
+				gate.requestAccess(client, { email }, request("registration/request")),
+			);
+			expect(result.status).toBe(202);
+			expect(await result.json()).toEqual({ received: true });
+			expect(await entry(email)).toBeUndefined();
+		});
 		it("exposes public settings only and refuses cross-origin, stale and incomplete terms receipts", async () => {
 			const config = await engine.dispatch(request("sdk/config"));
 			expect(await config.json()).toMatchObject({

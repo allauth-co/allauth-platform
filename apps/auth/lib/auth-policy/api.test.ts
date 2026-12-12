@@ -69,7 +69,13 @@ async function setup() {
 			email: true,
 		}),
 	);
-	const capabilities = vi.fn(async () => ({ sms: false, challenge: false }));
+	const capabilities = vi.fn(
+		async (): Promise<{
+			sms: boolean;
+			challenge: boolean;
+			countryLookup?: boolean;
+		}> => ({ sms: false, challenge: false }),
+	);
 	const handler = configurationHandler({
 		capabilities,
 		origin,
@@ -128,6 +134,31 @@ describe("configuration console authority and admission", () => {
 	let state: Awaited<ReturnType<typeof setup>>;
 	beforeEach(async () => {
 		state = await setup();
+	});
+	it("requires a working local lookup for registration country rules and permits removal", async () => {
+		const registration = {
+			mode: "open",
+			allow: [],
+			deny: [],
+			blockAliases: false,
+			blockDisposable: false,
+			blockedCountries: ["AU"],
+		};
+		const send = () =>
+			state.request("PATCH", {
+				version: 0,
+				policy: { ...defaultAuthPolicy, registration },
+			});
+		await expect(send()).rejects.toMatchObject({ statusCode: 400 });
+		expect(state.update).not.toHaveBeenCalled();
+		state.capabilities.mockResolvedValueOnce({
+			sms: false,
+			challenge: false,
+			countryLookup: true,
+		});
+		expect((await send()).status).toBe(200);
+		registration.blockedCountries = [];
+		expect((await send()).status).toBe(200);
 	});
 	/** @see ../../../../docs/content/docs/integrations/allauth-registration.mdx */
 	it("preserves registration rules on older settings writes and allows explicit removal", async () => {

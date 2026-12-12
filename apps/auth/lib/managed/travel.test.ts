@@ -1,11 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
-import { coarseLocation, impossibleTravel, travelConfigured } from "./travel";
+import {
+	coarseLocation,
+	impossibleTravel,
+	registrationCountry,
+	travelConfigured,
+} from "./travel";
 
 const sydney = { latitude: -34, longitude: 151, radius: 30 };
 const london = { latitude: 52, longitude: 0, radius: 30 };
 const hour = 3_600_000;
 
 describe("opt-in local impossible-travel monitoring", () => {
+	it("does not infer a registration country when the local database is unavailable", async () => {
+		expect(
+			await registrationCountry(
+				{ ALLAUTH_GEOIP_DATABASE: "/missing/fixture.mmdb" },
+				"192.0.2.5",
+			),
+		).toBeNull();
+		expect(await registrationCountry({}, "invalid")).toBeNull();
+	});
 	it("rounds positions before storage and rejects uncertain or invalid results", () => {
 		expect(
 			coarseLocation({

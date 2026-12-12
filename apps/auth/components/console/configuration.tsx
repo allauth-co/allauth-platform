@@ -43,6 +43,7 @@ interface Configuration {
 		organizations: boolean;
 		enterpriseSSO: boolean;
 		sms: boolean;
+		countryLookup?: boolean;
 		requiredMFA: boolean;
 		requiredMFANeedsEnrollment: boolean;
 		sessionExpiryAppliesTo: string;
@@ -218,6 +219,7 @@ function ScopedConfiguration({
 								<RegistrationSettings
 									project={project}
 									value={policy.registration}
+									countryLookup={data.capabilities.countryLookup}
 									busy={busy}
 									dirty={dirty}
 									invalid={invalidRegistration}
