@@ -20,6 +20,7 @@
     "allauth-server-sdk",
     "allauth-service-directory",
     "allauth-managed-organizations",
+    "allauth-machine-identities",
     "allauth-managed-oauth",
     "allauth-managed-services",
     "allauth-invitation-import",
