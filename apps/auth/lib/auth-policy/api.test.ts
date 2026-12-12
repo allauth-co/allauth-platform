@@ -160,6 +160,41 @@ describe("configuration console authority and admission", () => {
 		registration.blockedCountries = [];
 		expect((await send()).status).toBe(200);
 	});
+	it("requires explicit empty lists to clear network and country restrictions in an older registration update", async () => {
+		const registration = {
+			mode: "open" as const,
+			allow: [],
+			deny: [],
+			blockAliases: false,
+			blockDisposable: false,
+		};
+		const restrictions = {
+			blockedCountries: ["AU"],
+			blockedNetworks: ["192.0.2.0/24"],
+		};
+		state.read.mockResolvedValue({
+			...defaultStoredAuthPolicy(),
+			policy: {
+				...defaultAuthPolicy,
+				registration: { ...registration, ...restrictions },
+			},
+		});
+		const send = (rules: object) =>
+			state.request("PATCH", {
+				version: 0,
+				policy: {
+					...defaultAuthPolicy,
+					registration: { ...registration, ...rules },
+				},
+			});
+		expect(await (await send({})).json()).toMatchObject({
+			policy: { registration: restrictions },
+		});
+		const cleared = { blockedCountries: [], blockedNetworks: [] };
+		expect(await (await send(cleared)).json()).toMatchObject({
+			policy: { registration: cleared },
+		});
+	});
 	/** @see ../../../../docs/content/docs/integrations/allauth-registration.mdx */
 	it("preserves registration rules on older settings writes and allows explicit removal", async () => {
 		const registration = {
@@ -222,6 +257,45 @@ describe("configuration console authority and admission", () => {
 			statusCode: 400,
 		});
 		expect(state.update).toHaveBeenCalledOnce();
+	});
+	it("requires verified email delivery and preserves opted-in profile addresses on older writes", async () => {
+		const policy = {
+			...defaultAuthPolicy,
+			accountSecurity: { profileEmails: true },
+		};
+		const save = async (next: typeof defaultAuthPolicy) =>
+			(await (
+				await state.request("PATCH", { version: 0, policy: next })
+			).json()) as ReturnType<typeof defaultStoredAuthPolicy>;
+		const stored = await save(policy);
+		expect(stored.policy.accountSecurity?.profileEmails).toBe(true);
+		state.read.mockResolvedValue(stored);
+		expect(
+			(
+				await save({
+					...defaultAuthPolicy,
+					accountSecurity: { idleSeconds: 600 },
+				})
+			).policy.accountSecurity,
+		).toEqual({ idleSeconds: 600, profileEmails: true });
+		await expect(
+			save({ ...policy, requireEmailVerification: false }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		state.providers.mockReturnValue({
+			email: false,
+			google: true,
+			github: false,
+			microsoft: false,
+		});
+		await expect(save(policy)).rejects.toMatchObject({ statusCode: 400 });
+		expect(
+			(
+				await save({
+					...defaultAuthPolicy,
+					accountSecurity: { profileEmails: false },
+				})
+			).policy.accountSecurity?.profileEmails,
+		).toBe(false);
 	});
 	it("accepts bounded project account controls, preserves them on legacy updates and permits explicit removal", async () => {
 		const accountSecurity = {

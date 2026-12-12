@@ -5,6 +5,7 @@ import type { ControlPrincipal } from "../control/types";
 import { httpError } from "../http-error";
 import type { AuthPolicy, StoredAuthPolicy } from "./policy";
 import { authPolicyUpdateSchema } from "./policy";
+import { registrationPolicySchema } from "./registration";
 
 export interface ConfigurationScope {
 	type: "platform" | "project";
@@ -133,14 +134,40 @@ async function configurationResponse(
 			scope.type === "project" &&
 			(!input.policy.accountSecurity ||
 				!input.policy.sessionTasks ||
-				(!input.policy.registration && !input.clearRegistration))
+				input.policy.accountSecurity.profileEmails === undefined ||
+				(!input.clearRegistration &&
+					(!input.policy.registration?.blockedCountries ||
+						!input.policy.registration?.blockedNetworks)))
 		) {
 			// A legacy settings editor omits policies it does not yet understand.
 			const existing = (await dependencies.read(scope.id)).policy;
+			if (existing.registration && input.policy.registration) {
+				for (const key of ["blockedCountries", "blockedNetworks"] as const) {
+					if (
+						existing.registration[key]?.length &&
+						!input.policy.registration[key]
+					)
+						input.policy.registration[key] = existing.registration[key];
+				}
+				if (
+					!registrationPolicySchema.safeParse(input.policy.registration).success
+				)
+					throw httpError("BAD_REQUEST", {
+						message: "The combined registration rules are too long.",
+					});
+			}
 			if (existing.accountSecurity && !input.policy.accountSecurity)
 				input.policy.accountSecurity = existing.accountSecurity;
 			if (existing.sessionTasks && !input.policy.sessionTasks)
 				input.policy.sessionTasks = existing.sessionTasks;
+			if (
+				existing.accountSecurity?.profileEmails &&
+				input.policy.accountSecurity?.profileEmails === undefined
+			)
+				input.policy.accountSecurity = {
+					...input.policy.accountSecurity,
+					profileEmails: true,
+				};
 			if (
 				existing.registration &&
 				!input.policy.registration &&
@@ -162,6 +189,14 @@ async function configurationResponse(
 			throw httpError("BAD_REQUEST", {
 				message:
 					"Require verified email addresses before enabling sign-in tasks.",
+			});
+		if (
+			input.policy.accountSecurity?.profileEmails &&
+			(!input.policy.requireEmailVerification || !providers.email)
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Additional verified addresses require email delivery and required email verification.",
 			});
 		if (
 			input.policy.accountSecurity?.verifyNewDevices &&

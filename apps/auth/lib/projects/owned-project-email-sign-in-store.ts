@@ -139,6 +139,16 @@ export function createProjectEmailSignInStore(options: {
 		email: string,
 	) {
 		if (!options.policy.signUpEnabled) return false;
+		if (
+			options.policy.accountSecurity?.profileEmails &&
+			(
+				await client.query(
+					`SELECT 1 FROM "allauthProfileEmail" WHERE mailbox=sha256(convert_to($1::text,'UTF8')) AND "userId" IS NOT NULL`,
+					[email],
+				)
+			).rowCount
+		)
+			return false;
 		if (!options.registration) return true;
 		return (
 			(await options.registration.reserve(client, request, email)) !== null
@@ -283,7 +293,14 @@ export function createProjectEmailSignInStore(options: {
 		if (!user) {
 			if (
 				!options.policy.signUpEnabled ||
-				options.emailAliases?.reserved(proof.email)
+				options.emailAliases?.reserved(proof.email) ||
+				(options.policy.accountSecurity?.profileEmails &&
+					(
+						await client.query(
+							`SELECT 1 FROM "allauthProfileEmail" WHERE mailbox=sha256(convert_to($1::text,'UTF8')) AND "userId" IS NOT NULL`,
+							[proof.email],
+						)
+					).rowCount)
 			)
 				return { status: "signup-disabled" };
 			const complete = await options.registration?.reserve(

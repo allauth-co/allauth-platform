@@ -65,6 +65,7 @@ export const accountSecuritySchema = z
 			.strict()
 			.optional(),
 		verifyNewDevices: z.boolean().optional(),
+		profileEmails: z.boolean().optional(),
 		idleSeconds: z
 			.number()
 			.int()

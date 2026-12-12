@@ -159,6 +159,8 @@ import {
 	createOwnedSignUpHttp,
 	scheduleOwnedSignUpVerification,
 } from "./owned-sign-up";
+import type { ProfileMail } from "./profile-emails";
+import { createProfileEmails } from "./profile-emails";
 import type { ProjectAvatarStorage } from "./project-avatar-upload";
 import { uploadProjectAvatar } from "./project-avatar-upload";
 import { createProjectRegistration } from "./registration";
@@ -212,6 +214,7 @@ const passwordLimit = { max: 20, window: 900, burst: 5 };
 
 interface OwnedProjectEngineOptions {
 	managedServices?: ManagedOptions;
+	profileMail?: (mail: ProfileMail) => void;
 	database: Pool;
 	project: Pick<Project, "schemaName" | "slug">;
 	baseURL: string;
@@ -513,6 +516,19 @@ export function createOwnedProjectEngine(
 		options.emailAliases,
 	);
 
+	const profileEmails =
+		!platformAuthority &&
+		policy.requireEmailVerification &&
+		accountSecurity?.profileEmails &&
+		options.managedServices &&
+		options.profileMail &&
+		createProfileEmails({
+			realmId: options.managedServices.scope.realmId,
+			store,
+			reserved: emailAliases.reserved,
+			secret: securitySecret,
+			deliver: options.profileMail,
+		});
 	const backchannel =
 		options.deliverBackchannel ??
 		(options.backchannelLogout &&
@@ -4223,6 +4239,7 @@ export function createOwnedProjectEngine(
 			...(registration &&
 				policy.signUpEnabled && { registration: registration.publicSettings }),
 			emailVerificationRequired: policy.requireEmailVerification,
+			...(profileEmails && { profileEmails: true }),
 			passwordPolicy: policy.passwordPolicy,
 			...(providerOptions?.allauth_oidc
 				? { oidcLabel: providerOptions.allauth_oidc.label }
@@ -4333,6 +4350,52 @@ export function createOwnedProjectEngine(
 		if (tasks && path.startsWith("/session-tasks/")) {
 			if (!trustedRequest(request.headers, true)) return forbidden();
 			return tasks.dispatch(request, path);
+		}
+		if (
+			path === "/profile/emails" ||
+			path === "/profile/emails/request" ||
+			path === "/profile/emails/verify"
+		) {
+			const operation =
+				path === "/profile/emails"
+					? "list"
+					: path === "/profile/emails/request"
+						? "request"
+						: "verify";
+			const write = operation !== "list";
+			if (
+				!profileEmails ||
+				url.search ||
+				request.method !== (write ? "POST" : "GET") ||
+				!trustedRequest(request.headers, write)
+			)
+				return forbidden();
+			const body = write ? await requestBody(request, 1024) : null;
+			return store.transaction(async (client) => {
+				const limit = await admitOwnedProjectNativeRoute(
+					client,
+					options.trustedIP(request),
+					path,
+					{ max: operation === "request" ? 12 : 60, windowMs: 60_000 },
+				);
+				if (limit) return limit;
+				const current = await currentSession(request.headers, client);
+				if (!current) return forbidden();
+				if (
+					await security.admit(client, request, {
+						email: current.user.email,
+						message: operation === "request",
+					})
+				)
+					return securityBlocked();
+				return profileEmails(client, current, operation, body, {
+					ip: options.trustedIP(request),
+					country: async (ip) =>
+						options.managedServices
+							? registrationCountry(options.managedServices.env, ip)
+							: null,
+				});
+			});
 		}
 		if (options.managedServices && phonePaths.has(path)) {
 			if (request.method !== "POST" || !trustedRequest(request.headers, true))
@@ -5010,6 +5073,17 @@ export function createOwnedProjectEngine(
 				return response;
 			} catch (error) {
 				if (error === unavailableLogout) return unsupported();
+				if (
+					error instanceof Error &&
+					"code" in error &&
+					error.code === "23505" &&
+					error.message === "Reserved profile email"
+				)
+					return failure(
+						reservedProjectEmailError.status,
+						reservedProjectEmailError.code,
+						reservedProjectEmailError.message,
+					);
 				throw error;
 			} finally {
 				notifications.delete(request);

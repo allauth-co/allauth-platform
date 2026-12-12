@@ -1,0 +1,52 @@
+---
+title: Verified profile email addresses
+description: Let signed-in users verify additional addresses, remove a contact or switch their primary email with two mailbox proofs.
+---
+
+## Enable additional addresses
+
+In a project's **Email & password** settings, enable **Require email verification**, check email delivery and turn on **Additional verified email addresses**. The feature starts disabled. The policy field is `accountSecurity.profileEmails`. Changes apply to one environment. The platform's own accounts are separate.
+
+The hosted **Account** page displays the primary email and up to four verified secondary addresses. Only the primary address receives sign-in and recovery messages. Adding an address never merges accounts, links a provider or changes organization membership. Preconfigured migration aliases continue to work separately.
+
+## Manage a profile
+
+Use an active, verified personal account. Anonymous, impersonated, banned and directory-managed accounts cannot manage additional addresses. Sign in again if the session is more than 15 minutes old or the project's shorter reverification window has elapsed.
+
+* To add an address, enter it under **Verified email addresses**, choose **Send verification code** and enter the six digits from the new mailbox. A request does not reserve the address. The address must still be available when verified.
+* To change the primary, select **Make primary** beside a verified address. Enter the separate codes sent to that address and the current primary. The previous primary becomes a verified secondary. Sign-in and recovery now use the new primary.
+* To remove a secondary, choose **Remove** and enter the code sent to the primary mailbox. This releases that address in the current environment. The primary cannot be removed.
+
+Codes expire after ten minutes or five failed attempts. A new request supersedes the previous one. Complete verification in the same signed-in session. If a message does not arrive, check the address and spam folder. AllAuth does not reveal whether another account already uses the address.
+
+Promotion requires one local password credential, password sign-in and open registration. Linked external providers, enterprise or application-managed organization membership and restricted registration prevent promotion. Existing address rules, reserved migration aliases and pending registration grants also apply. If the feature is later disabled, previously verified secondaries remain reserved until removed or the account is deleted. Re-enable the feature to manage them.
+
+## Use the project endpoints
+
+Use the registered app's same-origin signed proxy with a trusted client IP, project session cookie and support for the following routes. The hosted accounts page uses the same service. Check `GET sdk/config` for `profileEmails: true` before showing the controls.
+
+| Method | Path                     | Request                                                                                                                            |
+| ------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `profile/emails`         | No body or query                                                                                                                   |
+| POST   | `profile/emails/request` | `{ "action": "add", "email": "other@example.com" }` or `{ "action": "promote", "id": "…" }` or `{ "action": "remove", "id": "…" }` |
+| POST   | `profile/emails/verify`  | `{ "requestId": "…", "code": "012345" }`. Promotion also requires `primaryCode` from the current primary                           |
+
+Send JSON on both POSTs. The request returns a `requestId`. Keep it in memory until verification. For addition or promotion, `code` comes from the target address. For removal it comes from the primary. Never record codes in logs or URLs.
+
+The list and successful verification responses have the same shape. The `addresses` array contains only verified secondaries. Refresh the session after a primary change.
+
+```json
+{
+  "primary": "alex@example.com",
+  "addresses": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "email": "other@example.com",
+      "verifiedAt": "2026-12-12T01:23:45.000Z"
+    }
+  ],
+  "canPromote": true
+}
+```
+
+Self-hosted installations must apply `042-profile-emails.sql` before enabling the feature. The migration reserves normalized primary addresses in each project and preserves existing case variants. Plan the migration for a quiet period because the initial scan locks user writes. No secondary address is added automatically.

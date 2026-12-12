@@ -15,6 +15,7 @@
     "allauth-react-authentication",
     "allauth-device-accounts",
     "allauth-registration",
+    "allauth-profile-emails",
     "allauth-account-security",
     "allauth-js-sdk",
     "---Backend---",

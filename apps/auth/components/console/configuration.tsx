@@ -111,6 +111,8 @@ function ScopedConfiguration({
 			!policy?.requireEmailVerification) ||
 		(!!policy?.accountSecurity &&
 			(!accountSecuritySchema.safeParse(policy.accountSecurity).success ||
+				(policy.accountSecurity.profileEmails &&
+					(!policy.requireEmailVerification || !data?.providers.email)) ||
 				(policy.accountSecurity.verifyNewDevices &&
 					(!policy.requireEmailVerification ||
 						(!data?.providers.email && policy.mfaMode !== "required")))));
@@ -271,6 +273,25 @@ function ScopedConfiguration({
 											}
 											disabled={busy}
 										/>
+										{project && (
+											<Setting
+												title="Additional verified email addresses"
+												description="Let people verify up to four secondary addresses in their profile. Only the primary address receives sign-in and recovery messages. Requires email delivery and verification."
+												checked={!!policy.accountSecurity?.profileEmails}
+												onChange={(profileEmails) =>
+													change("accountSecurity", {
+														...policy.accountSecurity,
+														profileEmails,
+													})
+												}
+												disabled={
+													busy ||
+													(!policy.accountSecurity?.profileEmails &&
+														(!data.providers.email ||
+															!policy.requireEmailVerification))
+												}
+											/>
+										)}
 									</div>
 									<div className="console-card mb-6">
 										<div className="console-card-heading">
@@ -767,7 +788,12 @@ function ScopedConfiguration({
 						<div className="console-unsaved">
 							<span>Unsaved changes in {data.scope.name}</span>
 							{invalidAccountSecurity && (
-								<span role="alert">Check Account security before saving.</span>
+								<span role="alert">
+									{policy.accountSecurity?.profileEmails &&
+									(!policy.requireEmailVerification || !data.providers.email)
+										? "Additional addresses require email delivery and verification."
+										: "Check Account security before saving."}
+								</span>
 							)}
 							<Button
 								type="button"
