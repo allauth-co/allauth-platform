@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ClientDocument } from "@/lib/managed/oauth-documents";
+import { oauthPreset, oauthPresets } from "@/lib/managed/oauth-presets";
 import type {
 	listDocuments,
 	oauthConfiguration,
@@ -146,9 +147,9 @@ function OAuthSettings({ path }: { path: string }) {
 					<fieldset className="space-y-3">
 						<legend className="font-medium">OpenID Connect provider</legend>
 						<p className="text-sm text-muted-foreground">
-							Use a trusted issuer with same-origin discovery endpoints, PKCE
-							and verified email. The issuer and client ID are fixed after
-							activation.
+							Each environment supports one managed provider. Use a trusted
+							issuer with same-origin discovery endpoints, PKCE and verified
+							email. The issuer and client ID are fixed after activation.
 						</p>
 						<label className="flex items-center gap-2">
 							<input
@@ -158,48 +159,7 @@ function OAuthSettings({ path }: { path: string }) {
 							/>
 							Enable provider
 						</label>
-						<label className="block">
-							Button label
-							<Input
-								name="label"
-								defaultValue={settings.label}
-								maxLength={48}
-								placeholder="Example"
-							/>
-						</label>
-						<label className="block">
-							Issuer URL
-							<Input
-								name="issuer"
-								type="url"
-								defaultValue={settings.issuer}
-								readOnly={settings.hasSecret}
-								placeholder="https://login.example.com"
-							/>
-						</label>
-						<label className="block">
-							Client ID
-							<Input
-								name="clientId"
-								defaultValue={settings.clientId}
-								readOnly={settings.hasSecret}
-								maxLength={256}
-							/>
-						</label>
-						<label className="block">
-							Client secret
-							<Input
-								name="secret"
-								type="password"
-								autoComplete="new-password"
-								maxLength={2048}
-								placeholder={
-									settings.hasSecret
-										? "Leave blank to keep the stored secret"
-										: "Enter client secret"
-								}
-							/>
-						</label>
+						<ProviderFields settings={settings} />
 						<p>Provider callbacks</p>
 						{data.callbacks.map((url) => (
 							<code className="block break-all text-xs" key={url}>
@@ -327,6 +287,89 @@ function OAuthSettings({ path }: { path: string }) {
 					))}
 				</div>
 			</section>
+		</>
+	);
+}
+
+/** Switching a new preset remounts all credential fields. Stored identities keep their issuer. */
+export function ProviderFields({
+	settings,
+}: {
+	settings: Configuration["settings"];
+}) {
+	const [selection, setSelection] = useState("");
+	const preset = oauthPreset(settings.hasSecret ? settings.issuer : selection);
+	return (
+		<>
+			{!settings.hasSecret && (
+				<label className="block">
+					Provider preset
+					<select
+						value={selection}
+						onChange={(event) => setSelection(event.currentTarget.value)}
+						className="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+					>
+						<option value="">Custom OpenID Connect</option>
+						{oauthPresets.map((item) => (
+							<option key={item.issuer} value={item.issuer}>
+								{item.label}
+							</option>
+						))}
+					</select>
+				</label>
+			)}
+			{preset && (
+				<p className="text-sm text-muted-foreground">
+					{preset.instructions} Register the exact callbacks below.{" "}
+					<a className="underline" href={preset.docs} rel="noreferrer">
+						{preset.label} setup guide
+					</a>
+				</p>
+			)}
+			<div key={selection} className="space-y-3">
+				<label className="block">
+					Button label
+					<Input
+						name="label"
+						defaultValue={settings.label ?? preset?.label}
+						maxLength={48}
+						placeholder="Example"
+					/>
+				</label>
+				<label className="block">
+					Issuer URL
+					<Input
+						name="issuer"
+						type="url"
+						defaultValue={settings.issuer ?? preset?.issuer}
+						readOnly={settings.hasSecret || !!preset}
+						placeholder="https://login.example.com"
+					/>
+				</label>
+				<label className="block">
+					Client ID
+					<Input
+						name="clientId"
+						defaultValue={settings.clientId}
+						readOnly={settings.hasSecret}
+						maxLength={256}
+					/>
+				</label>
+				<label className="block">
+					Client secret
+					<Input
+						name="secret"
+						type="password"
+						autoComplete="new-password"
+						maxLength={2048}
+						placeholder={
+							settings.hasSecret
+								? "Leave blank to keep the stored secret"
+								: "Enter client secret"
+						}
+					/>
+				</label>
+			</div>
 		</>
 	);
 }

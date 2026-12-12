@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
 	env: { BETTER_AUTH_URL: "https://allauth.example" },
 }));
 vi.mock("@/lib/features/runtime-status", () => ({
-	runtimeInventory: state.inventory,
+	runtimeOverview: state.inventory,
 }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 vi.mock("next/navigation", () => ({
@@ -54,7 +54,18 @@ import UsersPage from "../../app/admin/users/page";
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	state.inventory.mockResolvedValue([]);
+	state.inventory.mockResolvedValue({
+		features: [],
+		checks: [
+			{
+				id: "sms",
+				label: "Phone sign-in",
+				area: "integrations",
+				ready: false,
+				action: "Review allowance.",
+			},
+		],
+	});
 	const principal = {
 		user: { id: "owner", role: "user", emailVerified: true },
 		session: { id: "session", userId: "owner" },
@@ -118,6 +129,7 @@ describe("console page workspace authority", () => {
 				searchParams: Promise.resolve({ project: "example-app" }),
 			}),
 		).rejects.toThrow("redirect:/admin/workspaces");
+		expect(state.inventory).not.toHaveBeenCalled();
 	});
 	it("preserves environment and workspace when linking from the feature list", async () => {
 		const markup = renderToStaticMarkup(
@@ -128,6 +140,8 @@ describe("console page workspace authority", () => {
 				}),
 			}),
 		);
+		expect(markup).toContain("Launch readiness");
+		expect(markup).toContain("Review Phone sign-in");
 		expect(markup).toContain(
 			"/admin/integrations?project=example-app&amp;workspace=workspace",
 		);

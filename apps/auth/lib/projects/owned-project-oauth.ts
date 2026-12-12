@@ -14,6 +14,10 @@ import type { ControlEventInput } from "../control/types";
 import { hostedSocialSignInRequests } from "../domains/hosted-oauth-requests";
 import { isServerTokenRequest } from "../features/helpers";
 import type { Discovery } from "../managed/oauth-documents";
+import {
+	managedAuthorization,
+	managedTokenResponse,
+} from "../managed/oauth-preset-protocol";
 import { reservedProjectEmailError } from "../project-email-alias-config";
 import { githubMetadata, githubProfile } from "./github-provider";
 import type { LegacyMfaKeys } from "./legacy-mfa-record";
@@ -389,14 +393,18 @@ export function createOwnedProjectOAuth(
 		(options.fetch ?? globalThis.fetch)(input, init);
 	const providerNetwork: ProjectOAuthFetch = (input, init) =>
 		network(input, { ...init, redirect: "error" });
-	const managedNetwork: ProjectOAuthFetch = (input, init) =>
-		fetchPublicProjectHttps(
-			new Request(input, { ...init, redirect: "error" }),
-			{
-				timeoutMs: 7000,
-				maximumResponseBytes: 128 * 1024,
-			},
+	const managedNetwork: ProjectOAuthFetch = async (input, init) => {
+		const request = new Request(input, { ...init, redirect: "error" });
+		const response = await fetchPublicProjectHttps(request, {
+			timeoutMs: 7000,
+			maximumResponseBytes: 128 * 1024,
+		});
+		return managedTokenResponse(
+			options.allauth_oidc?.metadata.issuer,
+			request,
+			response,
 		);
+	};
 	const providerTransport = (provider: ProjectOAuthProvider) =>
 		provider === "allauth_oidc" ? managedNetwork : providerNetwork;
 	const usesBasic = (provider: ProjectOAuthProvider) =>
@@ -732,11 +740,17 @@ export function createOwnedProjectOAuth(
 				apple ? "code id_token" : "code",
 			);
 			if (apple) authorization.searchParams.set("response_mode", "form_post");
+			const managed =
+				body.provider === "allauth_oidc"
+					? managedAuthorization(provider.issuer)
+					: undefined;
+			if (managed?.claims)
+				authorization.searchParams.set("claims", managed.claims);
 			const scopes = apple
 				? ["email", "name"]
 				: body.provider === "github"
 					? ["read:user", "user:email"]
-					: ["openid", "profile", "email"];
+					: (managed?.scopes ?? ["openid", "profile", "email"]);
 			if (
 				body.provider === "microsoft" &&
 				options.project.schemaName === "public"
