@@ -6,6 +6,7 @@ import { getTestInstance } from "better-auth/test";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createAllAuthMcpResource } from "../../sdk-server/index";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { createProjectEngineStore } from "./owned-project-engine-store";
 import { issuerDigest } from "./owned-project-issuer-http";
@@ -346,6 +347,55 @@ describe.skipIf(!existsSync(fixturePath))(
 			);
 			expect(rejected.status).toBe(401);
 			expect(await data(rejected)).toMatchObject({ error: "invalid_client" });
+		});
+
+		it("checks an MCP user grant against the live issuer for every operation", async () => {
+			const account = await user("mcp-grant");
+			const tokens = await nativeGrant(account.cookie, owner, [resource]);
+			const tools = createAllAuthMcpResource({
+				issuer,
+				resource,
+				clientId: resourceServer.id,
+				clientSecret: resourceServer.secret,
+				allowedClients: [owner.id],
+				scopes: ["profile", "email"],
+				fetch: async (url, init) => {
+					expect(url).toEqual(issuer + "/oauth2/introspect");
+					return owned.introspect(new Request(url, init));
+				},
+			});
+			const check = (token: string, scope = "profile") =>
+				tools.authorize(
+					new Request(resource, {
+						headers: { authorization: "Bearer " + token },
+					}),
+					[scope],
+				);
+			expect(await check(tokens.access_token)).toEqual({
+				ok: true,
+				subject: account.id,
+				clientId: owner.id,
+				scopes: ["profile"],
+			});
+			expect(await check(tokens.access_token, "email")).toMatchObject({
+				ok: false,
+				response: { status: 403 },
+			});
+			for (const token of [tokens.id_token!, tokens.refresh_token])
+				expect(await check(token)).toMatchObject({
+					ok: false,
+					response: { status: 401 },
+				});
+			await database.query(
+				'UPDATE "' +
+					schema +
+					'"."session" SET "expiresAt"=statement_timestamp() WHERE id=$1',
+				[account.sessionId],
+			);
+			expect(await check(tokens.access_token)).toMatchObject({
+				ok: false,
+				response: { status: 401 },
+			});
 		});
 
 		it("authenticates native JWT access tokens for their owner and linked resource while enforcing issuer, type, and session", async () => {

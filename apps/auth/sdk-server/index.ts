@@ -1394,3 +1394,8 @@ export async function verifyWebhook(
 	}
 	throw invalid();
 }
+
+export {
+	type AllAuthMcpResourceOptions,
+	createAllAuthMcpResource,
+} from "./mcp-resource";

@@ -92,3 +92,12 @@ Use `client.phone.status()` to check availability. When `phoneSignUp` is enabled
 3. Call `client.signUp.phone({ id, email, name, otp })` with the email code and a fresh registration challenge when required. Complete any pending sign-in tasks before proceeding.
 
 When `smsSecondFactor` is on, hide standalone SMS sign-in. If `client.sessionTasks.status()` returns `verify-sms`, display only `suffix` and ask the user to enter their enrolled number. Call `client.phone.sendCode({ phone, purpose: "second-factor" })`, then `client.sessionTasks.verifySms({ id, code })` with its returned ID and the SMS code. Continue organisation selection or authenticator setup if requested. Keep phone numbers, verification codes and bot proofs out of logs.
+
+## Keep organisation context per tab
+
+Use `client.organization.forTab(organizationId)` with the ID from the current
+page. The returned object supports `profile()`, `getMemberRole()`,
+`hasPermission(permissions)`, `listMembers({ limit: 25 })`, `listTeams()`,
+`listRoles()` and `listInvitations()`. Each call supplies the ID without
+changing the session's active organisation. Check the actual resource and
+permissions on your server before processing writes.
