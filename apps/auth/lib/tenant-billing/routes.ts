@@ -12,7 +12,8 @@ import { getProject, projectRegistryPool } from "../projects/registry";
 import { withResolvedProjectAuthEngine } from "../projects/runtime";
 import { consumeProxySessionCheck } from "../projects/session-introspection-admission";
 import { checkedProjectSchema } from "../projects/validation";
-import type { Binding } from "./configuration";
+import type { WorkspaceDatabase } from "../workspaces/authorization";
+import type { ActiveIntegration, Binding } from "./configuration";
 import {
 	activate,
 	customerReference,
@@ -21,6 +22,7 @@ import {
 } from "./configuration";
 import { checkout, customerState, enqueue, getCustomer } from "./jobs";
 import { boundedPayload } from "./payload";
+import type { Customer } from "./provider";
 import { checkFeature, openPortal } from "./provider";
 import { code, meterProviders } from "./settings";
 
@@ -45,6 +47,17 @@ const subject = z.union([
 const serverInput = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("access"), subject }),
 	z.strictObject({ action: z.literal("check"), subject, feature: code }),
+	z
+		.strictObject({
+			action: z.literal("guard"),
+			subject,
+			plan: code.optional(),
+			entitlement: code.optional(),
+			minimumSeats: z.int().min(1).max(1_000_000).optional(),
+		})
+		.refine(
+			(input) => !!(input.plan || input.entitlement || input.minimumSeats),
+		),
 	z.strictObject({
 		action: z.enum(["usage", "seats"]),
 		subject,
@@ -54,6 +67,36 @@ const serverInput = z.discriminatedUnion("action", [
 	}),
 ]);
 const encoder = new TextEncoder();
+
+async function seatCount(
+	db: WorkspaceDatabase,
+	project: Binding,
+	config: ActiveIntegration,
+	organizationId?: string,
+) {
+	if (!organizationId || !config.settings.plans.some((plan) => plan.perSeat))
+		return undefined;
+	const schema = checkedProjectSchema(project.schemaName);
+	const result = await db.query<{ seats: number }>(
+		`SELECT count(DISTINCT "userId")::int AS seats FROM "${schema}".member WHERE "organizationId"=$1`,
+		[organizationId],
+	);
+	return result.rows[0]!.seats;
+}
+
+function featureResult(
+	config: ActiveIntegration,
+	account: Customer | undefined,
+	state: ReturnType<typeof customerState>,
+	feature: string,
+) {
+	if (!account || !state.active) return { allowed: false };
+	if (
+		config.settings.plans.some((plan) => plan.entitlements?.includes(feature))
+	)
+		return { allowed: state.entitlements?.includes(feature) === true };
+	return checkFeature(config, account, feature);
+}
 
 /** Only the signed SDK proxy and verified hosted accounts gateway call this handler. */
 export async function tenantCustomerRequest(
@@ -147,7 +190,8 @@ export async function tenantCustomerRequest(
 	}
 	const config = activate(integration, project);
 	const account = await getCustomer(db, project, config.provider, reference);
-	const state = customerState(config, account, canManage);
+	const seats = await seatCount(db, project, config, organizationId);
+	const state = customerState(config, account, canManage, seats);
 	if (input.action === "state") return json(state);
 	if (input.action === "refresh") {
 		await db.query(
@@ -168,6 +212,7 @@ export async function tenantCustomerRequest(
 			reference,
 			plan.product,
 			user.email,
+			seats,
 		);
 	} else if (input.action === "portal") {
 		if (!state.canOpenPortal || !account) throw httpError("CONFLICT");
@@ -175,10 +220,7 @@ export async function tenantCustomerRequest(
 			url: await openPortal(config, account, project.primaryOrigin + "/"),
 		};
 	} else {
-		result =
-			account && state.active
-				? await checkFeature(config, account, input.feature)
-				: { allowed: false };
+		result = await featureResult(config, account, state, input.feature);
 	}
 	const confirmed = await authorize();
 	if (
@@ -266,19 +308,29 @@ export async function usageRequest(
 			}),
 		),
 	);
-	const org = "organizationId" in input.subject;
-	if (config.settings.scope === (org ? "user" : "organization"))
+	const organizationId =
+		"organizationId" in input.subject
+			? input.subject.organizationId
+			: undefined;
+	if (config.settings.scope === (organizationId ? "user" : "organization"))
 		throw httpError("FORBIDDEN");
 	const reference = customerReference(project, input.subject);
 	const account = await getCustomer(db, project, config.provider, reference);
-	const state = customerState(config, account, false);
+	const seats = await seatCount(db, project, config, organizationId);
+	const state = customerState(config, account, false, seats);
 	if (input.action === "access") return json(state);
+	if (input.action === "guard")
+		return json({
+			allowed:
+				state.active &&
+				(!input.plan || input.plan === state.plan) &&
+				(!input.entitlement ||
+					state.entitlements?.includes(input.entitlement) === true) &&
+				(!input.minimumSeats ||
+					(state.purchasedSeats ?? 0) >= input.minimumSeats),
+		});
 	if (input.action === "check")
-		return json(
-			account && state.active
-				? await checkFeature(config, account, input.feature)
-				: { allowed: false },
-		);
+		return json(await featureResult(config, account, state, input.feature));
 	if (!account || !state.active || !account.customerId)
 		throw httpError("CONFLICT", {
 			message: "A current subscription is required.",

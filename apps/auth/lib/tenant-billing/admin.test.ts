@@ -95,6 +95,51 @@ it("shows the six scoped provider choices and rotates a key without resending sa
 	).toBe(false);
 });
 
+it("edits plan features and enables Stripe seats only for an organisation catalog", async () => {
+	http.mockResolvedValueOnce(Response.json(model));
+	await act(async () =>
+		root.render(createElement(TenantBillingSettings, { project: "fixture" })),
+	);
+	const field = (label: string) =>
+		[...container.querySelectorAll("label")]
+			.find((entry) => entry.textContent?.includes(label))!
+			.querySelector("input")!;
+	const seat = field("One paid seat");
+	expect(seat.checked).toBe(false);
+	expect(seat.disabled).toBe(true);
+	const scope = container.querySelectorAll("select")[1]!;
+	await act(async () => {
+		scope.value = "organization";
+		scope.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+	expect(seat.disabled).toBe(false);
+	await act(async () => seat.click());
+	for (const [label, value] of [
+		["First checkout trial", "14"],
+		["Included feature", "reports, custom-theme"],
+	] as const) {
+		await act(async () => {
+			const input = field(label);
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)!.set!.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	}
+	http.mockResolvedValueOnce(Response.json({ ...model, version: 8 }));
+	await act(async () => container.querySelector("form")!.requestSubmit());
+	const saved = JSON.parse(String(http.mock.calls[1]?.[1]?.body));
+	expect(saved.settings.plans).toEqual([
+		{
+			...model.settings.plans[0],
+			perSeat: true,
+			trialDays: 14,
+			entitlements: ["reports", "custom-theme"],
+		},
+	]);
+});
+
 it("resets the form between projects and exposes no mutation button to a read-only administrator", async () => {
 	http
 		.mockResolvedValueOnce(Response.json(model))

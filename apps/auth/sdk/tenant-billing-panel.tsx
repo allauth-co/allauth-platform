@@ -106,7 +106,21 @@ function BillingPanel({ basePath, organizationId }: TenantBillingPanelProps) {
 											state.status.replaceAll("_", " ") +
 											"."}
 					</p>
-					{state.periodEnd && state.active && (
+					{state.active && state.trialEnd && (
+						<p className="allauth-muted">
+							Trial ends {new Date(state.trialEnd).toLocaleDateString()}.
+						</p>
+					)}
+					{state.requiredSeats !== undefined &&
+						state.purchasedSeats != null && (
+							<p className="allauth-muted">
+								{state.requiredSeats} seats required, {state.purchasedSeats}{" "}
+								purchased.
+								{state.status === "insufficient_seats" &&
+									" An owner must update the subscription to restore access."}
+							</p>
+						)}
+					{state.periodEnd && state.active && !state.trialEnd && (
 						<p className="allauth-muted">
 							Current period ends{" "}
 							{new Date(state.periodEnd).toLocaleDateString()}.

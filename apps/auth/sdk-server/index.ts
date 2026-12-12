@@ -1,3 +1,4 @@
+// cspell:words aamk aamt aaok aatu
 import { proxyBasePath } from "../sdk/helpers";
 import type { AllAuthProxyOptions as ProxyOptions } from "../sdk/next";
 import { createAllAuthProxy as createProxy } from "../sdk/next";
@@ -63,6 +64,10 @@ export interface AllAuthServerOptions {
 	directoryKey?: string;
 	/** A separate organizations:manage credential for this project. */
 	organizationsKey?: string;
+	/** Credential of a single machine in this environment. Never expose it in a browser. */
+	machineKey?: string;
+	/** Separate tenant billing usage key. This can act on all billing subjects in the project. */
+	billingKey?: string;
 	/** Optional trusted Fetch implementation, e.g. a worker service binding. */
 	fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
@@ -530,6 +535,317 @@ function actor(input: ManagedActor, override?: OperatorOverride) {
 	};
 }
 
+/** Explicit authorization requirements from the receiving service. */
+export interface MachineAccess {
+	audience: string;
+	scopes: readonly string[];
+}
+
+const machineIdPattern =
+	/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const tokenPattern = /^aamt_[A-Za-z0-9_-]{43}$/;
+function validScopes(values: unknown): values is string[] {
+	return (
+		Array.isArray(values) &&
+		values.length > 0 &&
+		values.length <= 16 &&
+		new Set(values).size === values.length &&
+		values.every(
+			(v: unknown) =>
+				string(v) &&
+				v.length <= 80 &&
+				/^[a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*$/.test(v),
+		)
+	);
+}
+
+function machineClient(
+	transport: NonNullable<AllAuthServerOptions["fetch"]>,
+	url: string,
+	key: string | undefined,
+) {
+	async function call(body: Record<string, unknown>, bearer?: string) {
+		if (!key || !/^aamk_[A-Za-z0-9_-]{43}$/.test(key))
+			throw new TypeError("Supply a server-only machine key.");
+		const headers = new Headers({
+			"allauth-machine-key": key,
+			"content-type": "application/json",
+			accept: "application/json",
+		});
+		if (bearer) headers.set("authorization", "Bearer " + bearer);
+		const { value } = await send(transport, url, headers, JSON.stringify(body));
+		if (!object(value)) invalidResponse();
+		return value;
+	}
+	function requirements({ audience, scopes }: MachineAccess) {
+		if (
+			!string(audience) ||
+			!machineIdPattern.test(audience) ||
+			!validScopes(scopes)
+		)
+			throw new TypeError("Supply a machine audience and required scopes.");
+		return { audience, scopes: [...scopes] };
+	}
+	function grant(value: Record<string, unknown>, access: MachineAccess) {
+		const { id, audience, expiresAt, scopes } = value;
+		if (
+			!string(id) ||
+			!machineIdPattern.test(id) ||
+			audience !== access.audience ||
+			!string(expiresAt) ||
+			!(Date.parse(expiresAt) > Date.now()) ||
+			!validScopes(scopes) ||
+			!access.scopes.every((s) => scopes.includes(s))
+		)
+			invalidResponse();
+		return { id, audience: access.audience, scopes: [...scopes], expiresAt };
+	}
+	function machine(value: Record<string, unknown>, access: MachineAccess) {
+		if (!string(value.machineId) || !machineIdPattern.test(value.machineId))
+			invalidResponse();
+		return { ...grant(value, access), machineId: value.machineId };
+	}
+	return {
+		/** Issue a short-lived token for an administrator-approved audience and scope set. */
+		async issue({
+			audience,
+			scopes,
+			expiresInSeconds,
+		}: MachineAccess & { expiresInSeconds?: number }) {
+			const access = requirements({ audience, scopes });
+			if (
+				expiresInSeconds !== undefined &&
+				(!Number.isInteger(expiresInSeconds) ||
+					expiresInSeconds < 1 ||
+					expiresInSeconds > 3600)
+			)
+				throw new TypeError(
+					"Machine token lifetime must be between 1 and 3600 seconds.",
+				);
+			const value = await call({
+				action: "issue",
+				...access,
+				expiresInSeconds,
+			});
+			const record = machine(value, access);
+			if (
+				!string(value.token) ||
+				!tokenPattern.test(value.token) ||
+				record.scopes.length !== access.scopes.length
+			)
+				invalidResponse();
+			return { ...record, token: value.token };
+		},
+		/** Introspect a machine token with the intended recipient's own machine key. */
+		async verify({
+			token,
+			audience,
+			scopes,
+		}: MachineAccess & { token: string }) {
+			if (!string(token) || !tokenPattern.test(token))
+				throw new TypeError("Invalid machine token.");
+			const access = requirements({ audience, scopes });
+			const value = await call(
+				{ action: "verify", scopes: access.scopes },
+				token,
+			);
+			if (value.kind !== "machine") invalidResponse();
+			return { kind: "machine" as const, ...machine(value, access) };
+		},
+		/** Introspect an organization-owned key against a trusted tenant and receiving machine. */
+		async verifyOrganizationKey({
+			key: credential,
+			organizationId,
+			audience,
+			scopes,
+		}: MachineAccess & { key: string; organizationId: string }) {
+			if (
+				!string(credential) ||
+				!/^aaok_[A-Za-z0-9_-]{43}$/.test(credential) ||
+				!string(organizationId) ||
+				organizationId.length > 160 ||
+				/\p{Cc}/u.test(organizationId)
+			)
+				throw new TypeError(
+					"Invalid organization key or organization identifier.",
+				);
+			const access = requirements({ audience, scopes });
+			const value = await call(
+				{
+					action: "verifyOrganizationKey",
+					organizationId,
+					scopes: access.scopes,
+				},
+				credential,
+			);
+			if (
+				value.kind !== "organization" ||
+				value.organizationId !== organizationId
+			)
+				invalidResponse();
+			return {
+				kind: "organization" as const,
+				...grant(value, access),
+				organizationId,
+			};
+		},
+		/** Revoke one token as its issuer or its audience. */
+		async revoke({ id }: { id: string }) {
+			if (!string(id) || !machineIdPattern.test(id))
+				throw new TypeError("Invalid machine token identifier.");
+			const value = await call({ action: "revoke", id });
+			if (value.revoked !== true) invalidResponse();
+			return { revoked: true as const };
+		},
+	};
+}
+
+/** Identify exactly one authenticated customer in this application. */
+export type BillingSubject =
+	| { userId: string; organizationId?: never }
+	| { organizationId: string; userId?: never };
+
+/** Every specified requirement must pass. */
+export type BillingRequirements = {
+	plan?: string;
+	entitlement?: string;
+	minimumSeats?: number;
+} & ({ plan: string } | { entitlement: string } | { minimumSeats: number });
+
+/** A provider operation identified by a stable application event ID. */
+export interface BillingEvent {
+	feature: string;
+	value: number;
+	idempotencyKey: string;
+}
+
+function billingClient(
+	transport: NonNullable<AllAuthServerOptions["fetch"]>,
+	url: URL,
+	secret: string | undefined,
+) {
+	function hex(bytes: ArrayBuffer) {
+		return Array.from(new Uint8Array(bytes), (n) =>
+			n.toString(16).padStart(2, "0"),
+		).join("");
+	}
+	function code(value: unknown) {
+		if (!string(value) || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/.test(value))
+			throw new TypeError("Invalid billing code.");
+		return value;
+	}
+	async function call(
+		subject: BillingSubject,
+		action: string,
+		fields: Record<string, unknown>,
+	) {
+		if (!secret || !/^aatu_[\w-]{43}$/.test(secret))
+			throw new TypeError("Supply a server-only billing usage key.");
+		if (
+			!object(subject) ||
+			Object.keys(subject).length !== 1 ||
+			(!Object.hasOwn(subject, "userId") &&
+				!Object.hasOwn(subject, "organizationId"))
+		)
+			throw new TypeError("Select exactly one billing subject.");
+		const field = Object.hasOwn(subject, "userId")
+			? "userId"
+			: "organizationId";
+		const id = subject[field];
+		if (!string(id) || id.length > 160)
+			throw new TypeError("Invalid billing subject.");
+		const body = JSON.stringify({
+			action,
+			subject: { [field]: id },
+			...fields,
+		});
+		const timestamp = String(Math.floor(Date.now() / 1000));
+		const digest = hex(
+			await crypto.subtle.digest("SHA-256", encoder.encode(body)),
+		);
+		const message = [timestamp, "POST", url.pathname, digest].join("\n");
+		const key = await crypto.subtle.importKey(
+			"raw",
+			encoder.encode(secret),
+			algorithm,
+			false,
+			["sign"],
+		);
+		const signature = hex(
+			await crypto.subtle.sign("HMAC", key, encoder.encode(message)),
+		);
+		const { value } = await send(
+			transport,
+			url.href,
+			new Headers({
+				accept: "application/json",
+				"content-type": "application/json",
+				"x-allauth-usage-timestamp": timestamp,
+				"x-allauth-usage-signature": signature,
+			}),
+			body,
+		);
+		if (!object(value)) invalidResponse();
+		return value;
+	}
+	async function report(
+		subject: BillingSubject,
+		action: "usage" | "seats",
+		{ feature, value, idempotencyKey }: BillingEvent,
+	) {
+		if (
+			!Number.isInteger(value) ||
+			value < (action === "usage" ? 1 : 0) ||
+			value > 1_000_000_000
+		)
+			throw new TypeError("Invalid metered amount.");
+		const response = await call(subject, action, {
+			feature: code(feature),
+			value,
+			idempotencyKey: code(idempotencyKey),
+		});
+		if (typeof response.queued !== "boolean") invalidResponse();
+		return { queued: response.queued };
+	}
+	return {
+		/** Check an entitlement, plan or seat threshold on a current subscription. */
+		async guard(
+			subject: BillingSubject,
+			{ plan, entitlement, minimumSeats }: BillingRequirements,
+		) {
+			if (
+				(plan === undefined &&
+					entitlement === undefined &&
+					minimumSeats === undefined) ||
+				(minimumSeats !== undefined &&
+					(!Number.isInteger(minimumSeats) ||
+						minimumSeats < 1 ||
+						minimumSeats > 1_000_000))
+			)
+				throw new TypeError("Supply valid subscription requirements.");
+			const response = await call(subject, "guard", {
+				plan: plan === undefined ? undefined : code(plan),
+				entitlement: entitlement === undefined ? undefined : code(entitlement),
+				minimumSeats,
+			});
+			if (typeof response.allowed !== "boolean") invalidResponse();
+			return response.allowed;
+		},
+		/** Ask the configured billing service for feature access. */
+		async check(subject: BillingSubject, feature: string) {
+			const response = await call(subject, "check", { feature: code(feature) });
+			if (typeof response.allowed !== "boolean") invalidResponse();
+			return response.allowed;
+		},
+		/** Record positive usage with an idempotency key. May incur customer charges. */
+		usage: (subject: BillingSubject, event: BillingEvent) =>
+			report(subject, "usage", event),
+		/** Set absolute headcount on a supported provider. May incur customer charges. */
+		seats: (subject: BillingSubject, event: BillingEvent) =>
+			report(subject, "seats", event),
+	};
+}
+
 /** Create a project-scoped server client. No caller-supplied URL, token or HTTP headers select authority. */
 export function createAllAuthServer(options: AllAuthServerOptions) {
 	const { project, proxySecret, directoryKey, organizationsKey } = options;
@@ -913,6 +1229,16 @@ export function createAllAuthServer(options: AllAuthServerOptions) {
 
 	return {
 		getSession,
+		billing: billingClient(
+			transport,
+			new URL("/api/projects/" + project + "/tenant-billing/usage", service),
+			options.billingKey,
+		),
+		machines: machineClient(
+			transport,
+			service.origin + "/api/projects/" + project + "/machines",
+			options.machineKey,
+		),
 		requireSession,
 		hasPermission,
 		requirePermission,

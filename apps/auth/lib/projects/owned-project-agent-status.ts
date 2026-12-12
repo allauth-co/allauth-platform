@@ -9,11 +9,11 @@ import {
 import { readOwnedAgentGrants } from "./owned-project-agent-grants";
 import {
 	agentMachineAudience,
-	agentMachineProblem as problem,
 	authorizeOwnedAgentHostRead,
 	consumeAgentMachineReplay,
 	decodeAgentMachineJWT,
 	invalidAgentJWT as invalidJWT,
+	agentMachineProblem as problem,
 	validAgentIdentifier as validIdentifier,
 	verifyAgentMachineJWT as verifyInline,
 } from "./owned-project-agent-machine";
@@ -24,6 +24,7 @@ const activationLifetime = 3600;
 export const agentAbsoluteLifetime = 86400;
 
 export type OwnedAgentStatusRecord = {
+	allauthTaskOnly: boolean;
 	id: string;
 	name: string;
 	hostId: string;
@@ -40,7 +41,7 @@ type Agent = OwnedAgentStatusRecord & {
 	jwksUrl: string | null;
 	metadata: string | null;
 };
-export const ownedAgentStatusColumns = `id,name,"hostId","userId",status,mode,"createdAt","activatedAt","expiresAt","lastUsedAt"`;
+export const ownedAgentStatusColumns = `id,name,"hostId","userId",status,mode,"createdAt","activatedAt","expiresAt","lastUsedAt","allauthTaskOnly"`;
 const agentFields = `${ownedAgentStatusColumns},"publicKey","jwksUrl",metadata`;
 function agentNotFound(status: 401 | 404, origin?: string) {
 	return problem(status, "agent_not_found", "Agent not found", origin);
@@ -59,7 +60,7 @@ export async function ownedAgentStatusResponse(
 		status: agent.status,
 		agent_capability_grants: grants.get(agent.id) ?? [],
 		mode: agent.mode,
-		user_id: agent.userId,
+		user_id: agent.allauthTaskOnly ? null : agent.userId,
 		activated_at: agent.activatedAt,
 		created_at: agent.createdAt,
 		last_used_at: agent.lastUsedAt,

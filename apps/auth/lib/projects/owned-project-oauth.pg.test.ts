@@ -24,7 +24,10 @@ import { deliverPendingWebhooks } from "../control/webhooks";
 import { discoveryDocument } from "../discovery";
 import { extraServerPlugins } from "../features/server";
 import { productionTwoFactor } from "../mfa";
-import { appleIntegrity, microsoftIntegrity } from "../project-providers/legacy-provider-integrity";
+import {
+	appleIntegrity,
+	microsoftIntegrity,
+} from "../project-providers/legacy-provider-integrity";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { projectManagement } from "./management-plugin";
 import { createOwnedProjectEngine } from "./owned-project-engine";
@@ -1266,6 +1269,51 @@ describe.skipIf(!existsSync(fixturePath))(
 					}),
 				).toMatchObject({ user: { id: original.user.id } });
 				expect(await readGrant()).toEqual(savedGrant);
+			} finally {
+				externalNetwork = undefined;
+			}
+		});
+
+		it("rolls back new Google users and linked accounts excluded by registration controls", async () => {
+			const denied = "registration-denied@customer.example";
+			const candidate = ownedProviderEngine({
+				...defaultAuthPolicy,
+				registration: {
+					mode: "open",
+					allow: [],
+					deny: [denied],
+					blockAliases: false,
+					blockDisposable: false,
+				},
+			});
+			const subject = randomUUID();
+			try {
+				const start = await candidate.dispatch(
+					post(origin, "/sign-in/social", { ...startBody, provider: "google" }),
+				);
+				const callback = await googleAuthorization(start, denied, subject);
+				const response = await candidate.dispatch(callback);
+				expect(response.status).toBe(302);
+				expect(
+					new URL(response.headers.get("location")!).searchParams.has("error"),
+				).toBe(true);
+				expect(cookiePairs(response)).not.toContain("session_token=");
+				expect(
+					(
+						await database.query(
+							`SELECT id FROM "${schema}"."user" WHERE email=$1`,
+							[denied],
+						)
+					).rowCount,
+				).toBe(0);
+				expect(
+					(
+						await database.query(
+							`SELECT id FROM "${schema}"."account" WHERE "accountId"=$1`,
+							[subject],
+						)
+					).rowCount,
+				).toBe(0);
 			} finally {
 				externalNetwork = undefined;
 			}
@@ -3029,7 +3077,10 @@ describe.skipIf(!existsSync(fixturePath))(
 					due.getTime(),
 				);
 			}
-			const excludedTransports: { headers: Record<string, string>; ownedStatus: number }[] = [
+			const excludedTransports: {
+				headers: Record<string, string>;
+				ownedStatus: number;
+			}[] = [
 				{ headers: { authorization, origin }, ownedStatus: 401 },
 				{
 					headers: { authorization, "sec-fetch-site": "same-origin" },

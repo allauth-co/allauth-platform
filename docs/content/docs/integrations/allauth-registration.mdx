@@ -1,0 +1,47 @@
+---
+title: Project registration controls
+description: Limit new accounts by invitation, approve waitlist requests and collect agreement to versioned terms.
+---
+
+## Choose who can register
+
+In the project's authentication settings, turn on email verification, open **Registration** and enable **Registration controls**. Choose a mode and save the change for this environment. These controls are off by default. Turning off new sign-ups still closes registration in every mode.
+
+| Mode          | Who can create a public account                                 |
+| ------------- | --------------------------------------------------------------- |
+| `open`        | Anyone who meets the address and terms rules                    |
+| `invite-only` | An address with an active invitation                            |
+| `waitlist`    | An invited address or a request approved by a workspace manager |
+
+Sign in with an existing account as usual. The rules cover new accounts created through email and password, username, email codes, magic links, social providers and enterprise sign-in. A social provider must supply a verified email. Anonymous and wallet-only accounts cannot be created while registration controls are enabled. Administrative creation, directory provisioning and imports remain separate trusted operations.
+
+## Invite or approve an address
+
+Save the mode before granting access. Enter a person's email under **Invitations and requests** or approve a request in the queue. Share your application's sign-up link with the person yourself. This action sends no email. Approval grants permission to register and does not verify the recipient's identity or add them to an organization.
+
+Requests expire in 90 days. Invitations and approvals expire in seven days, are valid for one account creation and may be revoked before use. Waitlist approvals only work in waitlist mode. A person who receives a magic link before revocation must still have access when they follow it.
+
+Workspace managers can also use a same-origin console session with `/api/admin/projects/{slug}/registration`. A `GET` returns `items` and `more` in pages of 50, starting at `?offset=0`. For a `POST`, pass either `{ "action": "invite", "email": "person@example.com" }` or an action of `approve`, `decline` or `revoke` with the row's `id` and `version`. Reload the list after a conflict. Management actions are audited.
+
+## Restrict addresses
+
+Versioned settings updates preserve registration controls when an older editor omits them. To turn them off through the settings API, send `clearRegistration: true` alongside `version` and `policy`, and omit `policy.registration`. The console sends that flag when you turn off registration controls.
+
+Enter one domain or email per line, with up to 50 unique entries per list. The complete registration settings object can contain up to 2,600 characters of JSON. Entries are case insensitive.
+
+* Leave the allowed list empty to permit all domains. An allowed domain matches exactly.
+* A blocked domain covers its subdomains. Denials take priority over allowed entries, invitations and approvals.
+* The disposable address option checks a built-in list of common temporary email domains. Add other domains to your blocked list as needed.
+* The alias option rejects plus tags, dotted Gmail addresses and Googlemail aliases. It does not detect every forwarding address.
+
+## Collect agreement to terms
+
+Set a public HTTPS URL without credentials, a query string or a fragment. Use a version like `2026-12` and update it when your terms change. The hosted sign-up page asks the visitor to review the terms and select an unchecked box before continuing. A new account records the accepted URL, version and time. Changing the terms invalidates pending acceptance receipts. Existing users do not need to accept again.
+
+For a custom form, the following routes are relative to the project's authentication base path. Use an allowed browser origin or an updated same-origin proxy that handles these routes and preserves the project's cookies. Check proxy support before enabling the controls.
+
+1. Read `GET sdk/config`. If present, `registration` exposes the mode and optional `terms` with `url` and `version`. Address rules and queue entries stay private.
+2. In waitlist mode, offer `POST registration/request` with `{ "email": "person@example.com" }`. If bot checks are enabled, supply a fresh `register` challenge token through `x-allauth-challenge`. The neutral `202` response confirms receipt only. The request does not grant access.
+3. When terms are required, present the current document and ask for explicit agreement. Send `POST registration/accept` with `{ "accepted": true, "version": "2026-12", "url": "https://example.com/terms" }` using the exact values from configuration. A successful response sets a signed, HTTP-only cookie for 15 minutes. Continue the sign-up in the same browser, including any email or provider callback. If the receipt expires, ask the person to review the current terms again.
+
+Self-hosted deployments must run the standard database migration before enabling these settings. Migration `033-registration.sql` installs the queue and acceptance records in each realm.

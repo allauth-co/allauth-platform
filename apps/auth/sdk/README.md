@@ -1,6 +1,6 @@
 <!-- cspell:words organisation organisations -->
 
-# AllAuth React SDK 2.1.0
+# AllAuth React SDK 2.2.0
 
 The first-party React client uses the application's same-origin AllAuth proxy.
 Install the versioned archive and use compatible React and React DOM versions
@@ -199,3 +199,21 @@ The Next.js proxy supports Apple's exact HTTPS `form_post` callback while preser
 Owned-photo lifecycle availability is a separate optional boolean, `profileImageOwnershipAndDeletion` (false when absent). Native integrations that require owner-bound draft erasure must require both this flag and `profileImageUpload`. Legacy branding-backed upload availability alone does not establish user erasure. See the owning-service [source and rollout contract](../../../docs/content/docs/integrations/allauth-owned-profile-photos.mdx); no new provider configuration is activated by this SDK field.
 
 SDK 1.4.3 prevents read-only organisation requests from refreshing active organisation data and combines fully granted profile permissions into one request. Run `pnpm --dir apps/auth run sdk:pack` to package a release; the real-client request-budget check must pass before packaging and every service build verifies the current archive matches its SDK source. Previously published archives stay immutable.
+
+## Organisation membership and access keys
+
+Use `client.organization.enrollment.discover()` to list offers for the signed-in user's verified email domain. Call `accept(organizationId)` for an invitation or `request(organizationId)` for a suggestion. Applicants may call `withdraw(organizationId)`. Reviewers with the required permissions can call `queue(organizationId, offset)` and `review(organizationId, requestId, "approve")` or choose `"reject"`. The server rechecks the domain and permissions at the time of the decision. The member-only `profile(organizationId)` method returns public metadata and assigned application role information.
+
+With machine access enabled, use `client.organization.accessKeys.list(organizationId)`, `create({ organizationId, name, audience, scopes })`, `rotate({ organizationId, id })` and `revoke(organizationId, id)`. Only create and rotate return the new key. Show it once to the authorised user and keep it out of logs and browser storage. API consumers use it on their server. Both sets of methods need the matching signed proxy.
+
+## Account and agent controls
+
+For registration policies use `client.registration.request({ email })` with a fresh challenge when required. Record acceptance with `client.registration.accept({ accepted: true, url, version })` only after showing the current terms and obtaining explicit agreement.
+
+Use `client.deviceAccounts.list()` to find other verified accounts on this browser. Call `switch({ handle })` or `remove({ handle })` on the same object using a current handle. Reload the page and discard account-specific state after switching.
+
+Use `client.agentTasks.list()` to display the current owner's tasks. Render names and reasons as plain text. Explain every capability in trusted application copy. After the owner explicitly chooses, call `client.agentTasks.decide({ task_id, capabilities, action })` with the displayed list and either `"approve"` or `"deny"`. Call `client.agentTasks.revoke({ task_id })` to stop an open task. Refresh the list after each decision. Agent execution is separate and requires signed requests.
+
+React applications can render `<AccountSwitcher />` inside the provider. The prebuilt `SignUp` form follows the project's waitlist and terms settings. Use the same version for the browser and Next.js proxy.
+
+Use `client.issueTemplateToken({ template: "reports" })` for a configured token template when signed in. Use the returned `jwt` only with its configured audience. Keep it in memory, discard it by `expiresAt`, and never treat it as an AllAuth session. The receiving service must verify the dedicated issuer, signature, type, expiration and audience.

@@ -3,7 +3,9 @@ import { signInWithPopup } from "../sdk/oauth-popup";
 import { createTenantBillingClient } from "../sdk/tenant-billing";
 
 export type {
+	AllAuthAgentTask,
 	AllAuthClientError,
+	AllAuthDeviceAccount,
 	AllAuthInvitation,
 	AllAuthOrganization,
 	AllAuthOrganizationMember,
@@ -12,6 +14,7 @@ export type {
 	AllAuthPermissions,
 	AllAuthSession,
 	AllAuthSessionState,
+	AllAuthTaskScope,
 	AllAuthTeam,
 	AllAuthTeamMember,
 	AllAuthUser,

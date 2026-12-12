@@ -186,6 +186,40 @@ type RequestOptions = ClientQueryOptions & {
 	method?: "GET" | "POST";
 };
 
+/** Read permissions that a task owner may approve once each. */
+export type AllAuthTaskScope =
+	| "allauth.profile.read"
+	| "allauth.organizations.read"
+	| "allauth.sessions.summary";
+
+/** An agent request for review. Treat names and reasons as untrusted text. */
+export interface AllAuthAgentTask {
+	task_id: string;
+	agent_id: string;
+	agent_name: string;
+	host_name: string;
+	reason: string;
+	capabilities: AllAuthTaskScope[];
+	executed: AllAuthTaskScope[];
+	created_at: string;
+	expires_at: string;
+	status:
+		| "pending"
+		| "approved"
+		| "denied"
+		| "revoked"
+		| "expired"
+		| "completed";
+}
+
+/** An account already signed in on this browser. Refresh handles after switching. */
+export interface AllAuthDeviceAccount {
+	handle: string;
+	current: boolean;
+	email: string;
+	name: string;
+}
+
 const sessionActions = new Set([
 	"sign-out",
 	"update-user",
@@ -211,6 +245,7 @@ const sessionActions = new Set([
 ]);
 const organizationListActions = new Set([
 	"organization/join-managed",
+	"organization/enrollment",
 	"organization/create",
 	"organization/update",
 	"organization/delete",
@@ -219,6 +254,7 @@ const organizationListActions = new Set([
 	"organization/accept-invitation",
 ]);
 const identityActions = new Set([
+	"sdk/device-accounts/switch",
 	"sign-in/phone-number",
 	"sign-in/email",
 	"sign-in/username",
@@ -468,7 +504,106 @@ export function createBrowserClient(
 		return result;
 	};
 
+	const enroll = "organization/enrollment";
+	const keys = "organization/access-keys";
+	type Tenant = { organizationId: string };
+	type Credential = Tenant & {
+		id: string;
+		name: string;
+		audience: string;
+		scopes: string[];
+		expiresAt: string;
+	};
+	type GeneratedKey = { credential: Credential; key: string };
 	const organization = {
+		/** Discover offers for a verified domain and manage membership requests. */
+		enrollment: {
+			discover: () =>
+				post<
+					{
+						offers: (Tenant & {
+							name: string;
+							mode: "invitation" | "suggestion";
+							pending: boolean;
+						})[];
+					},
+					{ action: "discover" }
+				>(enroll)({ action: "discover" }),
+			profile: (organizationId: string) =>
+				post<
+					{
+						publicMetadata: Record<string, unknown>;
+						roleSet: string | null;
+						applicationRole: string | null;
+					},
+					Tenant & { action: "profile" }
+				>(enroll)({ action: "profile", organizationId }),
+			accept: (organizationId: string) =>
+				post<
+					{ member: AllAuthOrganizationMember },
+					Tenant & { action: "accept" }
+				>(enroll)({ action: "accept", organizationId }),
+			request: (organizationId: string) =>
+				post<{ pending: true }, Tenant & { action: "request" }>(enroll)({
+					action: "request",
+					organizationId,
+				}),
+			withdraw: (organizationId: string) =>
+				post<{ success: true }, Tenant & { action: "withdraw" }>(enroll)({
+					action: "withdraw",
+					organizationId,
+				}),
+			queue: (organizationId: string, offset = 0) =>
+				post<
+					{
+						requests: { id: string; email: string; createdAt: string }[];
+						more: boolean;
+					},
+					Tenant & { action: "queue"; offset: number }
+				>(enroll)({ action: "queue", organizationId, offset }),
+			review: (
+				organizationId: string,
+				requestId: string,
+				decision: "approve" | "reject",
+			) =>
+				post<
+					{ member: AllAuthOrganizationMember } | { success: true },
+					Tenant & {
+						action: "review";
+						requestId: string;
+						decision: "approve" | "reject";
+					}
+				>(enroll)({ action: "review", organizationId, requestId, decision }),
+		},
+		/** Manage organization credentials as the current user. Create and rotate return the secret once. */
+		accessKeys: {
+			list: (organizationId: string) =>
+				post<{ keys: Credential[] }, Tenant & { action: "list" }>(keys)({
+					action: "list",
+					organizationId,
+				}),
+			create: (
+				input: Tenant & {
+					name: string;
+					audience: string;
+					scopes: string[];
+					expiresInDays?: number;
+				},
+			) =>
+				post<GeneratedKey, typeof input & { action: "create" }>(keys)({
+					...input,
+					action: "create",
+				}),
+			rotate: (input: Tenant & { id: string; expiresInDays?: number }) =>
+				post<GeneratedKey, typeof input & { action: "rotate" }>(keys)({
+					...input,
+					action: "rotate",
+				}),
+			revoke: (organizationId: string, id: string) =>
+				post<{ revoked: true }, Tenant & { action: "revoke"; id: string }>(
+					keys,
+				)({ organizationId, id, action: "revoke" }),
+		},
 		list: get<AllAuthOrganization[]>("organization/list"),
 		getFullOrganization: get<
 			FullOrganization,
@@ -685,6 +820,11 @@ export function createBrowserClient(
 		data: Record<string, unknown> | null,
 	) {
 		if (data?.twoFactorRedirect === true) return;
+		if (
+			endpoint === "organization/access-keys" ||
+			(endpoint === "organization/enrollment" && !data?.member)
+		)
+			return;
 		if (identityActions.has(endpoint)) {
 			invalidateIdentity(true);
 			broadcastSessionChange();
@@ -715,6 +855,57 @@ export function createBrowserClient(
 	>(request);
 	return {
 		getSession,
+		/** Issue a short-lived token for a configured application audience. Keep the result in memory. */
+		issueTemplateToken: post<
+			{ jwt: string; expiresAt: string },
+			{ template: string }
+		>("jwt-templates/issue"),
+		/** Present the exact requested capabilities for an explicit owner decision. */
+		agentTasks: {
+			list: get<{
+				tasks: AllAuthAgentTask[];
+				analytics: Record<
+					| "executions"
+					| "pending"
+					| "completed"
+					| "denied"
+					| "revoked"
+					| "expired",
+					number
+				>;
+			}>("agent/tasks"),
+			decide: post<
+				{ status: "approved" | "denied" },
+				{
+					task_id: string;
+					capabilities: readonly AllAuthTaskScope[];
+					action: "approve" | "deny";
+				}
+			>("agent/tasks/decide"),
+			revoke: post<{ status: "revoked" }, { task_id: string }>(
+				"agent/tasks/revoke",
+			),
+		},
+		/** Switch between verified browser accounts without reading their credentials. */
+		deviceAccounts: {
+			list: get<AllAuthDeviceAccount[]>("sdk/device-accounts"),
+			switch: post<{ success: true }, { handle: string }>(
+				"sdk/device-accounts/switch",
+			),
+			remove: post<{ success: true }, { handle: string }>(
+				"sdk/device-accounts/remove",
+			),
+		},
+		/** Submit a waitlist request or record explicit acceptance of the displayed terms. */
+		registration: {
+			request: post<{ received: true }, { email: string }>(
+				"registration/request",
+			),
+			accept: post<
+				{ accepted: true },
+				{ accepted: true; url: string; version: string }
+			>("registration/accept"),
+		},
 		/** Observe the session while this page is active. Returns a cleanup function. */
 		subscribeSession(listener: (state: AllAuthSessionState) => void) {
 			const previous = session.read();

@@ -22,8 +22,14 @@ import {
 	hostedSocialSignInRequests,
 } from "../domains/hosted-oauth-requests";
 import { emailConfigured } from "../email/send";
-import { freshFeatureSession, isServerTokenRequest } from "../features/helpers";
+import {
+	freshFeatureSession,
+	identityCredentialMutationPath,
+	isServerTokenRequest,
+} from "../features/helpers";
 import { rememberLoginMethod } from "../features/last-login-method";
+import { issueProjectJwt } from "../jwt-templates/issue";
+import { issueInput } from "../jwt-templates/settings";
 import type { ManagedOptions } from "../managed/phone";
 import { checkChallenge, handlePhone, phonePaths } from "../managed/phone";
 import { publicServiceFlags } from "../managed/storage";
@@ -153,6 +159,7 @@ import {
 } from "./owned-sign-up";
 import type { ProjectAvatarStorage } from "./project-avatar-upload";
 import { uploadProjectAvatar } from "./project-avatar-upload";
+import { createProjectRegistration } from "./registration";
 import type { Project } from "./registry";
 import { consumeProxySessionCheck } from "./session-introspection-admission";
 import { projectOrigin, projectSlug } from "./validation";
@@ -460,6 +467,9 @@ export function createOwnedProjectEngine(
 	const missingSupportAdapter =
 		policy.supportAccess?.enabled && !options.support;
 	const realm = platformAuthority ?? options.project;
+	const accountSecurity = platformAuthority
+		? undefined
+		: policy.accountSecurity;
 	if (
 		platformAuthority &&
 		(options.project.schemaName !== "public" ||
@@ -486,6 +496,7 @@ export function createOwnedProjectEngine(
 	const store = createProjectEngineStore(
 		options.database,
 		options.project.schemaName,
+		accountSecurity,
 	);
 
 	const emailAliases = createOwnedProjectEmailAliases(
@@ -507,6 +518,16 @@ export function createOwnedProjectEngine(
 			}));
 	const prefix = `${secure ? "__Secure-" : ""}${credentialCookiePrefix(realm)}.`;
 	const sessionCookie = `${prefix}session_token`;
+	const registration =
+		policy.registration && !platformAuthority
+			? createProjectRegistration({
+					prefix,
+					secure,
+					signingSecret: options.signingSecret,
+					policy: policy.registration,
+					projectId: options.managedServices?.scope.realmId,
+				})
+			: undefined;
 	const issuer =
 		options.issuer &&
 		createOwnedProjectIssuer({
@@ -614,6 +635,7 @@ export function createOwnedProjectEngine(
 	const updateProfile = createOwnedProjectProfile(store, origin);
 	const security = createOwnedProjectSecurity({
 		secret: securitySecret,
+		accountSecurity,
 		trustedIP: options.trustedIP,
 		requireTrustedIP: options.security?.requireTrustedIP,
 	});
@@ -827,6 +849,11 @@ export function createOwnedProjectEngine(
 			token,
 			userId,
 			expiresIn: rememberMe || prior ? policy.sessionExpiresInSeconds : 86400,
+			priorSignIn:
+				accountSecurity?.absoluteSeconds ||
+				accountSecurity?.reverificationSeconds
+					? prior?.createdAt
+					: undefined,
 			ip: security.trustedIP(request) ?? "",
 			userAgent: request.headers.get("user-agent")?.slice(0, 512) ?? "",
 			activeOrganizationId: prior?.activeOrganizationId,
@@ -1103,9 +1130,29 @@ export function createOwnedProjectEngine(
 			return securityBlocked();
 		if (policy.mfaMode === "required" && !user.twoFactorEnabled)
 			return forbidden();
-		const device = user.twoFactorEnabled
-			? await mfa.rotateTrustedDevice(client, user.id, request.headers)
-			: null;
+		const unfamiliar =
+			(path === "/sign-in/email" || path === "/sign-in/username") &&
+			accountSecurity?.verifyNewDevices &&
+			(await security.requiresDeviceProof(
+				client,
+				request,
+				user.id,
+				readLegacySessionCookie(
+					request.headers,
+					`${prefix}control_device`,
+					securitySecret,
+				),
+			));
+		if (unfamiliar && !user.twoFactorEnabled)
+			return failure(
+				403,
+				"NEW_DEVICE_VERIFICATION_REQUIRED",
+				"Use an email code or another verified sign-in method to confirm this device.",
+			);
+		const device =
+			user.twoFactorEnabled && !unfamiliar
+				? await mfa.rotateTrustedDevice(client, user.id, request.headers)
+				: null;
 		if (user.twoFactorEnabled && !device?.trusted) {
 			const challenge = await mfa.issue(client, user.id);
 			if (!challenge) return unsupported();
@@ -1658,6 +1705,18 @@ export function createOwnedProjectEngine(
 		) {
 			if (!hash) await clerkCompatiblePasswords.hash(body.data.password);
 			await store.transaction(async (client) => {
+				if (
+					credential &&
+					hash &&
+					(!address.userId || credential.id === address.userId)
+				)
+					await security.passwordBlocked(
+						client,
+						request,
+						credential.id,
+						hash,
+						false,
+					);
 				await security.failed(client, request, path, identity);
 				await recordFailure(client);
 			});
@@ -1676,6 +1735,13 @@ export function createOwnedProjectEngine(
 				(address.userId && bound?.userId !== address.userId) ||
 				current.id !== credential.id ||
 				current.password !== hash
+			) {
+				await security.failed(client, request, path, identity);
+				await recordFailure(client);
+				return failure(401, invalidCode, invalidMessage);
+			}
+			if (
+				await security.passwordBlocked(client, request, current.id, hash, true)
 			) {
 				await security.failed(client, request, path, identity);
 				await recordFailure(client);
@@ -1839,6 +1905,14 @@ export function createOwnedProjectEngine(
 			current = refreshed.current;
 			if (refreshed.headers) headers = refreshed.headers;
 		}
+		if (accountSecurity?.idleSeconds) {
+			const expiresAt = await store.touch(current.token);
+			if (!expiresAt) {
+				clearSessionCookies(headers);
+				return json(null, 200, headers);
+			}
+			current.session.expiresAt = expiresAt;
+		}
 		if (
 			analytics &&
 			!current.user.isAnonymous &&
@@ -1926,6 +2000,80 @@ export function createOwnedProjectEngine(
 		writeCookie(headers, sessionCookie, token, maxAge);
 	}
 
+	// Device handles identify one browser-owned account while this session is active.
+	// Neither the signed cookie nor the underlying bearer token crosses the JSON boundary.
+	async function sdkDeviceAccounts(
+		request: Request,
+		action: "list" | "switch" | "remove",
+	) {
+		if (!trustedRequest(request.headers, action !== "list")) return forbidden();
+		const unavailable = () =>
+			failure(
+				401,
+				"ACCOUNT_UNAVAILABLE",
+				"Sign in again to manage accounts on this device.",
+			);
+		const active = await currentSession(request.headers);
+		if (!active || active.user.isAnonymous || !active.user.emailVerified)
+			return unavailable();
+		const selection =
+			action === "list"
+				? undefined
+				: z
+						.strictObject({ handle: z.string().regex(/^[a-f0-9]{64}$/) })
+						.safeParse(await requestBody(request, 1024));
+		if (selection && !selection.success)
+			return failure(
+				400,
+				"INVALID_BODY",
+				"Select an account from this browser.",
+			);
+		const accounts = [];
+		const entries = multiSessionTokens(request.headers);
+		if (!entries.some((entry) => entry.token === active.token))
+			entries.unshift({ name: sessionCookie, token: active.token });
+		const users = new Set<string>();
+		for (const { token } of entries) {
+			const handle = createHmac("sha256", options.signingSecret)
+				.update(
+					JSON.stringify(["sdk/device-accounts", slug, active.token, token]),
+				)
+				.digest("hex");
+			if (selection && selection.data.handle !== handle) continue;
+			const account =
+				token === active.token ? active : await eligibleSession(token);
+			if (
+				!account ||
+				account.user.isAnonymous ||
+				!account.user.emailVerified ||
+				users.has(account.user.id)
+			)
+				continue;
+			users.add(account.user.id);
+			const current = token === active.token;
+			if (action === "list") {
+				accounts.push({
+					handle,
+					current,
+					name: account.user.name,
+					email: account.user.email,
+				});
+				continue;
+			}
+			if (current)
+				return failure(409, "ACCOUNT_ACTIVE", "Select another account first.");
+			if (action === "remove") {
+				const response = await revokeDeviceSession(request, token);
+				if (!response.ok) return response;
+				return json({ success: true }, 200, new Headers(response.headers));
+			}
+			const headers = new Headers();
+			setActiveDeviceCookie(headers, request, token);
+			return json({ success: true }, 200, headers);
+		}
+		return action === "list" ? json(accounts) : unavailable();
+	}
+
 	async function deviceSessionAction(request: Request, revoke: boolean) {
 		if (!trustedRequest(request.headers, true)) return forbidden();
 		const body = deviceSessionInput.safeParse(await requestBody(request));
@@ -1943,10 +2091,23 @@ export function createOwnedProjectEngine(
 				writeCookie(headers, name, "", 0);
 				return invalid();
 			}
+			if (accountSecurity?.idleSeconds) {
+				const expiresAt = await store.touch(token);
+				if (!expiresAt) return invalid();
+				current.session.expiresAt = expiresAt;
+			}
 			setActiveDeviceCookie(headers, request, token);
 			return json(publicDeviceSession(current), 200, headers);
 		}
 
+		return revokeDeviceSession(request, token);
+	}
+
+	async function revokeDeviceSession(request: Request, token: string) {
+		const name = `${multiCookiePrefix}${token.toLowerCase()}`;
+		const headers = new Headers();
+		const invalid = () =>
+			failure(401, "INVALID_SESSION_TOKEN", "Invalid session token", headers);
 		const path = "/multi-session/revoke";
 		return store.transaction(async (client) => {
 			const observed = await readBrowserRouteSession(
@@ -2484,7 +2645,8 @@ export function createOwnedProjectEngine(
 			async authorizeBrowser(client, request, mode) {
 				const current = await currentSession(request.headers, client);
 				if (!current) return null;
-				if (mode === "read") return current.user.id;
+				if (mode === "read")
+					return { userId: current.user.id, sessionId: current.session.id };
 				const fresh = mode === "fresh";
 				if (fresh && !freshFeatureSession(current)) return null;
 				const user = await store.lockUser(client, current.user.id);
@@ -2496,7 +2658,7 @@ export function createOwnedProjectEngine(
 				const locked = await eligibleSession(current.token, client);
 				return locked?.user.id === user.id &&
 					(!fresh || freshFeatureSession(locked))
-					? user.id
+					? { userId: user.id, sessionId: locked.session.id }
 					: null;
 			},
 		});
@@ -2633,6 +2795,7 @@ export function createOwnedProjectEngine(
 		signUp &&
 		createOwnedSignUpHttp({
 			...signUp,
+			registration,
 			emailAliases,
 			database: options.database,
 			project: realm,
@@ -2669,6 +2832,7 @@ export function createOwnedProjectEngine(
 		emailSignIn &&
 		createOwnedProjectEmailSignIn({
 			...emailSignIn,
+			registration,
 			emailAliases,
 			database: options.database,
 			project: realm,
@@ -3246,7 +3410,9 @@ export function createOwnedProjectEngine(
 		createOwnedProjectGuest({
 			store,
 			emailAliases,
-			denyProvisioning: security.denyStandaloneSignup,
+			denyProvisioning: registration
+				? async () => true
+				: security.denyStandaloneSignup,
 			beforeDelete: beforeGuestDelete,
 			auditContext: browserEventContext,
 			async revoke(client, request, userId, path) {
@@ -3382,7 +3548,9 @@ export function createOwnedProjectEngine(
 				policy.mfaMode === "required"
 					? (request) => cleanupExpiredBrowserSession(request, "/siwe/verify")
 					: undefined,
-			denyProvisioning: security.denyStandaloneSignup,
+			denyProvisioning: registration
+				? async () => true
+				: security.denyStandaloneSignup,
 			async admit(client, request, operation) {
 				const identity =
 					operation.kind === "nonce"
@@ -3499,6 +3667,13 @@ export function createOwnedProjectEngine(
 				},
 			) {
 				const browser = transport === "browser";
+				if (registration && registered) {
+					const complete =
+						user.emailVerified &&
+						(await registration.reserve(client, request, user.email));
+					if (!complete) return forbidden();
+					await complete(user.id);
+				}
 				const result = await primaryResult(
 					client,
 					await store.lockUser(client, user.id),
@@ -3623,8 +3798,27 @@ export function createOwnedProjectEngine(
 					: undefined,
 			async complete(
 				client,
-				{ user, request, providerId, destination, managed, protocol },
+				{
+					user,
+					request,
+					providerId,
+					destination,
+					managed,
+					protocol,
+					registered,
+				},
 			) {
+				// The enterprise store already requires the verified provider domain
+				// before provisioning a new account. Any denial rolls back the link.
+				if (registration && registered) {
+					const complete = await registration.reserve(
+						client,
+						request,
+						user.email,
+					);
+					if (!complete) return forbidden();
+					await complete(user.id);
+				}
 				const result = await primaryResult(
 					client,
 					await store.lockUser(client, user.id),
@@ -3843,6 +4037,7 @@ export function createOwnedProjectEngine(
 						analytics.session(session, 4, organizationId, true)
 				: undefined,
 		membershipLimit: options.organization?.membershipLimit,
+		denyEnrollment: security.denyProvisioning,
 		invitationEmail: options.organization?.invitationEmail,
 		async renewInvitationSession(request, client, principal) {
 			const headers = new Headers();
@@ -3905,6 +4100,8 @@ export function createOwnedProjectEngine(
 			},
 			emailPassword: policy.emailAndPasswordEnabled,
 			signUpEnabled: policy.signUpEnabled,
+			...(registration &&
+				policy.signUpEnabled && { registration: registration.publicSettings }),
 			emailVerificationRequired: policy.requireEmailVerification,
 			passwordPolicy: policy.passwordPolicy,
 			...(providerOptions?.allauth_oidc
@@ -3931,6 +4128,36 @@ export function createOwnedProjectEngine(
 		});
 	}
 
+	async function requireRecentSignIn(headers: Headers, path: string) {
+		const seconds = accountSecurity?.reverificationSeconds;
+		if (
+			!seconds ||
+			!(
+				identityCredentialMutationPath(path) ||
+				[
+					"/phone-number/verify",
+					"/phone-number/remove",
+					"/api-key/create",
+					"/api-key/update",
+					"/api-key/delete",
+				].includes(path)
+			)
+		)
+			return null;
+		const cookie = tokenFrom(headers);
+		const bearer = serverSessionBearer(headers);
+		if (cookie && bearer && cookie !== bearer) return forbidden();
+		const current = await eligibleSession(bearer ?? cookie);
+		if (!current) return null;
+		const elapsed = Date.now() - Date.parse(current.session.createdAt);
+		if (elapsed >= 0 && elapsed < seconds * 1000) return null;
+		return failure(
+			403,
+			"REVERIFICATION_REQUIRED",
+			"Sign in again before changing your account security.",
+		);
+	}
+
 	async function route(request: Request) {
 		const url = new URL(request.url);
 		if (
@@ -3939,6 +4166,50 @@ export function createOwnedProjectEngine(
 		)
 			return forbidden();
 		const path = url.pathname.slice(options.basePath.length);
+		if (path === "/registration/request" || path === "/registration/accept") {
+			if (
+				!registration ||
+				!policy.signUpEnabled ||
+				request.method !== "POST" ||
+				url.search ||
+				!trustedRequest(request.headers, true)
+			)
+				return forbidden();
+			const waitlist = path === "/registration/request";
+			if (waitlist && registration.publicSettings.mode !== "waitlist")
+				return forbidden();
+			const refused = await store.transaction(async (client) => {
+				const limit = await admitOwnedProjectNativeRoute(
+					client,
+					options.trustedIP(request),
+					path,
+					{
+						max: waitlist ? 3 : 10,
+						windowMs: 60_000,
+					},
+				);
+				if (limit) return limit;
+				return (await security.admit(client, request, { signup: waitlist }))
+					? securityBlocked()
+					: null;
+			});
+			if (refused) return refused;
+			const input = await requestBody(request, 1024);
+			if (!waitlist) return registration.acceptTerms(input);
+			if (options.managedServices) {
+				const failure = await checkChallenge(
+					{ ...options.managedServices, store },
+					request,
+					"register",
+				);
+				if (failure) return failure;
+			}
+			return store.transaction((client) =>
+				registration.requestAccess(client, input),
+			);
+		}
+		const denied = await requireRecentSignIn(request.headers, path);
+		if (denied) return denied;
 		if (options.managedServices && phonePaths.has(path)) {
 			if (request.method !== "POST" || !trustedRequest(request.headers, true))
 				return forbidden();
@@ -4063,10 +4334,59 @@ export function createOwnedProjectEngine(
 		if (realmAdmin) return realmAdmin;
 		const directoryResponse = await directory?.dispatch(path, request);
 		if (directoryResponse) return directoryResponse;
+		if (path === "/jwt-templates/issue") {
+			const services = options.managedServices;
+			if (
+				!services ||
+				platformAuthority ||
+				options.basePath === "/api/auth" ||
+				request.method !== "POST" ||
+				url.search ||
+				!request.headers.has("allauth-proxy-signature") ||
+				request.headers.get("allauth-proxy-origin") !==
+					request.headers.get("origin") ||
+				!trustedRequest(request.headers, true)
+			)
+				return forbidden();
+			const input = issueInput.safeParse(await requestBody(request, 512));
+			if (!input.success)
+				return failure(400, "BAD_REQUEST", "Choose a template name.");
+			return store.transaction(async (client) => {
+				const limit = await admitOwnedProjectNativeRoute(
+					client,
+					options.trustedIP(request),
+					path,
+					{ max: 30, windowMs: 60_000 },
+				);
+				if (limit) return limit;
+				const current = await currentSession(request.headers, client);
+				if (!current || !current.user.emailVerified || current.user.isAnonymous)
+					return forbidden();
+				if (
+					await security.admit(client, request, { email: current.user.email })
+				)
+					return securityBlocked();
+				const result = await issueProjectJwt(client, {
+					project: options.project,
+					services,
+					current,
+					callerOrigin: request.headers.get("origin"),
+					template: input.data.template,
+					requireMfa: policy.mfaMode === "required",
+				});
+				return result ? json(result) : forbidden();
+			});
+		}
 		if (path === "/sdk/config" && request.method === "GET") {
 			if (!trustedRequest(request.headers, false)) return forbidden();
 			return publicSDKConfiguration();
 		}
+		if (path === "/sdk/device-accounts" && request.method === "GET")
+			return sdkDeviceAccounts(request, "list");
+		if (path === "/sdk/device-accounts/switch" && request.method === "POST")
+			return sdkDeviceAccounts(request, "switch");
+		if (path === "/sdk/device-accounts/remove" && request.method === "POST")
+			return sdkDeviceAccounts(request, "remove");
 		if (path === "/sdk/sessions" && request.method === "GET")
 			return listSdkSessions(request);
 		if (path === "/sdk/avatar" && request.method === "POST") {
@@ -4224,8 +4544,8 @@ export function createOwnedProjectEngine(
 		if (recovery) return recovery;
 		const emailVerification = await emailOtpVerification?.(request);
 		if (emailVerification) return emailVerification;
-		const registration = await signUpHttp?.(request);
-		if (registration) return registration;
+		const signUpResponse = await signUpHttp?.(request);
+		if (signUpResponse) return signUpResponse;
 		const emailSignIn = await emailSignInHttp?.(request);
 		if (emailSignIn) return emailSignIn;
 		const organizationResponse = await organization(path, request);
@@ -4597,7 +4917,12 @@ export function createOwnedProjectEngine(
 				: unsupported(),
 		readOAuthContext: async (request) =>
 			issuer ? issuer.readContext(request) : unsupported(),
-		issueOneTimeToken: oneTimeToken.issue,
+		async issueOneTimeToken(headers) {
+			return (
+				(await requireRecentSignIn(headers, "/one-time-token/generate")) ??
+				oneTimeToken.issue(headers)
+			);
+		},
 		verifyApiKey: options.sdk?.personalApiKeys
 			? personalKeys.verifyApiKey
 			: undefined,

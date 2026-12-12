@@ -6,6 +6,7 @@ export type {
 	AllAuthCapabilities,
 	AllAuthClient,
 	AllAuthClientError,
+	AllAuthDeviceAccount,
 	AllAuthOrganization,
 	AllAuthOrganizationMember,
 	AllAuthPermissions,
@@ -27,6 +28,7 @@ export type {
 // Share the provider and context with the main SDK entry point.
 export {
 	AccountSettings,
+	AccountSwitcher,
 	AllAuthProvider,
 	AvatarUpload,
 	createTenantBillingClient,

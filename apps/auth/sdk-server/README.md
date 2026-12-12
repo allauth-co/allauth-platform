@@ -2,7 +2,7 @@
 
 Use a trusted server or worker to read live AllAuth sessions, enforce organization permissions, manage application-owned organizations, query the project directory and verify identity webhooks. The SDK uses Fetch and Web Crypto and has no runtime dependencies.
 
-Install the verified `allauth-server-1.0.0.tgz` archive with `pnpm add ./allauth-server-1.0.0.tgz`. Keep the SDK and credentials in server-only modules. Use the exact project slug and corresponding credentials for the selected environment.
+Install the verified `allauth-server-1.1.0.tgz` archive with `pnpm add ./allauth-server-1.1.0.tgz`. Keep the SDK and credentials in server-only modules. Use the exact project slug and corresponding credentials for the selected environment.
 
 ## Mount the browser proxy
 
@@ -86,3 +86,38 @@ const delivery = await verifyWebhook(request, secrets.webhookSecret)
 ```
 
 Pass the untouched POST request and the endpoint's signing secret. Verification consumes the raw body, authenticates the delivery ID, timestamp and payload, and rejects signatures outside a five-minute window. Store `delivery.deliveryId` atomically with your processing result to handle retries. The event ID is `delivery.id`. Recheck current state before granting access based on a delayed event.
+
+## Server-to-server access
+
+Use a separate machine key in each service. In the administration console, enable machines in the project environment and grant the sending machine access to the receiving machine with the required scopes. Keep the receiver's ID in trusted application configuration.
+
+```ts
+import { createAllAuthServer } from "@allauth/server"
+
+const access = { audience: reportsMachineId, scopes: ["reports:read"] }
+const sender = createAllAuthServer({ project, machineKey: workerSecret })
+const issued = await sender.machines.issue({ ...access, expiresInSeconds: 60 })
+
+// In the receiving service, verify the token from the incoming bearer header.
+const receiver = createAllAuthServer({ project, machineKey: reportsSecret })
+const identity = await receiver.machines.verify({ ...access, token: issued.token })
+await sender.machines.revoke({ id: issued.id })
+```
+
+Use `receiver.machines.verifyOrganizationKey({ ...access, key, organizationId })` for an organisation-owned key. Resolve the organisation ID from the protected resource and require the scopes for the operation. Reject access on errors, including service outages. Keep credentials out of browser code, logs and query strings. Verification checks the live grant on every call and does not establish a user session.
+
+## Check customer subscriptions
+
+Supply `billingKey` from the environment's billing usage settings. Resolve the user or organisation from authenticated resources and check membership first. The usage key covers all subjects in that project.
+
+```ts
+const { billing } = createAllAuthServer({ project, billingKey })
+const allowed = await billing.guard(
+  { organizationId },
+  { plan: "team", entitlement: "reports", minimumSeats: 3 },
+)
+```
+
+Every supplied requirement must pass. Treat errors as unavailable access. For one provider feature use `billing.check(subject, feature)`. The browser's status display is advisory.
+
+For enabled metered providers, `billing.usage(subject, { feature, value, idempotencyKey })` reports a positive increment. Commet also supports `billing.seats(subject, event)` for an absolute quantity including zero. Both can affect charges. Reuse the same key only for an identical event. A queue acknowledgement does not confirm provider processing.

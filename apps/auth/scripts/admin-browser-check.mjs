@@ -169,12 +169,23 @@ try {
 			failed.push(path);
 		}
 	});
-	const go = async (path) => {
+	const go = async (path, expectWorkspaces = false) => {
 		const response = await page.goto(origin + path, {
 			waitUntil: "domcontentloaded",
 		});
 		assert.ok(response.ok(), "Route rejected: " + path.split("?")[0]);
-		await page.waitForLoadState("networkidle");
+		// Access changes can cause a second navigation after the original document
+		// loads. Observe the redirected workspace list while background requests run.
+		if (expectWorkspaces) {
+			await page.waitForURL(
+				(url) => url.origin === origin && url.pathname === "/admin/workspaces",
+			);
+			await page
+				.getByRole("heading", { name: "Browser fixture", exact: true })
+				.waitFor();
+		} else {
+			await page.waitForLoadState("networkidle");
+		}
 	};
 	await go("/sign-in");
 	await page.locator("#email").fill(email);
@@ -249,7 +260,7 @@ try {
 						["workspaces", "notifications"].includes(item)
 					? ""
 					: query;
-		await go(path + suffix);
+		await go(path + suffix, item === "");
 		assert.equal(
 			new URL(page.url()).pathname,
 			item ? path : "/admin/workspaces",
@@ -420,7 +431,7 @@ try {
 	]);
 	await go(appSettings);
 	assert.equal(await select.isEnabled(), true);
-	await go("/admin/platform/services");
+	await go("/admin/platform/services", true);
 	assert.equal(new URL(page.url()).pathname, "/admin/workspaces");
 	const replacement = randomUUID();
 	await database.query(
@@ -447,7 +458,7 @@ try {
 		0,
 	);
 	await changeRole("member");
-	await go(appSettings);
+	await go(appSettings, true);
 	assert.equal(new URL(page.url()).pathname, "/admin/workspaces");
 	console.log(
 		"Owner, administrator and member visibility checked on an existing browser session",

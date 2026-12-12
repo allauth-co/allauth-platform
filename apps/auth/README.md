@@ -20,7 +20,7 @@ Free includes AllAuth attribution, up to 20 members per application end-user org
 
 ## Authentication architecture
 
-[AllAuth React SDK 2.1.0](https://github.com/allauth-co/allauth-sdk/releases/tag/v2.1.0) includes the client, components and signed Next.js proxy. It has no Better Auth dependencies. Customers choose when to upgrade their applications. [Integration guide](INTEGRATION.md) · [Release notes](https://allauth.co/releases/sdk-2-1-0) · [JavaScript client](../../docs/content/docs/integrations/allauth-js-sdk.mdx) · [TypeScript server SDK](../../docs/content/docs/integrations/allauth-server-sdk.mdx)
+[AllAuth React SDK 2.2.0](https://github.com/allauth-co/allauth-sdk/releases/tag/v2.2.0) includes the client, components and signed Next.js proxy. It has no Better Auth dependencies. Customers choose when to upgrade their applications. [Integration guide](INTEGRATION.md) · [Release notes](https://allauth.co/releases/sdk-2-2-0) · [JavaScript client](../../docs/content/docs/integrations/allauth-js-sdk.mdx) · [TypeScript server SDK](../../docs/content/docs/integrations/allauth-server-sdk.mdx)
 
 The platform and self-hosted server use AllAuth for project authentication, hosted sign-in and the shared OAuth/OIDC issuer. A database writer lease keeps concurrent requests on the admitted revision. Previously issued sessions, credentials and installed SDKs retain their wire formats. Historical implementations run in development fixtures for migration comparisons. [Engine interface](lib/auth-engine.ts) · [Platform issuer](lib/platform-issuer.ts) · [Provider inventory](PLUGINS.md) · [Self-hosted upgrades](../../docs/SELF_HOSTING.md)
 

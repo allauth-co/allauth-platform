@@ -16,6 +16,7 @@ import { defaultAuthPolicy } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import { extraServerPlugins } from "../features/server";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import { projectSecret } from "./runtime";
 
@@ -182,15 +183,7 @@ describe.skipIf(!existsSync(fixture))(
 				container: string;
 				DATABASE_URL: string;
 			};
-			const url = new URL(config.DATABASE_URL);
-			if (
-				config.container !== "allauth-production-test-20261007" ||
-				url.hostname !== "127.0.0.1" ||
-				url.port !== "55445"
-			)
-				throw new Error(
-					"Agent host compatibility requires isolated fixture PostgreSQL.",
-				);
+			const url = projectPostgresFixture(config);
 			administrator = new Pool({ connectionString: url.href, max: 1 });
 			await administrator.query(`CREATE DATABASE "${name}"`);
 			created = true;
@@ -205,6 +198,7 @@ describe.skipIf(!existsSync(fixture))(
 						"001-initial-auth",
 						"002-control-plane",
 						"005-free-plugins",
+						"035-agent-task-consent",
 					])
 						await pg.query(
 							readFileSync(

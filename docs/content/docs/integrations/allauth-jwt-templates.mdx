@@ -1,0 +1,93 @@
+---
+title: Project JWT templates
+description: Issue short-lived, audience-bound tokens for a verified project user and verify them with the project's dedicated public keys.
+---
+
+## Configure an environment
+
+Open **Integrations** in the selected project environment and find **JWT templates**. Templates start disabled. A workspace owner or platform administrator can save changes. Workspace administrators can inspect settings. Production changes require confirmation.
+
+1. Choose **Add template**. Use a unique name of up to 48 characters, starting with a lowercase letter. Lowercase letters, digits, underscores and dashes are allowed.
+2. Select an exact registered HTTPS origin as the receiving service. Every verified user of this project can request this template through a registered app proxy. Use a separate project for apps that must not share identity.
+3. Set a lifetime between 30 and 300 seconds. Leave optional claims empty unless the service requires them. Open **Unsigned preview with sample data** to inspect the draft. The preview runs locally and uses no user records or signing keys.
+4. Save the template disabled. Copy **Issuer** and **Public key set (JWKS)** to your receiving service and configure verification there. Enable issuance when the service is ready.
+
+Each environment supports eight templates and has its own signing keys. Tokens are signed and readable by the browser. A token proves an identity to one service. That service must decide what the user can do.
+
+| Claim              | Value                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------- |
+| `iss`              | The exact issuer shown in this project's settings, including its immutable project ID |
+| `sub`              | The verified project user's ID                                                        |
+| `aud`              | The configured HTTPS origin as a single string                                        |
+| `template`         | The template name                                                                     |
+| `iat`, `exp`       | Unix seconds. Expiry is capped at the current session's expiry                        |
+| `jti`              | A unique token ID                                                                     |
+| `email`            | Optional verified email, accompanied by `email_verified: true`                        |
+| `name`, `username` | Optional profile values. An absent username is omitted                                |
+| `organization_id`  | Optional active organization ID. Issuance requires current membership                 |
+
+Use `iss` and `sub` together as the identity. A name or username can change and cannot establish privileges. The issuer does not interpolate arbitrary user attributes, roles, metadata, custom expressions or caller-supplied claims.
+
+## Request a token
+
+Use your app's same-origin signed proxy with support for `POST jwt-templates/issue`. The proxy must supply a trusted client IP and a registered app origin. It forwards to `/api/projects/{slug}/auth/jwt-templates/issue`. A valid, verified project session cookie is required. Anonymous sessions, impersonation, bearer credentials, extra fields and unsigned requests are rejected. A platform session alone cannot issue a project token.
+
+```ts
+const response = await fetch("/api/allauth/jwt-templates/issue", {
+  method: "POST",
+  credentials: "same-origin",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ template: "reports" }),
+})
+if (!response.ok) throw new Error("Unable to issue a reports token")
+const { jwt, expiresAt } = await response.json()
+```
+
+`expiresAt` is the UTC expiry as an ISO string. Keep the token in memory. Send it only to the expected HTTPS service in an authorization header. Never put it in URLs, logs, analytics or persistent browser storage. The endpoint limits requests by client IP and also applies project security policy. Avoid requesting a token on every render.
+
+## Verify at the receiving service
+
+Install `jose` in your server project. Copy the issuer and the matching audience from trusted settings. Hard-code the expected template for the operation. Never choose the verification key source, algorithm or audience from an incoming token. The example expects the `reports` template configured for 120 seconds.
+
+```ts
+import { createRemoteJWKSet, jwtVerify } from "jose"
+
+const issuer = "https://allauth.co/api/projects/acme/jwt-templates/00000000-0000-4000-8000-000000000001"
+const audience = "https://reports.example.com"
+const keys = createRemoteJWKSet(new URL(issuer + "/jwks"))
+
+export async function verifyReportsToken(token: string) {
+  if (token.length > 4096) throw new Error("Invalid token")
+  const { payload, protectedHeader } = await jwtVerify(token, keys, {
+    issuer,
+    audience,
+    algorithms: ["ES256"],
+    typ: "allauth-template+jwt",
+    requiredClaims: ["iss", "sub", "aud", "iat", "exp", "jti", "template"],
+    maxTokenAge: 120,
+  })
+  if (
+    protectedHeader.typ !== "allauth-template+jwt" ||
+    typeof protectedHeader.kid !== "string" || !protectedHeader.kid ||
+    payload.aud !== audience || payload.template !== "reports" ||
+    typeof payload.sub !== "string" || !payload.sub ||
+    typeof payload.jti !== "string" || !payload.jti ||
+    typeof payload.iat !== "number" || !Number.isSafeInteger(payload.iat) ||
+    typeof payload.exp !== "number" || !Number.isSafeInteger(payload.exp) ||
+    payload.exp <= payload.iat || payload.exp - payload.iat > 120
+  ) throw new Error("Invalid reports token")
+  return { issuer, userId: payload.sub }
+}
+```
+
+Reject requests when verification fails. When an operation requires an organization, also check that `organization_id` is a nonempty string matching the resource and verify the user's permissions there. Use current server-side authorization for sensitive actions. This token is separate from OAuth access and ID tokens. Accept it only on endpoints dedicated to this token type. See [JWT validation guidance in RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html#section-3.12) and [the audience claim in RFC 7519](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.3).
+
+## Manage signing keys and expiry
+
+The first save generates a dedicated ES256 key. The public key endpoint is read-only and serves an empty set before setup. **Rotate the signing key** replaces the private key for every template in the environment. The previous public key remains discoverable for six minutes. Wait for that overlap to end before rotating again. Allow your verifier to refresh the public keys for an unfamiliar key ID. During a key cache cooldown, requests using a new key may briefly fail.
+
+Removing an audience, disabling a template, ending a session or leaving an organization stops new issuance for the affected request. A previously issued token can be replayed until expiry. For one-time operations, record and consume `jti` atomically through expiry. Rotation alone cannot invalidate a cached verification key. If a key is compromised, deny its key ID at the receiving service as well.
+
+The console API is `/api/admin/projects/{slug}/jwt-templates`. A `GET` returns the issuer, JWKS URL, permitted audiences, current key ID, rotation overlap, permissions, environment, templates and version. A same-origin `PATCH` replaces the list with `{ version, templates, rotate, confirmProduction }`. Each template contains `name`, `enabled`, `audience`, `ttlSeconds` and `claims`. Reload on a version conflict. Saves and rotations are audited.
+
+Self-hosted deployments must apply `039-jwt-templates.sql` using the standard migration process. Keep the authentication secret backed up securely. The stored private key is encrypted using a key derived from that secret and bound to the environment and key ID. Changing the secret requires rotating the template signing key before issuing again.

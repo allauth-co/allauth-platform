@@ -104,6 +104,51 @@ async function configurationResponse(
 	const managed = await dependencies.capabilities?.(scope);
 	let stored: StoredAuthPolicy;
 	if (input) {
+		if (input.policy.registration && scope.type !== "project")
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Registration controls apply to application environments only.",
+			});
+		if (scope.type !== "project" && input.policy.accountSecurity)
+			throw httpError("BAD_REQUEST", {
+				message: "Account controls require an application project.",
+			});
+		if (
+			input.clearRegistration &&
+			(input.policy.registration || scope.type !== "project")
+		)
+			throw httpError("BAD_REQUEST");
+		if (
+			scope.type === "project" &&
+			(!input.policy.accountSecurity ||
+				(!input.policy.registration && !input.clearRegistration))
+		) {
+			// A legacy settings editor omits policies it does not yet understand.
+			const existing = (await dependencies.read(scope.id)).policy;
+			if (existing.accountSecurity && !input.policy.accountSecurity)
+				input.policy.accountSecurity = existing.accountSecurity;
+			if (
+				existing.registration &&
+				!input.policy.registration &&
+				!input.clearRegistration
+			) {
+				if (!input.policy.requireEmailVerification)
+					throw httpError("BAD_REQUEST", {
+						message:
+							"Turn off registration controls before disabling email verification.",
+					});
+				input.policy.registration = existing.registration;
+			}
+		}
+		if (
+			input.policy.accountSecurity?.verifyNewDevices &&
+			(!input.policy.requireEmailVerification ||
+				(!providers.email && input.policy.mfaMode !== "required"))
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"New device verification requires verified emails and either configured email delivery or required MFA.",
+			});
 		if (
 			input.policy.supportAccess &&
 			(scope.type !== "project" ||

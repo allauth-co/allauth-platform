@@ -65,6 +65,114 @@ export const sdkReleases: readonly [
 	{
 		kind: "sdk",
 		package: "@allauth/react",
+		id: "sdk-2.2.0",
+		slug: "sdk-2-2-0",
+		version: "2.2.0",
+		title: "AllAuth React SDK 2.2.0 (@allauth/react)",
+		summary:
+			"React and Next.js applications can present registration controls, switch signed-in accounts and review project access from a matching signed proxy.",
+		notes: [
+			"Use the SignUp form for waitlist requests and versioned terms. AccountSwitcher lets a user move between verified accounts already signed in on the same browser.",
+			"Use the client to review agent tasks, respond to verified-domain invitations, manage organisation keys and request a configured token template. The billing panel shows trial and seat coverage when available.",
+			"Upgrade the client and Next.js proxy together, then rebuild. Use a service with the corresponding features enabled. Existing adapters and pinned versions remain available.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/v2.2.0/packages/react",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable v2.2.0 release on 2026-12-12T10:16:01Z from a4d3ac4dc71acc2e50da7a5162cb081928f818df. The tagged source, archive and checksum were verified together.",
+				files: [
+					"client-core.ts",
+					"next.ts",
+					"react.tsx",
+					"proxy-transport.ts",
+					"branding.ts",
+					"tenant-billing-panel.tsx",
+				],
+			},
+		],
+		sha256: "fa7c817e2eaa2fd2a6eedd473304a7f7ae3b336723a69b1672a4f38a849c4c08",
+		upgradeUrl: "https://allauth.co/sdk/quickstart#upgrade",
+		changelogUrl: "https://allauth.co/releases/sdk-2-2-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-react-2.2.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T10:16:01Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/js",
+		id: "sdk-js-1.1.0",
+		slug: "sdk-js-1-1-0",
+		version: "1.1.0",
+		title: "AllAuth JavaScript SDK 1.1.0 (@allauth/js)",
+		summary:
+			"Browser JavaScript applications can handle registration policies, account switching, agent consent and organisation access with a matching same-origin proxy.",
+		notes: [
+			"Use registration and deviceAccounts for custom browser flows. Refresh account-specific data after switching.",
+			"Review task permissions explicitly, discover domain offers, manage organisation keys or request a configured template token. Treat billing information in the browser as display data.",
+			"Install the new archive, rebuild and upgrade the signed proxy to the matching server or React adapter. Existing methods are retained.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/js-v1.1.0/packages/js",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable js-v1.1.0 release on 2026-12-12T10:16:00Z from a4d3ac4dc71acc2e50da7a5162cb081928f818df. The tagged source, archive and checksum were verified together.",
+				files: ["src/sdk-js/index.ts", "dist/index.js", "dist/index.d.ts"],
+			},
+		],
+		sha256: "05e0495e44aac8fc6c1e25dac3adc79ac7bbe0ce44ce4193f483c7cf18a663bb",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-sdk/blob/js-v1.1.0/packages/js/README.md",
+		changelogUrl: "https://allauth.co/releases/sdk-js-1-1-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-js-1.1.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T10:16:00Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/server",
+		id: "sdk-server-1.1.0",
+		slug: "sdk-server-1-1-0",
+		version: "1.1.0",
+		title: "AllAuth Server SDK 1.1.0 (@allauth/server)",
+		summary:
+			"The server TypeScript SDK adds machine authentication and signed subscription checks alongside the existing project session and permission APIs.",
+		notes: [
+			"Use the issuing machine to mint short-lived tokens. Verify the expected audience and required scopes with the receiving machine. Organisation keys also require an explicit organisation ID.",
+			"Keep billing and machine credentials separate. Use billing.guard for subscription requirements. Sending metered usage or seat changes can affect customer charges.",
+			"Install the archive and rebuild. New methods and signed browser routes need the corresponding service release. Existing session, directory and webhook methods are retained.",
+		],
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-sdk/tree/server-v1.1.0/packages/server",
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"GitHub published the immutable server-v1.1.0 release on 2026-12-12T10:16:09Z from a4d3ac4dc71acc2e50da7a5162cb081928f818df. The tagged source, archive and checksum were verified together.",
+				files: ["src/sdk-server/index.ts", "dist/index.js", "dist/index.d.ts"],
+			},
+		],
+		sha256: "c39624411dcd4b12c71d46d5746e6b07776a100d9329e8585c9bd186cf0301b2",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-sdk/blob/server-v1.1.0/packages/server/README.md",
+		changelogUrl: "https://allauth.co/releases/sdk-server-1-1-0",
+		downloadUrl: "https://allauth.co/sdk/allauth-server-1.1.0.tgz",
+		announce: true,
+		dateConfidence: "known",
+		compatibility: "backward-compatible",
+		publishedAt: "2026-12-12T10:16:09Z",
+	},
+	{
+		kind: "sdk",
+		package: "@allauth/react",
 		id: "sdk-2.1.0",
 		slug: "sdk-2-1-0",
 		version: "2.1.0",
@@ -98,7 +206,7 @@ export const sdkReleases: readonly [
 		upgradeUrl: "https://allauth.co/sdk/quickstart#upgrade",
 		changelogUrl: "https://allauth.co/releases/sdk-2-1-0",
 		downloadUrl: "https://allauth.co/sdk/allauth-react-2.1.0.tgz",
-		announce: true,
+		announce: false,
 		dateConfidence: "known",
 		compatibility: "backward-compatible",
 		publishedAt: "2026-12-12T09:34:48Z",
@@ -132,7 +240,7 @@ export const sdkReleases: readonly [
 			"https://github.com/allauth-co/allauth-sdk/blob/js-v1.0.0/packages/js/README.md",
 		changelogUrl: "https://allauth.co/releases/sdk-js-1-0-0",
 		downloadUrl: "https://allauth.co/sdk/allauth-js-1.0.0.tgz",
-		announce: true,
+		announce: false,
 		dateConfidence: "known",
 		compatibility: "backward-compatible",
 		publishedAt: "2026-12-12T09:34:39Z",
@@ -166,7 +274,7 @@ export const sdkReleases: readonly [
 			"https://github.com/allauth-co/allauth-sdk/blob/server-v1.0.0/packages/server/README.md",
 		changelogUrl: "https://allauth.co/releases/sdk-server-1-0-0",
 		downloadUrl: "https://allauth.co/sdk/allauth-server-1.0.0.tgz",
-		announce: true,
+		announce: false,
 		dateConfidence: "known",
 		compatibility: "backward-compatible",
 		publishedAt: "2026-12-12T09:34:50Z",
@@ -388,6 +496,46 @@ export const sdkReleases: readonly [
 
 /** New platform announcements and retained public history share permanent release pages. */
 export const platformReleases: readonly PlatformRelease[] = [
+	{
+		kind: "platform",
+		id: "platform-account-access-2026-12-12",
+		slug: "platform-account-access-2026-12-12",
+		title: "Registration controls, machine identities and agent approvals",
+		summary:
+			"Manage who can register, switch accounts on a shared device and review organisation access. Applications can issue scoped machine tokens, request one-time agent approvals and check subscription features.",
+		notes: [
+			"Use Registration to review waitlist requests, share invitations, limit registration by email or domain and collect acceptance of versioned terms. Configure lockout and session limits separately for each environment.",
+			"Account holders can switch between signed-in accounts and remove a session from a device. Organisation managers can review membership requests and set up verified domain offers. Directory and application restrictions still apply.",
+			"Define machine identities and audience grants in the intended project. Use a dedicated JWT template for scoped claims. For agent tasks, review the purpose and approve only the requested reads. Each approved read is valid once for up to five minutes.",
+			"Billing plans can include features, Stripe trials and licensed seats. An abandoned first checkout can consume the trial offer. Adjust the purchased quantity with your provider and check the reconciled seat count before granting access.",
+			"Install React 2.2.0 with its Next.js adapter, or use the JavaScript and server TypeScript clients at 1.1.0. Earlier packages remain available. Use a development environment to test new policies before enabling them in production.",
+			"Self-hosted operators should back up PostgreSQL, apply migrations 033 through 039 and update all replicas before enabling new features. Before a downgrade, retire task-only agents and allow issued tokens to expire. Older writers cannot enforce task restrictions.",
+		],
+		publishedAt: "2026-12-12T10:18:14Z",
+		dateConfidence: "known",
+		compatibility: "platform-update",
+		changelogUrl:
+			"https://allauth.co/releases/platform-account-access-2026-12-12",
+		sourceUrl:
+			"https://github.com/allauth-co/allauth-platform/tree/0784bc66579cd415f22f06e019ca8b1b63840180",
+		upgradeUrl:
+			"https://github.com/allauth-co/allauth-platform/blob/0784bc66579cd415f22f06e019ca8b1b63840180/docs/SELF_HOSTING.md",
+		announce: true,
+		provenance: [
+			{
+				kind: "release",
+				details:
+					"The feature branch was published at 0784bc66579cd415f22f06e019ca8b1b63840180 on 2026-12-12T10:18:14Z. The guides describe the service controls, migration requirements and provider limitations.",
+				files: [
+					"docs/content/docs/integrations/allauth-registration.mdx",
+					"docs/content/docs/integrations/allauth-account-security.mdx",
+					"docs/content/docs/integrations/allauth-machine-identities.mdx",
+					"docs/content/docs/integrations/allauth-agent-tasks.mdx",
+					"docs/content/docs/integrations/allauth-tenant-billing.mdx",
+				],
+			},
+		],
+	},
 	{
 		kind: "platform",
 		id: "platform-auth-and-billing-2026-12-12",

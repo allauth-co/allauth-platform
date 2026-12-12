@@ -175,6 +175,49 @@ describe("first-party SDK client", () => {
 		expect(assign).toHaveBeenCalledExactlyOnceWith(url);
 	});
 
+	it("scopes domain enrollment and organization key operations to signed routes", async () => {
+		browser();
+		const calls: unknown[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			calls.push([
+				new URL(url).pathname,
+				init.method,
+				JSON.parse(String(init.body)),
+			]);
+			return Response.json({});
+		});
+		const { enrollment, accessKeys } = createAllAuthClient(
+			"/api/allauth",
+			vi.fn(),
+		).organization;
+		await enrollment.discover();
+		await enrollment.request("org");
+		await enrollment.review("org", "request", "reject");
+		await accessKeys.list("org");
+		await accessKeys.revoke("org", "credential");
+		const domain = "/api/allauth/organization/enrollment",
+			keys = "/api/allauth/organization/access-keys";
+		expect(calls).toEqual([
+			[domain, "POST", { action: "discover" }],
+			[domain, "POST", { action: "request", organizationId: "org" }],
+			[
+				domain,
+				"POST",
+				{
+					action: "review",
+					organizationId: "org",
+					requestId: "request",
+					decision: "reject",
+				},
+			],
+			[keys, "POST", { action: "list", organizationId: "org" }],
+			[
+				keys,
+				"POST",
+				{ action: "revoke", organizationId: "org", id: "credential" },
+			],
+		]);
+	});
 	it("joins an open managed organization without sending operator credentials", async () => {
 		browser();
 		const member = {
@@ -385,4 +428,62 @@ describe("first-party SDK client", () => {
 		expect(cancelCeremony).toHaveBeenCalledOnce();
 		expect(fetch).toHaveBeenCalledOnce();
 	});
+});
+
+it("requests a named token with no caller-defined claims", async () => {
+	browser();
+	const response = {
+		jwt: "signed.fixture.value",
+		expiresAt: "2099-01-01T00:00:00Z",
+	};
+	const fetch = vi
+		.fn<typeof globalThis.fetch>()
+		.mockResolvedValueOnce(Response.json(response));
+	vi.stubGlobal("fetch", fetch);
+	const client = createAllAuthClient("/api/allauth", vi.fn());
+	expect(
+		(await client.issueTemplateToken({ template: "reports" })).data,
+	).toEqual(response);
+	expect(fetch).toHaveBeenCalledWith(
+		"https://customer.example/api/allauth/jwt-templates/issue",
+		expect.objectContaining({
+			method: "POST",
+			body: JSON.stringify({ template: "reports" }),
+			cache: "no-store",
+		}),
+	);
+});
+
+it("sends owner decisions only for the exact displayed task permissions", async () => {
+	browser();
+	const calls: unknown[] = [];
+	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		calls.push([
+			new URL(url).pathname,
+			init.method,
+			init.body ? JSON.parse(String(init.body)) : null,
+		]);
+		return Response.json({});
+	});
+	const { agentTasks } = createAllAuthClient("/api/allauth", vi.fn());
+	await agentTasks.list();
+	await agentTasks.decide({
+		task_id: "first",
+		capabilities: ["allauth.profile.read"],
+		action: "deny",
+	});
+	await agentTasks.revoke({ task_id: "second" });
+	expect(calls).toEqual([
+		["/api/allauth/agent/tasks", "GET", null],
+		[
+			"/api/allauth/agent/tasks/decide",
+			"POST",
+			{
+				task_id: "first",
+				capabilities: ["allauth.profile.read"],
+				action: "deny",
+			},
+		],
+		["/api/allauth/agent/tasks/revoke", "POST", { task_id: "second" }],
+	]);
 });

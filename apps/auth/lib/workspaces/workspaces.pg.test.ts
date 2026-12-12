@@ -5,6 +5,8 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { admin, jwt } from "better-auth/plugins";
 import { getTestInstance } from "better-auth/test";
+import type { JSONWebKeySet } from "jose";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -19,10 +21,16 @@ import {
 } from "../../app/api/admin/applications/route";
 import { GET as platformWorkspacesGET } from "../../app/api/admin/platform/workspaces/route";
 import { POST as issueBackendCredential } from "../../app/api/admin/projects/[slug]/backend-credentials/route";
+import { GET as manageTemplates } from "../../app/api/admin/projects/[slug]/jwt-templates/route";
+import {
+	GET as registrationList,
+	POST as registrationReview,
+} from "../../app/api/admin/projects/[slug]/registration/route";
 import { POST as projectPOST } from "../../app/api/admin/projects/route";
 import { GET as consoleUser } from "../../app/api/admin/users/[userId]/route";
 import { GET as consoleUsers } from "../../app/api/admin/users/route";
 import { GET as tenantHTTP } from "../../app/api/projects/[slug]/auth/[...all]/route";
+import { GET as templateKeys } from "../../app/api/projects/[slug]/jwt-templates/[projectId]/jwks/route";
 import {
 	GET as previewApplication,
 	DELETE as removeApplication,
@@ -30,8 +38,11 @@ import {
 import { POST as workspacePOST } from "../../app/api/workspaces/route";
 import { GET as workspaceSlugGET } from "../../app/api/workspaces/slug/route";
 import { createAllAuthProxy } from "../../sdk/next";
+import { signProxyRequest } from "../../sdk/proxy-transport";
 import type { AuthEngine } from "../auth-engine";
+import { defaultAuthPolicy } from "../auth-policy/policy";
 import { authConfigurationRoute } from "../auth-policy/route";
+import { authPolicyRepository } from "../auth-policy/storage";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import type { AuthEnvironment } from "../configuration";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
@@ -2455,6 +2466,349 @@ describe.skipIf(!existsSync(fixturePath))(
 				};
 			}
 
+			/** @see https://www.rfc-editor.org/rfc/rfc8725.html#section-3.12 */
+			it("binds JWT templates to the current verified project session and its dedicated rotation keys", async () => {
+				const { first, owner, pool, preview } = await setup("jwt-templates");
+				const { slug, id: projectId } = first;
+				const issuer = `${env.BETTER_AUTH_URL}/api/projects/${slug}/jwt-templates/${projectId}`;
+				const keys = async (id = projectId) =>
+					templateKeys(new Request(issuer + "/jwks"), {
+						params: Promise.resolve({ slug, projectId: id }),
+					});
+				const settings = async (body?: object, actor = owner.headers) => {
+					const headers = new Headers(actor);
+					headers.set("content-type", "application/json");
+					return manageTemplates(
+						new Request(
+							`${env.BETTER_AUTH_URL}/api/admin/projects/${slug}/jwt-templates`,
+							{
+								method: body ? "PATCH" : "GET",
+								headers,
+								body: body ? JSON.stringify(body) : undefined,
+							},
+						),
+						{ params: Promise.resolve({ slug }) },
+					);
+				};
+				expect(await (await keys()).json()).toEqual({ keys: [] });
+				expect((await keys(randomUUID())).status).toBe(404);
+				expect((await settings(undefined, bob.headers)).status).toBe(403);
+				expect(await (await settings()).json()).toMatchObject({
+					kid: null,
+					version: 0,
+					issuer,
+					audiences: [first.primaryOrigin],
+					canManage: true,
+				});
+				const template = {
+					name: "reports",
+					audience: first.primaryOrigin,
+					enabled: true,
+					ttlSeconds: 90,
+					claims: ["email", "username"],
+				};
+				const save = {
+					version: 0,
+					templates: [
+						template,
+						{ ...template, name: "team", claims: ["organization_id"] },
+					],
+					confirmProduction: true,
+				};
+				expect(
+					(await settings({ ...save, confirmProduction: false })).status,
+				).toBe(400);
+				expect(
+					(
+						await settings({
+							...save,
+							templates: [{ ...template, claims: ["sub"] }],
+						})
+					).status,
+				).toBe(400);
+				expect(
+					(
+						await settings({
+							...save,
+							templates: [
+								{ ...template, audience: "https://elsewhere.example" },
+							],
+						})
+					).status,
+				).toBe(400);
+				const foreign = new Headers(owner.headers);
+				foreign.set("origin", "https://elsewhere.example");
+				expect((await settings(save, foreign)).status).toBe(403);
+				expect((await settings(save, bob.headers)).status).toBe(403);
+				const saved = await settings(save);
+				expect(saved.status).toBe(200);
+				const metadata = (await saved.json()) as { kid: string };
+				expect(metadata).toMatchObject({
+					version: 1,
+					issuer,
+					jwksUrl: issuer + "/jwks",
+				});
+				expect(metadata).not.toHaveProperty("privateKey");
+				expect((await settings(save)).status).toBe(409);
+				expect((await removalData(await preview())).blocked).not.toBeNull();
+				const readKeys = async () =>
+					(await (await keys()).json()) as JSONWebKeySet;
+				const jwks = await readKeys();
+				expect(jwks.keys).toHaveLength(1);
+				expect(jwks.keys[0]).toMatchObject({
+					alg: "ES256",
+					use: "sig",
+					kid: metadata.kid,
+				});
+				expect(jwks.keys[0]).not.toHaveProperty("d");
+				const password = "signed-project-template-fixture";
+				const tenant = await seedTenantUser(
+					first,
+					"jwt-user@fixture.example",
+					"admin",
+					password,
+				);
+				const login = await signInTenant(first, tenant.email, password);
+				expect(login.status).toBe(200);
+				const headers = new Headers({
+					origin: first.primaryOrigin,
+					"x-real-ip": "192.0.2.91",
+					cookie: login.headers
+						.getSetCookie()
+						.map((value) => value.split(";", 1)[0])
+						.join("; "),
+				});
+				const issue = async (
+					body: object = { template: "reports" },
+					h = headers,
+					path = "jwt-templates/issue",
+					signed = true,
+				) => {
+					const target = new URL(
+						`${env.BETTER_AUTH_URL}/api/projects/${slug}/auth/${path}`,
+					);
+					const data = JSON.stringify(body);
+					const transport = new Headers(h);
+					transport.set("content-type", "application/json");
+					if (signed)
+						await signProxyRequest(
+							transport,
+							projectProxySecret(first, env),
+							target,
+							"POST",
+							first.primaryOrigin,
+							"192.0.2.91",
+							new TextEncoder().encode(data),
+						);
+					return fetch(target, {
+						method: "POST",
+						headers: transport,
+						body: data,
+					});
+				};
+				expect((await issue(undefined, headers, undefined, false)).status).toBe(
+					403,
+				);
+				expect(
+					(await issue({ template: "reports", sub: "other" })).status,
+				).toBe(400);
+				expect((await issue({ template: "team" })).status).toBe(403);
+				expect((await issue(undefined, owner.headers)).status).toBe(403);
+				for (const [key, value] of [
+					["origin", "https://elsewhere.example"],
+					["authorization", "Bearer test"],
+					["sec-fetch-site", "cross-site"],
+				]) {
+					const invalid = new Headers(headers);
+					invalid.set(key, value);
+					expect((await issue(undefined, invalid)).status).toBe(403);
+				}
+				const response = await issue();
+				expect(response.status).toBe(200);
+				expect(response.headers.get("cache-control")).toBe("no-store");
+				const { jwt, expiresAt } = (await response.json()) as {
+					jwt: string;
+					expiresAt: string;
+				};
+				const validation = {
+					issuer,
+					audience: first.primaryOrigin,
+					typ: "allauth-template+jwt",
+					algorithms: ["ES256"],
+					maxTokenAge: "5m",
+				};
+				const { payload, protectedHeader } = await jwtVerify(
+					jwt,
+					createLocalJWKSet(jwks),
+					validation,
+				);
+				expect(protectedHeader.kid).toBe(metadata.kid);
+				expect(payload).toMatchObject({
+					sub: tenant.id,
+					email: tenant.email,
+					email_verified: true,
+					template: "reports",
+				});
+				expect(Object.keys(payload).sort()).toEqual([
+					"aud",
+					"email",
+					"email_verified",
+					"exp",
+					"iat",
+					"iss",
+					"jti",
+					"sub",
+					"template",
+				]);
+				expect(Number(payload.exp) - Number(payload.iat)).toBe(90);
+				expect(Date.parse(expiresAt)).toBe(Number(payload.exp) * 1000);
+				const organization = await issue(
+					{ name: "Template review", slug: "template-review" },
+					headers,
+					"organization/create",
+				);
+				expect(organization.status).toBe(200);
+				const { id: organizationId } = (await organization.json()) as {
+					id: string;
+				};
+				const team = (await (await issue({ template: "team" })).json()) as {
+					jwt: string;
+				};
+				const verifiedTeam = await jwtVerify(
+					team.jwt,
+					createLocalJWKSet(jwks),
+					validation,
+				);
+				expect(verifiedTeam.payload).toMatchObject({
+					template: "team",
+					organization_id: organizationId,
+					sub: tenant.id,
+				});
+				expect(verifiedTeam.payload).not.toHaveProperty("email");
+				expect(
+					(
+						await issue(
+							{ organizationId: null },
+							headers,
+							"organization/set-active",
+						)
+					).status,
+				).toBe(200);
+				expect((await issue({ template: "team" })).status).toBe(403);
+				for (const wrong of [
+					{ audience: "https://elsewhere.example" },
+					{ issuer: issuer + "/other" },
+					{ typ: "JWT" },
+				])
+					await expect(
+						jwtVerify(jwt, createLocalJWKSet(jwks), {
+							...validation,
+							...wrong,
+						}),
+					).rejects.toThrow();
+				const rotated = await settings({ ...save, version: 1, rotate: true });
+				expect(rotated.status).toBe(200);
+				const newKeys = await readKeys();
+				expect(newKeys.keys).toHaveLength(2);
+				expect(newKeys.keys[0].kid).not.toBe(metadata.kid);
+				expect(
+					(await settings({ ...save, version: 2, rotate: true })).status,
+				).toBe(409);
+				await jwtVerify(jwt, createLocalJWKSet(newKeys), validation);
+				const second = (await (await issue()).json()) as { jwt: string };
+				expect(
+					(await jwtVerify(second.jwt, createLocalJWKSet(newKeys), validation))
+						.protectedHeader.kid,
+				).toBe(newKeys.keys[0].kid);
+				await expect(
+					jwtVerify(second.jwt, createLocalJWKSet(jwks), validation),
+				).rejects.toThrow();
+				await pool.query(
+					`UPDATE "${checkedProjectSchema(first.schemaName)}"."allauthJwtTemplateSettings" SET "previousUntil"=now()-interval '1 second'`,
+				);
+				expect((await readKeys()).keys).toHaveLength(1);
+				expect(
+					(
+						await settings({
+							...save,
+							version: 2,
+							templates: [{ ...template, enabled: false }],
+						})
+					).status,
+				).toBe(200);
+				expect((await issue()).status).toBe(403);
+				expect((await settings({ ...save, version: 3 })).status).toBe(200);
+				expect((await issue()).status).toBe(200);
+				expect((await issue({}, headers, "sign-out")).status).toBe(200);
+				expect((await issue()).status).toBe(403);
+			}, 30000);
+
+			/** @see ../../../../docs/content/docs/integrations/allauth-registration.mdx */
+			it("restricts registration decisions to the current workspace and retains active grants", async () => {
+				const { owner, first, pool, preview, remove } = await setup(
+					"registration-review",
+				);
+				const initial = await removalData(await preview());
+				const slug = first.slug;
+				const context = { params: Promise.resolve({ slug }) };
+				const url = `http://localhost:3000/api/admin/projects/${slug}/registration`;
+				const list = (headers: Headers) =>
+					registrationList(new Request(url, { headers }), context);
+				const invite = { action: "invite", email: "invited@example.com" };
+				const change = (headers: Headers, body: object = invite) =>
+					registrationReview(
+						new Request(url, {
+							method: "POST",
+							headers: {
+								...Object.fromEntries(headers),
+								"content-type": "application/json",
+							},
+							body: JSON.stringify(body),
+						}),
+						context,
+					);
+				expect((await change(owner.headers)).status).toBe(409);
+				await authPolicyRepository(pool).update(
+					first.id,
+					0,
+					{
+						...defaultAuthPolicy,
+						registration: {
+							mode: "invite-only",
+							allow: [],
+							deny: [],
+							blockDisposable: false,
+							blockAliases: false,
+						},
+					},
+					owner.principal.user.id,
+				);
+				const foreign = new Headers(owner.headers);
+				foreign.set("origin", "https://foreign.example");
+				expect((await change(foreign)).status).toBe(403);
+				expect((await list(bob.headers)).status).toBe(403);
+				expect((await change(bob.headers)).status).toBe(403);
+				expect((await change(owner.headers)).status).toBe(200);
+				const { items } = (await (await list(owner.headers)).json()) as {
+					items: [{ id: string }];
+				};
+				expect(items).toEqual([
+					expect.objectContaining({
+						email: invite.email,
+						status: "invited",
+						version: 1,
+					}),
+				]);
+				expect((await remove(initial.revision)).status).toBe(409);
+				const revoke = { action: "revoke", id: items[0].id, version: 1 };
+				expect((await change(owner.headers, revoke)).status).toBe(200);
+				expect((await change(owner.headers, revoke)).status).toBe(409);
+				expect(await (await list(owner.headers)).json()).toEqual({
+					items: [],
+					more: false,
+				});
+			}, 30000);
+
 			/** @see ../../app/api/health/route.ts */
 			it("protects each explicitly deployed environment even after a clean removal preview", async () => {
 				const { owner, workspaceId, first, applicationId, provision } =
@@ -2588,6 +2942,27 @@ describe.skipIf(!existsSync(fixturePath))(
 			}, 30000);
 
 			/** @see ../../../../docs/content/docs/integrations/allauth-managed-organizations.mdx */
+			/** @see ../../migrations/035-agent-task-consent.sql */
+			it("recognizes the task ledger and retirement function but blocks a configured machine realm", async () => {
+				const { first, pool, preview, remove } =
+					await setup("remove-task-ready");
+				const schema = checkedProjectSchema(first.schemaName);
+				const installed = await pool.query(
+					"SELECT to_regclass($1) IS NOT NULL AS tasks, to_regprocedure($2) IS NOT NULL AS retirement",
+					[
+						`"${schema}"."allauthAgentTask"`,
+						`"${schema}".allauth_retire_agent_tasks()`,
+					],
+				);
+				expect(installed.rows[0]).toEqual({ tasks: true, retirement: true });
+				const initial = await removalData(await preview());
+				expect(initial.blocked).toBeNull();
+				await pool.query(
+					`INSERT INTO "${schema}"."allauthMachinePolicy" (enabled) VALUES (true)`,
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+			}, 30000);
+
 			it("recognizes the managed organization tables and guard functions on an unused application", async () => {
 				const { first, preview, remove, pool } =
 					await setup("remove-org-ready");

@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getAuthEnvironment } from "@/lib/auth-environment";
+import { publicRegistrationSchema } from "@/lib/auth-policy/registration";
 import {
 	authConfiguration,
 	authOrigin,
@@ -198,6 +199,10 @@ export async function HostedProjectAuthPage({
 			}
 			const showPassword =
 				"emailPassword" in data && data.emailPassword === true;
+			const registration = publicRegistrationSchema
+				.optional()
+				.safeParse("registration" in data ? data.registration : undefined);
+			if (!registration.success) return unavailable;
 			const showEmail = emailConfigured(
 				projectEmailEnvironment(env, binding.project.slug),
 			);
@@ -226,6 +231,7 @@ export async function HostedProjectAuthPage({
 				kind: "form",
 				component: (
 					<HostedProjectAuth
+						registration={registration.data}
 						view={request.username ? "username" : view}
 						basePath={hostedSdkBasePath}
 						destination={request.destination}

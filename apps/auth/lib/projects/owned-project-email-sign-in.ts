@@ -21,6 +21,7 @@ import {
 } from "./owned-project-email-proof-body";
 import type { CompleteProjectEmailSignIn } from "./owned-project-email-sign-in-store";
 import { createProjectEmailSignInStore } from "./owned-project-email-sign-in-store";
+import type { ProjectRegistration } from "./registration";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
 import { projectOrigin } from "./validation";
 
@@ -72,6 +73,7 @@ export type ProjectEmailSignInOperation =
 
 export interface OwnedProjectEmailSignInOptions {
 	database: Pool;
+	registration?: ProjectRegistration;
 	emailAliases?: OwnedProjectEmailAliases;
 	project: CredentialRealm;
 	policy: AuthPolicy;
@@ -442,7 +444,10 @@ export function createOwnedProjectEmailSignIn(
 		);
 		if (limited) return limited;
 		const scheduled = await schedule("sign-in/magic-link", async () => {
-			const token = await store.issueMagic({ ...identity, name: body.name });
+			const token = await store.issueMagic(
+				{ ...identity, name: body.name },
+				request,
+			);
 			if (!token) return null;
 			url.searchParams.set("token", token);
 			return () =>
@@ -486,7 +491,7 @@ export function createOwnedProjectEmailSignIn(
 		const scheduled = await schedule(
 			"email-otp/send-verification-otp",
 			async () => {
-				const code = await store.issueOtp(identity);
+				const code = await store.issueOtp(identity, request);
 				if (!code) return null;
 				return () =>
 					sendAuthEmail(options.email.environment, {

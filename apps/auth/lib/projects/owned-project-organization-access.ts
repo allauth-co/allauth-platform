@@ -13,9 +13,14 @@ export const organizationPermissionResources = {
 	invitation: ["create", "cancel"],
 	team: ["create", "update", "delete"],
 	ac: ["create", "read", "update", "delete"],
+	apiKey: ["create", "read", "delete"],
 } as const;
 export const organizationBuiltInPermissions = {
-	admin: { ...organizationPermissionResources, organization: ["update"] },
+	admin: {
+		...organizationPermissionResources,
+		organization: ["update"],
+		apiKey: [],
+	},
 	owner: organizationPermissionResources,
 	member: {
 		organization: [],

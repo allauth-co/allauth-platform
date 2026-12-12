@@ -1,16 +1,17 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import type { AccountSecurity } from "../auth-policy/policy";
 import {
 	controlEventAttributes,
 	sanitizeControlMetadata,
 } from "../control/event-metadata";
+import type { SecurityPolicy } from "../control/security-policy";
 import {
 	canonicalDomain,
 	canonicalIP,
 	defaultSecurityPolicy,
 	securityPolicySchema,
 	securitySubject,
-	type SecurityPolicy,
 } from "../control/security-policy";
 import { checkpointOwnedProjectWrites } from "./owned-project-engine-store";
 
@@ -27,6 +28,7 @@ interface RequestIdentity {
 
 interface SecurityOptions {
 	secret: string;
+	accountSecurity?: AccountSecurity;
 	trustedIP(request: Request): string | null;
 	requireTrustedIP?: boolean;
 }
@@ -342,8 +344,94 @@ export function createOwnedProjectSecurity(options: SecurityOptions) {
 		return { token, notify: (await readPolicy(client)).newDeviceNotifications };
 	}
 
+	// The key follows an account across IPs, aliases and usernames. Replacing
+	// the password retires that credential's streak without storing its hash.
+	async function passwordBlocked(
+		client: SecurityDatabase,
+		request: Request,
+		userId: string,
+		hash: string,
+		valid: boolean,
+	) {
+		const lockout = options.accountSecurity?.passwordLockout;
+		if (!lockout) return false;
+		const scope = "fail-account";
+		const subject = userId + "\0" + hash;
+		const key = await securitySubject(options.secret, scope, subject);
+		// Serialize a successful reset with pending failures, including the first insert.
+		await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [key]);
+		const { rows } = await client.query<{ blocked: boolean; expired: boolean }>(
+			`SELECT "blockedUntil" > statement_timestamp() AS blocked,
+			"blockedUntil" <= statement_timestamp() AS expired FROM "allauthSecurityCounter" WHERE key=$1 FOR UPDATE`,
+			[key],
+		);
+		if (rows[0]?.blocked) {
+			await record(
+				client,
+				request,
+				"security.blocked",
+				"blocked",
+				{ signal: "account-lockout" },
+				userId,
+			);
+			return true;
+		}
+		if (rows[0] && (valid || rows[0].expired))
+			await client.query('DELETE FROM "allauthSecurityCounter" WHERE key=$1', [
+				key,
+			]);
+		if (valid) return false;
+		const count = await increment(
+			client,
+			scope,
+			subject,
+			lockout.windowSeconds,
+			lockout.maxFailures,
+			lockout.blockSeconds,
+		);
+		if (count >= lockout.maxFailures)
+			await record(
+				client,
+				request,
+				"security.account-locked",
+				"blocked",
+				{ count, windowSeconds: lockout.windowSeconds },
+				userId,
+			);
+		return false;
+	}
+
+	async function requiresDeviceProof(
+		client: SecurityDatabase,
+		request: Request,
+		userId: string,
+		cookie: string | null,
+	) {
+		if (!options.accountSecurity?.verifyNewDevices) return false;
+		if (cookie && /^[a-f\d]{64}$/.test(cookie)) {
+			const hash = await securitySubject(options.secret, "device", cookie);
+			const known = await client.query(
+				`SELECT 1 FROM "allauthKnownDevice" WHERE "userId"=$1 AND "deviceHash"=$2
+				AND "lastSeenAt" > statement_timestamp() - interval '180 days'`,
+				[userId, hash],
+			);
+			if (known.rowCount) return false;
+		}
+		await record(
+			client,
+			request,
+			"security.device-verification-required",
+			"blocked",
+			{ newDevice: true },
+			userId,
+		);
+		return true;
+	}
+
 	return {
 		admit,
+		passwordBlocked,
+		requiresDeviceProof,
 		async denyStandaloneSignup(
 			client: SecurityDatabase,
 			request: Request,

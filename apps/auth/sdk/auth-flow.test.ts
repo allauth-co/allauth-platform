@@ -27,6 +27,8 @@ const native = vi.hoisted(() => ({
 	sso: vi.fn(),
 	social: vi.fn(),
 	signUp: vi.fn(),
+	requestAccess: vi.fn(),
+	agree: vi.fn(),
 	getSession: vi.fn(),
 	verifyTotp: vi.fn(),
 	verifyBackupCode: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock("./client", () => ({
 			},
 			emailOtp: { sendVerificationOtp: native.sendCode },
 			signUp: { email: native.signUp },
+			registration: { request: native.requestAccess, accept: native.agree },
 			getSession: native.getSession,
 			requestPasswordReset: native.requestPasswordReset,
 			resetPassword: native.resetPassword,
@@ -110,6 +113,12 @@ beforeEach(() => {
 		.mockReset()
 		.mockResolvedValue({ error: { message: "Try Google again." } });
 	native.signUp.mockReset().mockResolvedValue({ data: {}, error: null });
+	native.requestAccess
+		.mockReset()
+		.mockResolvedValue({ data: { received: true }, error: null });
+	native.agree
+		.mockReset()
+		.mockResolvedValue({ data: { accepted: true }, error: null });
 	native.getSession.mockReset().mockResolvedValue({ data: null, error: null });
 	native.verifyTotp.mockReset().mockResolvedValue({ error: null });
 	native.verifyBackupCode.mockReset().mockResolvedValue({ error: null });
@@ -725,6 +734,152 @@ describe("optional application sign-in methods", () => {
 			/email code|email link|enterprise SSO/,
 		);
 		expect(container.querySelector("form")).toBeNull();
+	});
+});
+
+describe("registration controls on prebuilt signup", () => {
+	const terms = { url: "https://app.example/terms", version: "v1" };
+	const settings = {
+		...capabilities,
+		registration: { mode: "waitlist" as const, terms },
+	};
+	it("keeps requests separate from signup and requires explicit agreement before social, passwordless or password methods", async () => {
+		window.history.replaceState(null, "", "/sign-up?returnTo=%2Fteam");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json(settings)),
+		);
+		await renderAutomatic(createElement(SignUp, { emailOtp: true }));
+		expect(container.textContent).toContain("Join the waitlist");
+		expect(container.textContent).not.toMatch(/Google|email code|First name/);
+		await fill(input("email"), "invited@example.test");
+		await submit();
+		expect(native.requestAccess).toHaveBeenCalledWith(
+			{ email: "invited@example.test" },
+			expect.objectContaining({ signal: expect.anything() }),
+		);
+		expect(container.textContent).toContain("Request received");
+		expect(native.signUp).not.toHaveBeenCalled();
+		await click("I have an invitation or approval");
+		expect(container.textContent).toContain("Review the terms");
+		expect(container.querySelector("a")!.href).toBe(terms.url);
+		expect(container.querySelector("button")?.disabled).toBe(true);
+		expect(container.textContent).not.toMatch(/Google|email code|First name/);
+		await submit();
+		expect(native.agree).not.toHaveBeenCalled();
+		await act(async () =>
+			container
+				.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+				.click(),
+		);
+		await submit();
+		expect(native.agree).toHaveBeenCalledWith(
+			{ ...terms, accepted: true },
+			expect.objectContaining({ signal: expect.anything() }),
+		);
+		expect(container.textContent).toContain("Continue with email code");
+		expect(input("new-password").type).toBe("password");
+		await click("Continue with Google");
+		expect(native.social).toHaveBeenCalledWith(
+			expect.objectContaining({
+				newUserCallbackURL: "https://app.example/team",
+			}),
+		);
+	});
+	it("allows a retry after rejected terms and discards agreement if the policy changes", async () => {
+		const form = createElement(SignUp);
+		await renderAutomatic(form, {
+			capabilities: { ...capabilities, registration: { mode: "open", terms } },
+		});
+		native.agree.mockResolvedValueOnce({
+			error: { message: "Review updated terms." },
+		});
+		await act(async () =>
+			container
+				.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+				.click(),
+		);
+		await submit();
+		expect(container.textContent).toContain("Review updated terms.");
+		expect(container.querySelector('input[type="password"]')).toBeNull();
+		await submit();
+		expect(input("new-password").type).toBe("password");
+		await renderAutomatic(form, {
+			capabilities: {
+				...capabilities,
+				registration: { mode: "open", terms: { ...terms, version: "v2" } },
+			},
+		});
+		expect(
+			container.querySelector<HTMLInputElement>('input[type="checkbox"]')
+				?.checked,
+		).toBe(false);
+		expect(container.textContent).toContain("version v2");
+	});
+	it("stays on the terms step if the response does not explicitly confirm agreement", async () => {
+		await renderAutomatic(createElement(SignUp), {
+			capabilities: { ...capabilities, registration: { mode: "open", terms } },
+		});
+		native.agree.mockResolvedValueOnce({
+			data: { accepted: "false" },
+			error: null,
+		});
+		await act(async () =>
+			container
+				.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+				.click(),
+		);
+		await submit();
+		expect(container.textContent).toContain("Reload this page");
+		expect(container.querySelector('input[type="password"]')).toBeNull();
+	});
+	it("keeps the waitlist closed when signup is off and explains address-bound invitations", async () => {
+		await renderAutomatic(createElement(SignUp), {
+			capabilities: { ...settings, signUpEnabled: false },
+		});
+		expect(container.textContent).not.toContain("Join the waitlist");
+		expect(container.querySelector("form")).toBeNull();
+		await renderAutomatic(createElement(SignUp), {
+			capabilities: { ...capabilities, registration: { mode: "invite-only" } },
+		});
+		expect(container.textContent).toContain(
+			"email address your administrator approved",
+		);
+		expect(input("email").type).toBe("email");
+		expect(native.agree).not.toHaveBeenCalled();
+	});
+	it("passes a one-time bot check through the waitlist client and refreshes it for a retry", async () => {
+		let count = 0;
+		vi.stubGlobal("turnstile", {
+			render: (
+				_: HTMLElement,
+				options: { action: string; callback: (value: string) => void },
+			) => {
+				expect(options.action).toBe("register");
+				options.callback("proof-" + ++count);
+				return "widget";
+			},
+			remove: vi.fn(),
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ challenge: true, siteKey: "site" })),
+		);
+		native.requestAccess.mockResolvedValueOnce({
+			error: { message: "Please retry." },
+		});
+		await renderAutomatic(createElement(SignUp), {
+			capabilities: { ...settings, botChallenge: true },
+		});
+		await fill(input("email"), "person@example.test");
+		await submit();
+		expect(container.textContent).toContain("Please retry.");
+		await submit();
+		expect(
+			native.requestAccess.mock.calls.map(
+				([, options]) => options.headers["x-allauth-challenge"],
+			),
+		).toEqual(["proof-1", "proof-2"]);
 	});
 });
 

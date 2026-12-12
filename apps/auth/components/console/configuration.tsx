@@ -9,8 +9,12 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { ConfigurationProviders } from "@/lib/auth-policy/api";
 import { passwordPolicySchema } from "@/lib/auth-policy/password";
-import type { AuthPolicy } from "@/lib/auth-policy/policy";
-import { supportCallbackSchema } from "@/lib/auth-policy/policy";
+import type { AccountSecurity, AuthPolicy } from "@/lib/auth-policy/policy";
+import {
+	accountSecuritySchema,
+	supportCallbackSchema,
+} from "@/lib/auth-policy/policy";
+import { registrationPolicySchema } from "@/lib/auth-policy/registration";
 import { projectManagementPath } from "@/lib/management-client";
 import {
 	Badge,
@@ -20,6 +24,7 @@ import {
 	StateMessage,
 } from "./common";
 import { GoogleProviderSettingsConsole } from "./google-provider-settings";
+import { RegistrationSettings } from "./registration";
 
 interface Configuration {
 	scope: {
@@ -90,20 +95,41 @@ function ScopedConfiguration({
 		!!data && !!draft && JSON.stringify(draft) !== JSON.stringify(data.policy);
 	const invalidPasswordPolicy =
 		!!policy && !passwordPolicySchema.safeParse(policy.passwordPolicy).success;
+	const invalidRegistration =
+		!!policy?.registration &&
+		(!policy.requireEmailVerification ||
+			!registrationPolicySchema.safeParse(policy.registration).success);
 	const invalidSupportCallback =
 		!!policy?.supportAccess &&
 		!supportCallbackSchema.safeParse(policy.supportAccess.callbackUrl).success;
+	const invalidAccountSecurity =
+		!!policy?.accountSecurity &&
+		(!accountSecuritySchema.safeParse(policy.accountSecurity).success ||
+			(policy.accountSecurity.verifyNewDevices &&
+				(!policy.requireEmailVerification ||
+					(!data?.providers.email && policy.mfaMode !== "required"))));
+	const cannotSave =
+		busy ||
+		invalidRegistration ||
+		invalidPasswordPolicy ||
+		invalidSupportCallback ||
+		invalidAccountSecurity;
 	const change = <K extends keyof AuthPolicy>(key: K, value: AuthPolicy[K]) => {
 		if (policy) setDraft({ ...policy, [key]: value });
 	};
 	const save = async () => {
-		if (!data || !policy || invalidPasswordPolicy || invalidSupportCallback)
-			return;
+		if (!data || !policy || cannotSave) return;
 		setBusy(true);
 		try {
 			await managementRequest<Configuration>(path, {
 				method: "PATCH",
-				body: JSON.stringify({ version: data.version, policy }),
+				body: JSON.stringify({
+					version: data.version,
+					policy,
+					...(data.policy.registration && !policy.registration
+						? { clearRegistration: true }
+						: {}),
+				}),
 			});
 			if (active.current) {
 				toast.success("Settings saved");
@@ -148,9 +174,7 @@ function ScopedConfiguration({
 				<Button
 					type="button"
 					className="console-primary"
-					disabled={
-						!dirty || busy || invalidSupportCallback || invalidPasswordPolicy
-					}
+					disabled={!dirty || cannotSave}
 					onClick={() => void save()}
 				>
 					{busy ? "Saving…" : "Save changes"}
@@ -173,11 +197,12 @@ function ScopedConfiguration({
 							<div className="console-subtabs overflow-auto">
 								{[
 									"Email & password",
+									...(project ? ["Registration"] : []),
 									"Social connections",
 									"Passkeys",
 									"Multi-factor",
 									"Sessions",
-									...(project ? ["Support access"] : []),
+									...(project ? ["Account security", "Support access"] : []),
 								].map((value) => (
 									<button
 										type="button"
@@ -189,6 +214,18 @@ function ScopedConfiguration({
 									</button>
 								))}
 							</div>
+							{tab === "Registration" && project && (
+								<RegistrationSettings
+									project={project}
+									value={policy.registration}
+									busy={busy}
+									dirty={dirty}
+									invalid={invalidRegistration}
+									verified={policy.requireEmailVerification}
+									enabled={policy.signUpEnabled}
+									onChange={(value) => change("registration", value)}
+								/>
+							)}
 							{tab === "Email & password" && (
 								<>
 									<div className="console-card mb-6">
@@ -476,6 +513,17 @@ function ScopedConfiguration({
 									</div>
 								</div>
 							)}
+							{tab === "Account security" && project && (
+								<AccountControls
+									value={policy.accountSecurity ?? {}}
+									busy={busy}
+									canVerify={
+										policy.requireEmailVerification &&
+										(data.providers.email || policy.mfaMode === "required")
+									}
+									change={(value) => change("accountSecurity", value)}
+								/>
+							)}
 							{tab === "Support access" && project && (
 								<div className="console-card">
 									<div className="console-card-heading">
@@ -664,12 +712,13 @@ function ScopedConfiguration({
 					{dirty && (
 						<div className="console-unsaved">
 							<span>Unsaved changes in {data.scope.name}</span>
+							{invalidAccountSecurity && (
+								<span role="alert">Check Account security before saving.</span>
+							)}
 							<Button
 								type="button"
 								className="console-primary"
-								disabled={
-									busy || invalidPasswordPolicy || invalidSupportCallback
-								}
+								disabled={cannotSave}
 								onClick={() => void save()}
 							>
 								{busy ? "Saving…" : "Save changes"}
@@ -707,5 +756,203 @@ function Setting({
 				onCheckedChange={onChange}
 			/>
 		</div>
+	);
+}
+
+function AccountControls({
+	value,
+	busy,
+	canVerify,
+	change,
+}: {
+	value: AccountSecurity;
+	busy: boolean;
+	canVerify: boolean;
+	change(next: AccountSecurity): void;
+}) {
+	const lockout = value.passwordLockout;
+	const invalid =
+		value.idleSeconds &&
+		value.absoluteSeconds &&
+		value.idleSeconds > value.absoluteSeconds;
+	function numberField(
+		title: string,
+		current: number,
+		min: number,
+		max: number,
+		update: (next: number) => void,
+	) {
+		const valid = Number.isInteger(current) && current >= min && current <= max;
+		return (
+			<label className="console-setting-row" key={title}>
+				<span>
+					<strong>{title}</strong>
+					<span className="block text-xs text-muted-foreground">
+						Enter a whole number from {min} to {max}.
+					</span>
+				</span>
+				<input
+					className="console-select w-28"
+					type="number"
+					aria-label={title}
+					min={min}
+					max={max}
+					step={1}
+					value={Number.isNaN(current) ? "" : current}
+					disabled={busy}
+					onChange={(event) => update(event.target.valueAsNumber)}
+					aria-invalid={!valid || undefined}
+				/>
+			</label>
+		);
+	}
+	return (
+		<>
+			<div className="console-card mb-6">
+				<div className="console-card-heading">
+					<div>
+						<h2>Password sign-in</h2>
+						<p>
+							These checks run independently of IP limits and monitoring mode.
+							Other sign-in methods and password recovery stay available.
+						</p>
+					</div>
+				</div>
+				<Setting
+					title="Lock repeated password failures"
+					description="Count incorrect passwords for each account across IP addresses, email aliases and usernames."
+					checked={!!lockout}
+					disabled={busy}
+					onChange={(on) =>
+						change({
+							...value,
+							passwordLockout: on
+								? { maxFailures: 5, windowSeconds: 900, blockSeconds: 900 }
+								: undefined,
+						})
+					}
+				/>
+				{lockout && (
+					<>
+						{numberField(
+							"Failed attempts",
+							lockout.maxFailures,
+							3,
+							100,
+							(maxFailures) =>
+								change({
+									...value,
+									passwordLockout: { ...lockout, maxFailures },
+								}),
+						)}
+						{numberField(
+							"Failure window in seconds",
+							lockout.windowSeconds,
+							60,
+							86400,
+							(windowSeconds) =>
+								change({
+									...value,
+									passwordLockout: { ...lockout, windowSeconds },
+								}),
+						)}
+						{numberField(
+							"Lock duration in seconds",
+							lockout.blockSeconds,
+							60,
+							86400,
+							(blockSeconds) =>
+								change({
+									...value,
+									passwordLockout: { ...lockout, blockSeconds },
+								}),
+						)}
+					</>
+				)}
+				<Setting
+					title="Verify unfamiliar devices"
+					description="Require a fresh second factor for password sign-ins without a recognized device cookie, including first use. People without MFA must use an email code or another verified sign-in method. Offer that option in your app before enabling."
+					checked={!!value.verifyNewDevices}
+					disabled={busy || (!canVerify && !value.verifyNewDevices)}
+					onChange={(verifyNewDevices) =>
+						change({ ...value, verifyNewDevices })
+					}
+				/>
+				{!canVerify && (
+					<p className="console-card-body text-sm">
+						Require verified email addresses and configure email delivery or
+						require MFA to use this check.
+					</p>
+				)}
+			</div>
+			<div className="console-card">
+				<div className="console-card-heading">
+					<div>
+						<h2>Session limits</h2>
+						<p>
+							The earliest deadline wins. Idle limits apply on session checks
+							and renewals. Absolute limits start at the next sign-in. Revoke
+							existing sessions to end access immediately.
+						</p>
+					</div>
+				</div>
+				{(
+					[
+						[
+							"idleSeconds",
+							"Idle timeout",
+							"End a session after this long without a session check, account switch or renewal.",
+							60,
+							2592000,
+							1800,
+						],
+						[
+							"absoluteSeconds",
+							"Absolute lifetime",
+							"End a session even if the user remains active. Rolling refresh cannot extend this deadline.",
+							300,
+							31536000,
+							86400,
+						],
+						[
+							"reverificationSeconds",
+							"Recent sign-in",
+							"Ask users to sign in again before sensitive changes such as password, email, passkey and MFA updates.",
+							60,
+							86400,
+							300,
+						],
+					] as const
+				).map(([field, title, description, min, max, initial]) => (
+					<div key={field}>
+						<Setting
+							title={title}
+							description={description}
+							checked={value[field] !== undefined}
+							disabled={busy}
+							onChange={(on) =>
+								change({ ...value, [field]: on ? initial : undefined })
+							}
+						/>
+						{value[field] !== undefined &&
+							numberField(
+								title + " in seconds",
+								value[field],
+								min,
+								max,
+								(next) => change({ ...value, [field]: next }),
+							)}
+					</div>
+				))}
+				{invalid && (
+					<p
+						className="console-card-body text-sm text-destructive"
+						role="alert"
+					>
+						The idle timeout cannot exceed the absolute lifetime.
+					</p>
+				)}
+			</div>
+		</>
 	);
 }

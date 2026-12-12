@@ -1,0 +1,62 @@
+---
+title: Delegated agent tasks
+description: Let an account holder approve a small set of one-time reads by a registered agent.
+---
+
+An agent can ask a project user to approve a specific task. The owner sees the reason, agent, connected host and each requested action before deciding. Each approval lasts up to five minutes and allows each selected read once. AllAuth records which actions ran without storing their results.
+
+## Choose the minimum access
+
+| Scope | Returned data |
+| --- | --- |
+| `allauth.profile.read` | The owner's user ID and display name |
+| `allauth.organizations.read` | Up to 100 current memberships with organization ID, name, slug and the owner's role |
+| `allauth.sessions.summary` | Count of the owner's live sessions, excluding impersonation sessions |
+
+Use an environment with the AllAuth Agent Auth writer and migration 035. A project user must already have a registered, active host with an inline Ed25519 key. Keep each private key on the corresponding host or agent. Browser requests use the project's normal cookie and same-origin proxy. Send signed machine requests directly to the project auth base, such as `https://allauth.co/api/projects/example-development/auth`.
+
+A signed host or agent can read `GET /capability/list?catalog=tasks` or `GET /capability/describe?name=allauth.profile.read`. The default catalog remains empty for older clients.
+
+## Register or request a task
+
+For a dedicated agent, send a signed host `POST /agent/register` with an inline `agent_public_key` in the host proof. Include the task in the JSON body.
+
+```json
+{
+  "name": "Membership report",
+  "mode": "delegated",
+  "reason": "Prepare the membership summary you requested.",
+  "capabilities": ["allauth.organizations.read"]
+}
+```
+
+The response includes `agent_id`, an empty grant list and a pending `task` with `task_id` and `expires_at`. The agent's general session returns null. Introspection omits the owner ID. Existing delegated agents can use `POST /agent/request-capability` with the same reason and capabilities fields. That operation returns the pending task directly and preserves the agent's existing identity access. Only one pending or approved task may be open per agent.
+
+Every task POST from a machine requires a new EdDSA bearer JWT with a protected type of `host+jwt` for registration or `agent+jwt` for the agent's requests. Use the registered host ID as `iss`, the agent ID as `sub` on agent proofs, the exact project auth base as `aud`, a unique `jti`, and `iat` and `exp` no more than 60 seconds apart. Set `htm` to `POST` and `htu` to the full endpoint URL without a query string. Set `ath` to the base64url SHA-256 digest without padding of the UTF-8 output of `JSON.stringify(body)`. When present, the agent JWT's `capabilities` list further limits the requested actions.
+
+## Review access
+
+On the project's hosted accounts domain, open **Security** and select **Review agent tasks**. Confirm the agent ID and purpose independently. The agent supplies its own reason. Choose **Deny** if the request is unfamiliar. To approve, sign in with a verified account within the last five minutes and select **Allow each action once**.
+
+Custom account pages can use the following signed-in browser operations.
+
+| Operation | Input or result |
+| --- | --- |
+| `GET /agent/tasks` | The owner's 50 latest tasks and counts of pending, completed, denied, expired and revoked tasks and executed reads |
+| `POST /agent/tasks/decide` | Send `task_id`, the exact `capabilities` array and `action` set to `approve` or `deny` |
+| `POST /agent/tasks/revoke` | Send `task_id` to stop a pending or approved task |
+
+The review window lasts at most five minutes. Approval starts a separate window capped by the remaining host, agent and approving session lifetimes. Revoking a task blocks unused actions. Ending the approving session, changing keys or reactivating the agent also ends access. The task controls cannot withdraw data an agent already read.
+
+## Read the result
+
+Poll `POST /agent/tasks/status` with a signed agent proof and `{"task_id":"<task ID>"}`. Once approved, send a separate signed `POST /capability/execute` for each scope.
+
+```json
+{
+  "capability": "allauth.organizations.read",
+  "arguments": { "task_id": "<task ID>" }
+}
+```
+
+The response contains `result.organizations` for this example. A successful read consumes that permission, even if the client loses the response. Poll status to check the `executed` list before requesting another task. The final read marks the task completed. Direct grants and batch execution cannot authorize these actions.

@@ -156,6 +156,15 @@ describe.skipIf(!existsSync(fixturePath))(
 					"utf8",
 				),
 			);
+			await db.query(
+				readFileSync(
+					new URL(
+						"../../migrations/037-tenant-subscription-terms.sql",
+						import.meta.url,
+					),
+					"utf8",
+				),
+			);
 			vi.stubGlobal("fetch", fetchFixture);
 		}, 30000);
 
@@ -411,6 +420,259 @@ describe.skipIf(!existsSync(fixturePath))(
 				`UPDATE "${schema}"."user" SET "createdAt"=now()-interval '2 days'`,
 			);
 			await expect(request(lead)).rejects.toMatchObject({ statusCode: 403 });
+		});
+
+		it("derives Stripe seats from membership and guards reconciled trials, plan codes and included features", async () => {
+			const alternate = { ...project, id: randomUUID(), slug: "team-plan" };
+			await db.query(
+				'INSERT INTO public."allauthProject" VALUES ($1,$2,$3,$4,$5,$6)',
+				[
+					alternate.id,
+					alternate.slug,
+					alternate.environment,
+					alternate.workspaceId,
+					schema,
+					alternate.primaryOrigin,
+				],
+			);
+			const subject = { organizationId: "team" };
+			await db.query(
+				`INSERT INTO "${schema}".member VALUES ($1,'team','owner'),('second','team','member')`,
+				[user.id],
+			);
+			const catalog = {
+				...settings,
+				provider: "stripe",
+				scope: "organization",
+				features: [],
+				plans: [
+					{
+						code: "team",
+						label: "Team",
+						product: "price_team",
+						entitlements: ["reports"],
+						perSeat: true,
+						trialDays: 14,
+					},
+					{
+						code: "other",
+						label: "Other",
+						product: "price_other",
+						entitlements: ["design"],
+					},
+				],
+			};
+			const save = (version: number, plans = catalog.plans) =>
+				updateIntegration(
+					db,
+					env,
+					alternate,
+					"manager",
+					settingsPatch.parse({
+						version,
+						usageKey: version ? "keep" : "rotate",
+						settings: { ...catalog, plans },
+						secrets: { ...secrets, apiKey: "sk_test_fixture_key" },
+					}),
+				);
+			const key = (await save(0)).usageKey!;
+			const fromBrowser = (body: object) =>
+				tenantCustomerRequest(
+					jsonRequest({ ...body, ...subject }),
+					engine,
+					env,
+					alternate,
+				);
+			const fromServer = async (body: object) =>
+				(
+					await usageRequest(
+						jsonRequest({ ...body, subject }, key),
+						env,
+						alternate,
+					)
+				).json();
+			const guard = {
+				action: "guard",
+				plan: "team",
+				entitlement: "reports",
+				minimumSeats: 2,
+			};
+			expect(await fromServer(guard)).toEqual({ allowed: false });
+			await expect(fromServer({ action: "guard" })).rejects.toThrow();
+			expect(
+				await (await fromBrowser({ action: "state" })).json(),
+			).toMatchObject({
+				requiredSeats: 2,
+				purchasedSeats: null,
+				entitlements: [],
+				plans: [
+					expect.objectContaining({
+						trialDays: 14,
+						perSeat: true,
+						label: "Team · 14-day trial · 2 seats",
+					}),
+					expect.objectContaining({ code: "other" }),
+				],
+			});
+			const checkout = { action: "checkout", plan: "team" };
+			const price = {
+				id: "price_team",
+				type: "recurring",
+				billing_scheme: "per_unit",
+				transform_quantity: null,
+				livemode: false,
+				active: true,
+				recurring: { usage_type: "licensed" },
+			};
+			for (const overrides of [
+				{ quantity: 1 },
+				{ trialDays: 90 },
+				{ perSeat: false },
+				{ entitlements: ["design"] },
+			])
+				await expect(
+					fromBrowser({ ...checkout, ...overrides }),
+				).rejects.toThrow();
+			// A rejected price must not leave an empty mapping that cannot
+			// reconcile and eventually blocks the first checkout as stale.
+			fetchFixture.mockResolvedValueOnce(
+				Response.json({ ...price, active: false }),
+			);
+			await expect(fromBrowser(checkout)).rejects.toMatchObject({
+				statusCode: 409,
+			});
+			expect(
+				(
+					await db.query(
+						'SELECT 1 FROM public."allauthTenantCustomer" WHERE "projectId"=$1',
+						[alternate.id],
+					)
+				).rowCount,
+			).toBe(0);
+			fetchFixture
+				.mockResolvedValueOnce(Response.json(price))
+				.mockResolvedValueOnce(
+					Response.json({ id: "cus_team", livemode: false }),
+				)
+				.mockResolvedValueOnce(
+					Response.json({
+						id: "cs_team",
+						url: "https://checkout.stripe.com/example",
+					}),
+				);
+			const results = await Promise.allSettled([
+				fromBrowser(checkout),
+				fromBrowser(checkout),
+			]);
+			expect(
+				results.filter((item) => item.status === "fulfilled"),
+			).toHaveLength(1);
+			const body = new URLSearchParams(
+				String(fetchFixture.mock.calls.at(-1)?.[1]?.body),
+			);
+			expect(body.get("subscription_data[trial_period_days]")).toBe("14");
+			expect(body.get("line_items[0][quantity]")).toBe("2");
+			expect(body.get("payment_method_collection")).toBe("always");
+			expect(await fromServer(guard)).toEqual({ allowed: false });
+			const trialEnd = Math.floor(Date.now() / 1000) + 86400;
+			async function sync(quantity: number, status: string) {
+				await db.query(
+					'UPDATE public."allauthTenantCustomer" SET "reconcileAt"=now() WHERE "projectId"=$1',
+					[alternate.id],
+				);
+				fetchFixture.mockResolvedValueOnce(
+					Response.json({
+						data: [
+							{
+								id: "sub_team",
+								status,
+								customer: "cus_team",
+								livemode: false,
+								trial_end: trialEnd,
+								items: {
+									data: [
+										{ quantity, current_period_end: trialEnd + 86400, price },
+									],
+								},
+							},
+						],
+					}),
+				);
+				await processTenantBillingJobs(env);
+			}
+			await sync(2, "trialing");
+			expect(await fromServer({ action: "access" })).toMatchObject({
+				active: true,
+				plan: "team",
+				entitlements: ["reports"],
+				requiredSeats: 2,
+				purchasedSeats: 2,
+				trialEnd: new Date(trialEnd * 1000).toISOString(),
+				periodEnd: new Date(trialEnd * 1000).toISOString(),
+			});
+			expect(await fromServer(guard)).toEqual({ allowed: true });
+			for (const override of [
+				{ minimumSeats: 3 },
+				{ entitlement: "design" },
+				{ plan: "other" },
+			])
+				expect(await fromServer({ ...guard, ...override })).toEqual({
+					allowed: false,
+				});
+			expect(await fromServer({ action: "check", feature: "reports" })).toEqual(
+				{ allowed: true },
+			);
+			expect(
+				await (
+					await fromBrowser({ action: "check", feature: "design" })
+				).json(),
+			).toEqual({ allowed: false });
+			await db.query(
+				`INSERT INTO "${schema}".member VALUES ('third','team','member')`,
+			);
+			expect(await fromServer(guard)).toEqual({ allowed: false });
+			expect(
+				await (await fromBrowser({ action: "state" })).json(),
+			).toMatchObject({
+				active: false,
+				status: "insufficient_seats",
+				canOpenPortal: true,
+				requiredSeats: 3,
+				purchasedSeats: 2,
+				entitlements: [],
+			});
+			await sync(3, "active");
+			expect(await fromServer(guard)).toEqual({ allowed: true });
+			expect(await fromServer({ action: "access" })).not.toHaveProperty(
+				"trialEnd",
+			);
+			await save(
+				1,
+				catalog.plans.map((plan) => ({ ...plan, entitlements: [] })),
+			);
+			expect(await fromServer(guard)).toEqual({ allowed: false });
+			await sync(3, "canceled");
+			expect(await fromServer({ action: "guard", plan: "team" })).toEqual({
+				allowed: false,
+			});
+			fetchFixture
+				.mockResolvedValueOnce(Response.json(price))
+				.mockResolvedValueOnce(
+					Response.json({
+						id: "second",
+						url: "https://checkout.stripe.com/second",
+					}),
+				);
+			await fromBrowser(checkout);
+			const repeat = new URLSearchParams(
+				String(fetchFixture.mock.calls.at(-1)?.[1]?.body),
+			);
+			expect(repeat.has("subscription_data[trial_period_days]")).toBe(false);
+			expect(repeat.get("line_items[0][quantity]")).toBe("3");
+			await db.query(
+				'UPDATE public."allauthTenantCustomer" SET "reconcileAt"=now()+interval \'1 day\' WHERE "projectId"=$1',
+				[alternate.id],
+			);
 		});
 
 		it("serializes exact seat changes even after retries and rejects unsigned subject substitutions", async () => {

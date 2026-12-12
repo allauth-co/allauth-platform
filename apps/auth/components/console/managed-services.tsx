@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import type { Budget, ServicePolicy } from "@/lib/managed/policy";
 import type { serviceUsage } from "@/lib/managed/storage";
 import { Badge, managementRequest, PageHeading, StateMessage } from "./common";
+import { JwtTemplates } from "./jwt-templates";
+import { Machines } from "./machines";
 import { OAuthIntegrations } from "./oauth-integrations";
 import { TenantBillingSettings } from "./tenant-billing";
 
@@ -180,6 +182,8 @@ export function ManagedServices({ project }: { project?: string }) {
 						</div>
 					</section>
 					<OAuthIntegrations project={project} />
+					{project && <Machines key={project} project={project} />}
+					{project && <JwtTemplates project={project} />}
 					{project && <TenantBillingSettings project={project} />}
 					{data.budget && (
 						<form

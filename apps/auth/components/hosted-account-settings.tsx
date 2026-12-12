@@ -3,6 +3,7 @@
 import { Briefcase, Shield, UserRound } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { DeviceAccounts } from "@/sdk/device-accounts";
 import { PhoneSettings } from "@/sdk/phone";
 import { TenantBillingPanel } from "@/sdk/tenant-billing-panel";
 import {
@@ -33,6 +34,7 @@ export function HostedAccountNavigation({
 	children: ReactNode;
 }) {
 	const basePath = useAccountBasePath();
+	const deviceClient = useHostedOrganizationClient();
 	return (
 		<section
 			className="account-settings space-y-4 md:space-y-6"
@@ -64,6 +66,9 @@ export function HostedAccountNavigation({
 				)}
 			</nav>
 			{children}
+			{view === "account" && deviceClient && basePath !== "/api/auth" && (
+				<DeviceAccounts client={deviceClient} />
+			)}
 			{view === "security" && <PhoneSettings basePath={basePath} />}
 			{view === "account" && basePath !== "/api/auth" && (
 				<TenantBillingPanel basePath={basePath} />

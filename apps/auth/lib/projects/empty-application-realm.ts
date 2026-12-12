@@ -58,6 +58,7 @@ const tables = [
 	"agentHost",
 	"agent",
 	"agentCapabilityGrant",
+	"allauthAgentTask",
 	"approvalRequest",
 	"allauthAnalyticsEntity",
 	"allauthAnalyticsActivity",
@@ -68,10 +69,24 @@ const tables = [
 	"allauthInvitationImport",
 	"allauthManagedOrganization",
 	"allauthManagedOrganizationExclusion",
+	"allauthMachinePolicy",
+	"allauthMachine",
+	"allauthMachineGrant",
+	"allauthMachineToken",
+	"allauthOrganizationAccessKey",
+	"allauthOrganizationDomain",
+	"allauthOrganizationExclusion",
+	"allauthOrganizationRequest",
+	"allauthOrganizationRoleSet",
+	"allauthOrganizationRoleGrant",
+	"allauthOrganizationProfile",
 	"allauthPhone",
 	"allauthPhoneChallenge",
 	"allauthDelivery",
 	"allauthTravel",
+	"allauthRegistration",
+	"allauthRegistrationAcceptance",
+	"allauthJwtTemplateSettings",
 ];
 const triggers = [
 	"enqueueAllauthWebhookEvent",
@@ -81,6 +96,10 @@ const triggers = [
 	"allauth_avatar_guard",
 	"allauth_guard_managed_organization_write",
 	"allauth_guard_managed_organization_enterprise",
+	"allauth_clear_organization_domain",
+	"allauth_clear_organization_requests",
+	"allauth_track_organization_membership",
+	"allauth_retire_agent_tasks",
 ];
 
 function realm(project: Project) {

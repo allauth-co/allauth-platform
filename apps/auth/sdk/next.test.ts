@@ -37,6 +37,15 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 	it.each([
 		"sign-in/sso",
 		"organization/join-managed",
+		"organization/enrollment",
+		"agent/tasks/decide",
+		"agent/tasks/revoke",
+		"jwt-templates/issue",
+		"organization/access-keys",
+		"registration/request",
+		"registration/accept",
+		"sdk/device-accounts/switch",
+		"sdk/device-accounts/remove",
 	])("signs only same-origin POSTs to %s", async (path) => {
 		const handler = createAllAuthProxy({
 			project,
@@ -56,7 +65,9 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 		const result = await handler(incoming(path, "POST", "{}"), context(path));
 		expect(result.status).toBe(200);
 		expect(String(fetcher.mock.calls[0]![0])).toBe(
-			`https://allauth.co/api/projects/${project}/auth/${path}`,
+			path === "organization/access-keys"
+				? `https://allauth.co/api/projects/${project}/machines/organization-keys`
+				: `https://allauth.co/api/projects/${project}/auth/${path}`,
 		);
 		expect(
 			new Headers(fetcher.mock.calls[0]![1]?.headers).get(
@@ -64,15 +75,42 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 			),
 		).toMatch(/^[0-9a-f]{64}$/);
 	});
-	it("keeps server-only organisation credentials and write routes outside the browser", async () => {
+	it("allows owners to read their task list and keeps agent execution off the browser proxy", async () => {
 		const handler = createAllAuthProxy({
 			project,
 			proxySecret: secret,
 			appOrigin: origin,
 		});
-		const path = "managed-organizations";
+		const path = "agent/tasks";
+		expect((await handler(incoming(path), context(path))).status).toBe(200);
+		for (const route of [
+			path,
+			"agent/execute",
+			"agent/register",
+			"agent/request-capability",
+		]) {
+			expect(
+				(await handler(incoming(route, "POST", "{}"), context(route))).status,
+			).toBe(404);
+		}
+		expect(fetcher).toHaveBeenCalledTimes(1);
+	});
+	it.each([
+		"managed-organizations",
+		"jwt-templates",
+		"jwt-templates/issue?template=other",
+		"machines",
+		"machines/organization-keys",
+		"organization/access-keys?key=other",
+	])("keeps server-only routes and unexpected key queries outside the browser %s", async (target) => {
+		const handler = createAllAuthProxy({
+			project,
+			proxySecret: secret,
+			appOrigin: origin,
+		});
+		const path = target.split("?")[0]!;
 		expect(
-			(await handler(incoming(path, "POST", "{}"), context(path))).status,
+			(await handler(incoming(target, "POST", "{}"), context(path))).status,
 		).toBe(404);
 		expect(fetcher).not.toHaveBeenCalled();
 	});
