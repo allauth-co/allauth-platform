@@ -93,8 +93,9 @@ workspace does not support removal.
 Only unused applications qualify. AllAuth checks each environment for records,
 activity, configuration, integrations and credentials, including retained
 history. Rate limits recorded solely by opening console reports are ignored.
-Sign-in attempts, saved branding or custom domains prevent removal. If AllAuth
-cannot establish that every environment is empty, it keeps the application.
+Sign-in attempts, saved branding or custom domains prevent removal. Environments
+referenced by server deployment settings must remain registered for health checks.
+AllAuth keeps the application if it cannot confirm that every environment is unused.
 
 Review the environment identifiers and type the exact application name to
 confirm. This permanently removes all listed environments and their integration

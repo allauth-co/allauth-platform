@@ -207,3 +207,28 @@ test("the shipped service image carries platform and vendored UI notices", async
 		assert.ok(runtime.includes(target), target);
 	}
 });
+
+/** @see ../RELEASING.md */
+test("the public setup guides point new apps to the published React SDK", async () => {
+	const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+	const { version } = JSON.parse(await read("../lib/published-sdk.json"));
+	const release =
+		"https://github.com/allauth-co/allauth-sdk/releases/tag/v" + version;
+	for (const guide of [
+		"../../../README.md",
+		"../README.md",
+		"../INTEGRATION.md",
+	]) {
+		const content = await read(guide);
+		assert.ok(
+			content.includes(release + ")"),
+			guide + " needs the current SDK release link",
+		);
+	}
+	const integration = await read("../INTEGRATION.md");
+	assert.ok(
+		integration.includes(
+			"pnpm add https://allauth.co/sdk/allauth-react-" + version + ".tgz ",
+		),
+	);
+});

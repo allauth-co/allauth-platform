@@ -1,6 +1,19 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import * as z from "zod";
+import {
+	agentReplayBridgeIdSetting,
+	developmentAgentReplayBridgeIdsSetting,
+	productionAgentReplayBridgeIdsSetting,
+	protectedAgentReplayBridgeIdsSetting,
+	readProjectAgentReplayBridgeIds,
+} from "../../scripts/project-agent-replay-evidence.mjs";
+import {
+	developmentProjectEngineRevisionsSetting,
+	productionProjectEngineRevisionsSetting,
+	protectedProjectEngineRevisionsSetting,
+	readProjectEngineRevisions,
+} from "../../scripts/project-engine-rollout-selection.mjs";
 import { lockProjectSettings } from "../auth-policy/serialization";
 import { defaultApplicationBranding } from "../branding/validation";
 import type { AuthEnvironment } from "../configuration";
@@ -12,6 +25,7 @@ import {
 	dropEmptyApplicationRealm,
 	emptyApplicationRealm,
 } from "../projects/empty-application-realm";
+import { internalProjectEngineIdSetting } from "../projects/project-engine-internal-selection";
 import type { Project } from "../projects/registry";
 import { requireWorkspaceActor } from "./authorization";
 import { workspaceAudit, workspaceTransaction } from "./repository";
@@ -66,7 +80,49 @@ async function environments(client: PoolClient, target: Target, lock: boolean) {
 	return rows;
 }
 
+const deploymentSettings = [
+	[
+		"production",
+		productionProjectEngineRevisionsSetting,
+		productionAgentReplayBridgeIdsSetting,
+	],
+	[
+		"development",
+		developmentProjectEngineRevisionsSetting,
+		developmentAgentReplayBridgeIdsSetting,
+	],
+	[
+		"protected",
+		protectedProjectEngineRevisionsSetting,
+		protectedAgentReplayBridgeIdsSetting,
+	],
+] as const;
+
 function configuredExternally(project: Project, env: AuthEnvironment) {
+	// Readiness requires every selected environment to stay registered. Recheck
+	// on confirmation since the deployment can change after the preview.
+	if (
+		[internalProjectEngineIdSetting, agentReplayBridgeIdSetting].some(
+			(key) => setting(env, key).trim() === project.id,
+		)
+	)
+		return true;
+	try {
+		for (const [scope, revisions, bridges] of deploymentSettings) {
+			if (
+				readProjectEngineRevisions(setting(env, revisions), scope).has(
+					project.id,
+				) ||
+				readProjectAgentReplayBridgeIds(setting(env, bridges), scope).has(
+					project.id,
+				)
+			)
+				return true;
+		}
+	} catch {
+		// An invalid selection cannot establish that this application is unused.
+		return true;
+	}
 	const prefix = `ALLAUTH_PROJECT_${project.slug.replaceAll("-", "_").toUpperCase()}_`;
 	if (
 		[
