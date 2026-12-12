@@ -118,6 +118,7 @@ describe("sqlite introspector", () => {
 		expect(tables.length).toBeGreaterThan(0);
 		for (const table of tables) {
 			expect(table.isView).toBe(false);
+			expect(table.isForeign).toBe(false);
 		}
 	});
 
@@ -134,6 +135,7 @@ describe("sqlite introspector", () => {
 		expect(tables.length).toBeGreaterThan(0);
 		for (const table of tables) {
 			expect(table.isView).toBe(false);
+			expect(table.isForeign).toBe(false);
 		}
 	});
 
@@ -285,9 +287,6 @@ describe("SQLite generated primary keys", () => {
 		const prepare = vi.spyOn(sqlite, "prepare");
 		const dialect = new NodeSqliteDialect({ database: sqlite });
 		vi.spyOn(dialect, "createIntrospector").mockReturnValue({
-			getMetadata: async () => {
-				throw new Error("introspection unavailable");
-			},
 			getSchemas: async () => [],
 			getTables: async () => {
 				throw new Error("introspection unavailable");

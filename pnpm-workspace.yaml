@@ -5,7 +5,8 @@ packages:
   - test
 
 overrides:
-  kysely: 0.28.17
+  kysely: 0.29.9
+  jose@6: 6.3.0
   zod@>=4: 4.5.4
   axios: '>=1.18.0 <2'
   node-forge: '>=1.4.0 <2'

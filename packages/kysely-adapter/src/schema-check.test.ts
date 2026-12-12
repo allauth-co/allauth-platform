@@ -129,7 +129,6 @@ it("validates SQLite without dialect introspection", async ({
 	};
 	const getTables = vi.fn(rejectIntrospection);
 	vi.spyOn(sqliteDialect, "createIntrospector").mockReturnValue({
-		getMetadata: rejectIntrospection,
 		getSchemas: async () => [],
 		getTables,
 	});
