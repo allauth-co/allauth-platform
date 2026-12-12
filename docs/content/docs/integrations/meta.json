@@ -18,6 +18,7 @@
     "---Backend---",
     "allauth-server-sdk",
     "allauth-service-directory",
+    "allauth-jwt-templates",
     "allauth-managed-organizations",
     "allauth-managed-oauth",
     "allauth-managed-services",
