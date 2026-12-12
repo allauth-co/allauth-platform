@@ -17,16 +17,39 @@ export const templateAudience = z
 	.refine((origin) => origin.trim() === origin)
 	.pipe(z.url())
 	.pipe(projectOrigin);
-export const jwtTemplate = z.strictObject({
-	name,
-	enabled: z.boolean().default(false),
-	audience: templateAudience,
-	ttlSeconds: z.int().min(30).max(300),
-	claims: z
-		.array(z.enum(templateClaimNames))
-		.max(templateClaimNames.length)
-		.refine((values) => new Set(values).size === values.length),
+const alias = z
+	.string()
+	.regex(/^custom_[a-z][a-z0-9_]{0,39}$/)
+	.optional();
+const aliases = z.strictObject({
+	email: alias,
+	name: alias,
+	username: alias,
+	organization_id: alias,
 });
+
+export const jwtTemplate = z
+	.strictObject({
+		aliases: aliases.optional(),
+		name,
+		enabled: z.boolean().default(false),
+		audience: templateAudience,
+		ttlSeconds: z.int().min(30).max(300),
+		claims: z
+			.array(z.enum(templateClaimNames))
+			.max(templateClaimNames.length)
+			.refine((values) => new Set(values).size === values.length),
+	})
+	.refine(({ claims, aliases }) => {
+		const keys = new Set<string>();
+		for (const claim of templateClaimNames) {
+			const key = aliases?.[claim];
+			if (key === undefined) continue;
+			if (!claims.includes(claim) || keys.has(key)) return false;
+			keys.add(key);
+		}
+		return true;
+	});
 export const templateList = z
 	.array(jwtTemplate)
 	.max(8)
@@ -88,7 +111,7 @@ export function projectClaims(
 			!field.safeParse(user.activeOrganizationId).success)
 	)
 		return null;
-	return {
+	const payload = {
 		iss: issuer,
 		sub: user.id,
 		aud: template.audience,
@@ -107,6 +130,17 @@ export function projectClaims(
 			organization_id: user.activeOrganizationId,
 		}),
 	};
+	const mapped: Record<string, string> = {};
+	for (const claim of templateClaimNames) {
+		const key = template.aliases?.[claim];
+		const value = payload[claim];
+		if (key && typeof value === "string") {
+			if (!alias.safeParse(key).success || Object.hasOwn(mapped, key))
+				return null;
+			mapped[key] = value;
+		}
+	}
+	return { ...payload, ...mapped };
 }
 
 /** Preview a validated draft locally without session data, signing or network requests. */

@@ -28,6 +28,17 @@ Each environment supports eight templates and has its own signing keys. Tokens a
 
 Use `iss` and `sub` together as the identity. A name or username can change and cannot establish privileges. The issuer does not interpolate arbitrary user attributes, roles, metadata, custom expressions or caller-supplied claims.
 
+## Copy selected claims to application fields
+
+Use **Optional copy** to include a selected value under an additional field name.
+For example, add `"aliases": {"organization_id":"custom_workspace"}` to a template
+with `organization_id` selected. The original field and membership check stay in
+place. Each copy needs a unique `custom_` name followed by a lowercase letter and
+up to 39 additional lowercase letters, digits or underscores. A missing username
+produces no copy. The preview and issuer use the same mapping. Free-form expressions
+and private fields are unavailable. Remove aliases before reverting to older
+template readers.
+
 ## Request a token
 
 Use your app's same-origin signed proxy with support for `POST jwt-templates/issue`. The proxy must supply a trusted client IP and a registered app origin. It forwards to `/api/projects/{slug}/auth/jwt-templates/issue`. A valid, verified project session cookie is required. Anonymous sessions, impersonation, bearer credentials, extra fields and unsigned requests are rejected. A platform session alone cannot issue a project token.

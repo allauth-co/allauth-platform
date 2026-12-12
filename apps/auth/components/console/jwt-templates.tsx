@@ -235,23 +235,51 @@ function Editor({
 						</label>
 						<p className={help}>
 							Every verified user of this project can request enabled templates.
-							Select only the information this service needs.
+							Select only the information this service needs. Copy a selected
+							value to one unique field starting with custom_ followed by a
+							lowercase letter and up to 39 more lowercase letters, digits or
+							underscores.
 						</p>
 						{templateClaimNames.map((key) => (
-							<label key={key} className="flex items-center gap-2 text-sm">
-								<input
-									type="checkbox"
-									checked={template.claims.includes(key)}
-									onChange={(event) =>
-										update({
-											claims: event.target.checked
-												? [...template.claims, key]
-												: template.claims.filter((claim) => claim !== key),
-										})
-									}
-								/>
-								{claims[key]}
-							</label>
+							<div key={key} className="space-y-2">
+								<label className="flex items-center gap-2 text-sm">
+									<input
+										type="checkbox"
+										checked={template.claims.includes(key)}
+										onChange={(event) =>
+											update({
+												aliases: event.target.checked
+													? template.aliases
+													: { ...template.aliases, [key]: undefined },
+												claims: event.target.checked
+													? [...template.claims, key]
+													: template.claims.filter((claim) => claim !== key),
+											})
+										}
+									/>
+									{claims[key]}
+								</label>
+								{template.claims.includes(key) && (
+									<label className={label}>
+										Optional copy of {key}
+										<input
+											className={inputStyle}
+											placeholder="custom_field"
+											maxLength={47}
+											pattern="custom_[a-z][a-z0-9_]{0,39}"
+											value={template.aliases?.[key] ?? ""}
+											onChange={(event) =>
+												update({
+													aliases: {
+														...template.aliases,
+														[key]: event.target.value || undefined,
+													},
+												})
+											}
+										/>
+									</label>
+								)}
+							</div>
 						))}
 						{sample && (
 							<details>
