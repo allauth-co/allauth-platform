@@ -2,6 +2,7 @@ import { httpError } from "../http-error";
 import type { ActiveIntegration } from "./configuration";
 import { digest } from "./configuration";
 import type { SubscriptionPlan } from "./settings";
+import { checkoutSeats, hasSeatTerms } from "./settings";
 
 export interface Customer {
 	reference: string;
@@ -172,6 +173,239 @@ function seatPrice(value: unknown) {
 	);
 }
 
+function sandboxPlan(config: ActiveIntegration, plan: SubscriptionPlan) {
+	return (
+		config.provider === "stripe" &&
+		!config.live &&
+		/^(?:sk|rk)_test_/.test(config.apiKey) &&
+		config.settings.scope === "organization" &&
+		plan.perSeat &&
+		hasSeatTerms(plan)
+	);
+}
+
+/** Match only the graduated, fixed base plus per-seat model documented for the sandbox. */
+function includedSeatPrice(price: Fields, included: number) {
+	const [base, extra, ...rest] = list(price.tiers);
+	return (
+		price.type === "recurring" &&
+		fields(price.recurring).usage_type === "licensed" &&
+		price.billing_scheme === "tiered" &&
+		price.tiers_mode === "graduated" &&
+		price.transform_quantity === null &&
+		!rest.length &&
+		base?.up_to === included &&
+		base.unit_amount === 0 &&
+		(base.unit_amount_decimal == null ||
+			Number(base.unit_amount_decimal) === 0) &&
+		typeof base.flat_amount === "number" &&
+		Number.isSafeInteger(base.flat_amount) &&
+		base.flat_amount >= 0 &&
+		extra?.up_to === null &&
+		typeof extra.unit_amount === "number" &&
+		Number.isSafeInteger(extra.unit_amount) &&
+		extra.unit_amount > 0 &&
+		(extra.flat_amount === null || extra.flat_amount === 0) &&
+		(extra.flat_amount_decimal == null ||
+			Number(extra.flat_amount_decimal) === 0)
+	);
+}
+
+async function qualifiedPrice(
+	config: ActiveIntegration,
+	plan: SubscriptionPlan,
+	checkout = false,
+) {
+	if (hasSeatTerms(plan) && !sandboxPlan(config, plan)) return false;
+	const price = await transport(config)(
+		"/prices/" +
+			encodeURIComponent(plan.product) +
+			(plan.includedSeats ? "?expand[0]=tiers" : ""),
+	);
+	return (
+		price?.id === plan.product &&
+		(!checkout || price.active === true) &&
+		price.livemode === config.live &&
+		(plan.includedSeats
+			? includedSeatPrice(price, plan.includedSeats)
+			: seatPrice(price))
+	);
+}
+
+function subscriptionInvoice(invoice: Fields) {
+	return identifier(
+		fields(fields(invoice.parent).subscription_details).subscription ??
+			invoice.subscription,
+	);
+}
+
+/** A paid current invoice line must confirm the same item, price and quantity before expanding capacity. */
+async function confirmedSeatQuantity(
+	config: ActiveIntegration,
+	plan: SubscriptionPlan,
+	selected: Fields,
+	customerId: string | null,
+) {
+	const item = fields(selected.item);
+	const quantity = item.quantity;
+	if (
+		!sandboxPlan(config, plan) ||
+		!customerId ||
+		!selected.single ||
+		selected.pending ||
+		!identifier(item.id) ||
+		typeof quantity !== "number" ||
+		!Number.isSafeInteger(quantity) ||
+		quantity < 1 ||
+		quantity > 1_000_000 ||
+		typeof selected.end !== "number" ||
+		!Number.isSafeInteger(selected.end) ||
+		selected.end >= 1e11 ||
+		selected.end <= Date.now() / 1000 ||
+		!(await qualifiedPrice(config, plan))
+	)
+		return null;
+	if (selected.status === "trialing" && selected.trialEnd instanceof Date)
+		return quantity;
+	const id = identifier(selected.invoice);
+	if (selected.status !== "active" || !id) return null;
+	const invoice = await transport(config)(
+		"/invoices/" + encodeURIComponent(id),
+	);
+	if (
+		!invoice ||
+		invoice.id !== id ||
+		invoice.object !== "invoice" ||
+		invoice.livemode !== false ||
+		invoice.status !== "paid" ||
+		invoice.amount_remaining !== 0 ||
+		identifier(invoice.customer) !== customerId ||
+		subscriptionInvoice(invoice) !== selected.id
+	)
+		return null;
+	return matchingSeatLine(invoice, item, plan, quantity, selected.end)
+		? quantity
+		: null;
+}
+
+function matchingSeatLine(
+	invoice: Fields,
+	item: Fields,
+	plan: SubscriptionPlan,
+	quantity: number,
+	end: number,
+) {
+	const lines = fields(invoice.lines);
+	if (lines.has_more !== false) return false;
+	return list(lines.data).some((line) => {
+		const details = fields(fields(line.parent).subscription_item_details);
+		return (
+			identifier(details.subscription_item ?? line.subscription_item) ===
+				item.id &&
+			identifier(
+				fields(fields(line.pricing).price_details).price ?? line.price,
+			) === plan.product &&
+			line.quantity === quantity &&
+			(line.quantity_decimal == null ||
+				(typeof line.quantity_decimal === "string" &&
+					/^\d+(?:\.0+)?$/.test(line.quantity_decimal) &&
+					Number(line.quantity_decimal) === quantity)) &&
+			fields(line.period).end === end &&
+			typeof line.amount === "number" &&
+			Number.isSafeInteger(line.amount) &&
+			line.amount >= 0
+		);
+	});
+}
+
+/** Preview an immediate sandbox increase for today's membership. Never update a subscription or invoice. */
+export async function previewSeatIncrease(
+	config: ActiveIntegration,
+	account: Customer,
+	plan: SubscriptionPlan,
+	members: number,
+) {
+	const target = checkoutSeats(plan, members);
+	const { subscriptionId, customerId, purchasedSeats } = account;
+	if (
+		!sandboxPlan(config, plan) ||
+		!target ||
+		!purchasedSeats ||
+		target <= purchasedSeats ||
+		account.product !== plan.product ||
+		!subscriptionId ||
+		!customerId ||
+		account.trialEnd ||
+		account.status !== "active"
+	)
+		throw httpError("CONFLICT");
+	const call = transport(config);
+	const subscription = await call(
+		"/subscriptions/" + encodeURIComponent(required(subscriptionId)),
+	);
+	const items = fields(subscription?.items);
+	const [item, ...others] = list(items.data);
+	if (
+		!subscription ||
+		subscription.id !== subscriptionId ||
+		subscription.livemode !== false ||
+		identifier(subscription.customer) !== customerId ||
+		subscription.status !== "active" ||
+		subscription.pending_update ||
+		subscription.cancel_at ||
+		subscription.cancel_at_period_end ||
+		subscription.collection_method !== "charge_automatically" ||
+		items.has_more !== false ||
+		others.length ||
+		!item ||
+		item.quantity !== purchasedSeats ||
+		typeof item.current_period_end !== "number" ||
+		!Number.isSafeInteger(item.current_period_end) ||
+		item.current_period_end <= Date.now() / 1000 ||
+		account.periodEnd?.valueOf() !== item.current_period_end * 1000 ||
+		identifier(item.price) !== plan.product ||
+		!identifier(item.id) ||
+		!(await qualifiedPrice(config, plan))
+	)
+		throw httpError("CONFLICT");
+	const now = Math.floor(Date.now() / 1000);
+	const preview = await call("/invoices/create_preview", {
+		body: {
+			customer: customerId,
+			subscription: subscriptionId,
+			"subscription_details[items][0][id]": item.id,
+			"subscription_details[items][0][quantity]": target,
+			"subscription_details[proration_behavior]": "always_invoice",
+			"subscription_details[proration_date]": now,
+		},
+	});
+	if (
+		!preview ||
+		!identifier(preview.id)?.startsWith("upcoming_in_") ||
+		preview.object !== "invoice" ||
+		preview.status !== "draft" ||
+		preview.livemode !== false ||
+		identifier(preview.customer) !== customerId ||
+		subscriptionInvoice(preview) !== subscriptionId ||
+		typeof preview.currency !== "string" ||
+		!/^[a-z]{3}$/.test(preview.currency) ||
+		preview.currency !== fields(item.price).currency ||
+		typeof preview.amount_due !== "number" ||
+		!Number.isSafeInteger(preview.amount_due) ||
+		preview.amount_due < 0 ||
+		!matchingSeatLine(preview, item, plan, target, item.current_period_end)
+	)
+		return unavailable();
+	return {
+		mode: "test",
+		previousSeats: purchasedSeats,
+		targetSeats: target,
+		amountDueMinor: preview.amount_due,
+		currency: preview.currency,
+		effectiveAt: new Date(now * 1000).toISOString(),
+	};
+}
+
 /** Create one checkout for an administrator-mapped plan and the selected, locally authorized customer. */
 export async function startCheckout(
 	config: ActiveIntegration,
@@ -192,7 +426,7 @@ export async function startCheckout(
 	let url: unknown;
 	switch (config.provider) {
 		case "stripe": {
-			const quantity = plan.perSeat ? requiredSeats : 1;
+			const quantity = checkoutSeats(plan, requiredSeats);
 			if (
 				!quantity ||
 				!Number.isSafeInteger(quantity) ||
@@ -200,18 +434,14 @@ export async function startCheckout(
 				quantity > 1_000_000
 			)
 				throw httpError("CONFLICT", {
-					message: "Check organisation membership before starting checkout.",
+					message:
+						"Check organisation membership and the plan seat limit before starting checkout.",
 				});
 			if (plan.perSeat) {
-				const price = await call("/prices/" + encodeURIComponent(product));
-				if (
-					price?.id !== product ||
-					price.active !== true ||
-					price.livemode !== config.live ||
-					!seatPrice(price)
-				)
+				if (!(await qualifiedPrice(config, plan, true)))
 					throw httpError("CONFLICT", {
-						message: "Select an active Stripe price billed per licensed seat.",
+						message:
+							"Select an active licensed Stripe price that matches the plan’s seat terms.",
 					});
 			}
 			const trialDays = introductoryTrial(plan, account);
@@ -450,6 +680,10 @@ export async function reconcile(
 							? "unconfirmed_trial"
 							: s.status,
 					product: item?.price,
+					item,
+					single: items.length === 1 && fields(s.items).has_more === false,
+					invoice: s.latest_invoice,
+					pending: !!s.pending_update,
 					end: item?.current_period_end ?? s.current_period_end,
 					trialEnd,
 					purchasedSeats:
@@ -589,6 +823,11 @@ export async function reconcile(
 			periodEnd: null,
 		};
 	const product = required(selected.product);
+	const plan = config.settings.plans.find((entry) => entry.product === product);
+	if (plan && hasSeatTerms(plan))
+		selected.purchasedSeats = active(selected)
+			? await confirmedSeatQuantity(config, plan, selected, customerId)
+			: null;
 	const trialEnd = selected.trialEnd instanceof Date ? selected.trialEnd : null;
 	const paidThrough = timestamp(selected.end);
 	const periodEnd =

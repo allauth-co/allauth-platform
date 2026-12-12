@@ -15,6 +15,7 @@ import {
 	startCheckout,
 	trackLead,
 } from "./provider";
+import { checkoutSeats, hasSeatTerms } from "./settings";
 
 export async function getCustomer(
 	db: WorkspaceDatabase,
@@ -55,28 +56,60 @@ export function customerState(
 		(!account.checkedAt || Date.now() - account.checkedAt.valueOf() >= 3600000);
 	const currentSubscription =
 		!!account && !!current && !stale && enrolled(account);
+	const exceedsLimit =
+		!!current?.maxSeats && !!requiredSeats && requiredSeats > current.maxSeats;
 	const covered =
 		!current?.perSeat ||
 		(!!requiredSeats &&
 			requiredSeats > 0 &&
 			!!account?.purchasedSeats &&
 			account.purchasedSeats >= requiredSeats);
-	const active = currentSubscription && covered;
-	const canCheckout =
+	const active = currentSubscription && covered && !exceedsLimit;
+	const mayCheckout =
 		canManage &&
 		!pending &&
 		!stale &&
 		(!account || ["none", "canceled", "expired"].includes(account.status));
+	const availablePlans = mayCheckout
+		? plans.filter(
+				(plan) => !hasSeatTerms(plan) || !!checkoutSeats(plan, requiredSeats),
+			)
+		: plans;
+	const canCheckout = mayCheckout && availablePlans.length > 0;
+	let status = account?.status ?? "none";
+	if ((currentSubscription && exceedsLimit) || (mayCheckout && !canCheckout))
+		status = "seat_limit_exceeded";
+	else if (
+		currentSubscription &&
+		hasSeatTerms(current) &&
+		!account.purchasedSeats
+	)
+		status = "seat_verification_pending";
+	else if (currentSubscription && !covered) status = "insufficient_seats";
+	else if (pending && !active) status = "pending";
+	else if (stale) status = "stale";
+	else if (account?.status === "active" && !active)
+		status = current ? "expired" : "unmapped";
+	const canPreviewSeats =
+		canManage &&
+		currentSubscription &&
+		hasSeatTerms(current) &&
+		!config.live &&
+		!account.trialEnd &&
+		!!account.purchasedSeats &&
+		status === "insufficient_seats";
 	const hasEntitlements = plans.some((plan) => plan.entitlements?.length);
 	return {
 		enabled: true,
 		active,
 		canManage,
-		plans: plans.map((plan) => {
+		plans: availablePlans.map((plan) => {
 			const trialDays = canCheckout && introductoryTrial(plan, account);
-			const seats = plan.perSeat && requiredSeats;
+			const seats = plan.perSeat && checkoutSeats(plan, requiredSeats);
 			const suffix = [
 				...(trialDays ? [trialDays + "-day trial"] : []),
+				...(plan.includedSeats ? [plan.includedSeats + " included"] : []),
+				...(plan.maxSeats ? ["limit " + plan.maxSeats] : []),
 				...(seats && canCheckout
 					? [seats + (seats === 1 ? " seat" : " seats")]
 					: []),
@@ -86,6 +119,8 @@ export function customerState(
 				label: [plan.label, ...suffix].join(" · "),
 				...(trialDays && { trialDays }),
 				...(plan.perSeat && { perSeat: true }),
+				...(plan.includedSeats && { includedSeats: plan.includedSeats }),
+				...(plan.maxSeats && { maxSeats: plan.maxSeats }),
 				...(plan.entitlements?.length && { entitlements: plan.entitlements }),
 			};
 		}),
@@ -99,19 +134,10 @@ export function customerState(
 				: null,
 		}),
 		...(account?.trialEnd && { trialEnd: account.trialEnd.toISOString() }),
+		...(current?.maxSeats && { seatLimit: current.maxSeats }),
+		...(canPreviewSeats && { canPreviewSeats: true }),
 		plan: active ? current.code : null,
-		status:
-			currentSubscription && !covered
-				? "insufficient_seats"
-				: pending && !active
-					? "pending"
-					: stale
-						? "stale"
-						: account?.status === "active" && !active
-							? current
-								? "expired"
-								: "unmapped"
-							: (account?.status ?? "none"),
+		status,
 		canCheckout,
 		canOpenPortal: canManage && !!account?.customerId && !!account.checkedAt,
 		periodEnd: account?.periodEnd?.toISOString() ?? null,

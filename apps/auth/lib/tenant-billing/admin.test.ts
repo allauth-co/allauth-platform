@@ -120,8 +120,11 @@ it("edits plan features and enables Stripe seats only for an organisation catalo
 	});
 	expect(seat.disabled).toBe(false);
 	await act(async () => seat.click());
+	expect(container.textContent).toContain("Optional Stripe sandbox seat terms");
 	for (const [label, value] of [
 		["First checkout trial", "14"],
+		["Included seats", "3"],
+		["Maximum seats", "8"],
 		["Included feature", "reports, custom-theme"],
 	] as const) {
 		await act(async () => {
@@ -140,10 +143,33 @@ it("edits plan features and enables Stripe seats only for an organisation catalo
 		{
 			...model.settings.plans[0],
 			perSeat: true,
+			includedSeats: 3,
+			maxSeats: 8,
 			trialDays: 14,
 			entitlements: ["reports", "custom-theme"],
 		},
 	]);
+});
+
+it("hides sandbox seat terms in production while retaining existing licensed pricing", async () => {
+	http.mockResolvedValueOnce(
+		Response.json({
+			...model,
+			environment: "production",
+			settings: {
+				...model.settings,
+				scope: "organization",
+				plans: [{ ...model.settings.plans[0], perSeat: true }],
+			},
+		}),
+	);
+	await act(async () =>
+		root.render(createElement(TenantBillingSettings, { project: "fixture" })),
+	);
+	expect(container.textContent).toContain("One paid seat");
+	expect(container.textContent).not.toContain(
+		"Optional Stripe sandbox seat terms",
+	);
 });
 
 it("resets the form between projects and exposes no mutation button to a read-only administrator", async () => {
