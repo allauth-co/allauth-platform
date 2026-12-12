@@ -188,7 +188,7 @@ function OrganizationDetail({
 				basePath !== "/api/auth" &&
 				session.data?.user.emailVerified && (
 					<OrganizationReviews
-						key={organization.data.id}
+						key={JSON.stringify(["reviews", organization.data.id, userId])}
 						client={client}
 						userId={userId}
 						organizationId={organization.data.id}
@@ -196,7 +196,7 @@ function OrganizationDetail({
 				)}
 			{selectedView === "people" && (
 				<HostedOrganizationPeople
-					key={organization.data.id}
+					key={JSON.stringify(["people", organization.data.id, userId])}
 					client={client}
 					organizationId={organization.data.id}
 					userId={userId}

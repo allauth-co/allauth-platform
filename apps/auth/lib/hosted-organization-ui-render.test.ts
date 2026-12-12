@@ -802,6 +802,7 @@ it("edits a dynamic role through verified organization permissions and protects 
 	expect(container.textContent).toContain("auditor");
 });
 
+/** @see https://react.dev/learn/rendering-lists#keeping-list-items-in-order-with-key */
 it("manages hosted people, multi-role membership and invitation actions in the selected organization", async () => {
 	const owner = {
 		id: "owner-membership",
@@ -877,12 +878,14 @@ it("manages hosted people, multi-role membership and invitation actions in the s
 				throw new Error(`Unexpected organization operation ${path}`);
 		}
 	});
+	const logged = vi.spyOn(console, "error");
 	const container = await render("people");
 	for (let i = 0; i < 10 && !container.textContent?.includes(team.name); i++) {
 		await act(
 			async () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
 		);
 	}
+	expect(logged.mock.calls.flat().join(" ")).not.toContain("same key");
 	expect(teamLookup).toHaveBeenCalledWith(teammate.userId);
 	expect(container.textContent).toContain(team.name);
 	const leave = [...container.querySelectorAll("button")].find(
