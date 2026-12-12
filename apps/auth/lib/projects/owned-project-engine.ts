@@ -153,6 +153,7 @@ import {
 } from "./owned-sign-up";
 import type { ProjectAvatarStorage } from "./project-avatar-upload";
 import { uploadProjectAvatar } from "./project-avatar-upload";
+import { createProjectRegistration } from "./registration";
 import type { Project } from "./registry";
 import { consumeProxySessionCheck } from "./session-introspection-admission";
 import { projectOrigin, projectSlug } from "./validation";
@@ -507,6 +508,16 @@ export function createOwnedProjectEngine(
 			}));
 	const prefix = `${secure ? "__Secure-" : ""}${credentialCookiePrefix(realm)}.`;
 	const sessionCookie = `${prefix}session_token`;
+	const registration =
+		policy.registration && !platformAuthority
+			? createProjectRegistration({
+					prefix,
+					secure,
+					signingSecret: options.signingSecret,
+					policy: policy.registration,
+					projectId: options.managedServices?.scope.realmId,
+				})
+			: undefined;
 	const issuer =
 		options.issuer &&
 		createOwnedProjectIssuer({
@@ -2715,6 +2726,7 @@ export function createOwnedProjectEngine(
 		signUp &&
 		createOwnedSignUpHttp({
 			...signUp,
+			registration,
 			emailAliases,
 			database: options.database,
 			project: realm,
@@ -2751,6 +2763,7 @@ export function createOwnedProjectEngine(
 		emailSignIn &&
 		createOwnedProjectEmailSignIn({
 			...emailSignIn,
+			registration,
 			emailAliases,
 			database: options.database,
 			project: realm,
@@ -3328,7 +3341,9 @@ export function createOwnedProjectEngine(
 		createOwnedProjectGuest({
 			store,
 			emailAliases,
-			denyProvisioning: security.denyStandaloneSignup,
+			denyProvisioning: registration
+				? async () => true
+				: security.denyStandaloneSignup,
 			beforeDelete: beforeGuestDelete,
 			auditContext: browserEventContext,
 			async revoke(client, request, userId, path) {
@@ -3464,7 +3479,9 @@ export function createOwnedProjectEngine(
 				policy.mfaMode === "required"
 					? (request) => cleanupExpiredBrowserSession(request, "/siwe/verify")
 					: undefined,
-			denyProvisioning: security.denyStandaloneSignup,
+			denyProvisioning: registration
+				? async () => true
+				: security.denyStandaloneSignup,
 			async admit(client, request, operation) {
 				const identity =
 					operation.kind === "nonce"
@@ -3581,6 +3598,13 @@ export function createOwnedProjectEngine(
 				},
 			) {
 				const browser = transport === "browser";
+				if (registration && registered) {
+					const complete =
+						user.emailVerified &&
+						(await registration.reserve(client, request, user.email));
+					if (!complete) return forbidden();
+					await complete(user.id);
+				}
 				const result = await primaryResult(
 					client,
 					await store.lockUser(client, user.id),
@@ -3705,8 +3729,27 @@ export function createOwnedProjectEngine(
 					: undefined,
 			async complete(
 				client,
-				{ user, request, providerId, destination, managed, protocol },
+				{
+					user,
+					request,
+					providerId,
+					destination,
+					managed,
+					protocol,
+					registered,
+				},
 			) {
+				// The enterprise store already requires the verified provider domain
+				// before provisioning a new account. Any denial rolls back the link.
+				if (registration && registered) {
+					const complete = await registration.reserve(
+						client,
+						request,
+						user.email,
+					);
+					if (!complete) return forbidden();
+					await complete(user.id);
+				}
 				const result = await primaryResult(
 					client,
 					await store.lockUser(client, user.id),
@@ -3987,6 +4030,8 @@ export function createOwnedProjectEngine(
 			},
 			emailPassword: policy.emailAndPasswordEnabled,
 			signUpEnabled: policy.signUpEnabled,
+			...(registration &&
+				policy.signUpEnabled && { registration: registration.publicSettings }),
 			emailVerificationRequired: policy.requireEmailVerification,
 			passwordPolicy: policy.passwordPolicy,
 			...(providerOptions?.allauth_oidc
@@ -4021,6 +4066,48 @@ export function createOwnedProjectEngine(
 		)
 			return forbidden();
 		const path = url.pathname.slice(options.basePath.length);
+		if (path === "/registration/request" || path === "/registration/accept") {
+			if (
+				!registration ||
+				!policy.signUpEnabled ||
+				request.method !== "POST" ||
+				url.search ||
+				!trustedRequest(request.headers, true)
+			)
+				return forbidden();
+			const waitlist = path === "/registration/request";
+			if (waitlist && registration.publicSettings.mode !== "waitlist")
+				return forbidden();
+			const refused = await store.transaction(async (client) => {
+				const limit = await admitOwnedProjectNativeRoute(
+					client,
+					options.trustedIP(request),
+					path,
+					{
+						max: waitlist ? 3 : 10,
+						windowMs: 60_000,
+					},
+				);
+				if (limit) return limit;
+				return (await security.admit(client, request, { signup: waitlist }))
+					? securityBlocked()
+					: null;
+			});
+			if (refused) return refused;
+			const input = await requestBody(request, 1024);
+			if (!waitlist) return registration.acceptTerms(input);
+			if (options.managedServices) {
+				const failure = await checkChallenge(
+					{ ...options.managedServices, store },
+					request,
+					"register",
+				);
+				if (failure) return failure;
+			}
+			return store.transaction((client) =>
+				registration.requestAccess(client, input),
+			);
+		}
 		if (options.managedServices && phonePaths.has(path)) {
 			if (request.method !== "POST" || !trustedRequest(request.headers, true))
 				return forbidden();
@@ -4312,8 +4399,8 @@ export function createOwnedProjectEngine(
 		if (recovery) return recovery;
 		const emailVerification = await emailOtpVerification?.(request);
 		if (emailVerification) return emailVerification;
-		const registration = await signUpHttp?.(request);
-		if (registration) return registration;
+		const signUpResponse = await signUpHttp?.(request);
+		if (signUpResponse) return signUpResponse;
 		const emailSignIn = await emailSignInHttp?.(request);
 		if (emailSignIn) return emailSignIn;
 		const organizationResponse = await organization(path, request);

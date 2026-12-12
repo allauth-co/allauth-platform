@@ -14,18 +14,21 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@tanstack/react-query", () => ({
 	useQuery: ({ queryKey }: { queryKey: [string, string | null] }) => ({
-		data: {
-			scope: {
-				type: queryKey[1] ? "project" : "platform",
-				id: queryKey[1] || "platform",
-				name: queryKey[1] || "Platform",
-			},
-			version: 0,
-			policy: { ...defaultAuthPolicy },
-			providers: { email: true },
-			capabilities: {},
-			updatedAt: null,
-		},
+		data:
+			queryKey[0] === "registration"
+				? { items: [], more: false }
+				: {
+						scope: {
+							type: queryKey[1] ? "project" : "platform",
+							id: queryKey[1] || "platform",
+							name: queryKey[1] || "Platform",
+						},
+						version: 0,
+						policy: { ...defaultAuthPolicy },
+						providers: { email: true },
+						capabilities: {},
+						updatedAt: null,
+					},
 		isPending: false,
 		error: null,
 	}),
@@ -85,6 +88,38 @@ async function fill(value: string) {
 		input.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 }
+
+it("keeps registration settings scoped to this project and the versioned save", async () => {
+	await render();
+	expect(container.textContent).not.toContain("Registration");
+	await render("example-app");
+	await click("Registration");
+	await act(async () =>
+		container
+			.querySelector<HTMLButtonElement>('[aria-label="Registration controls"]')!
+			.click(),
+	);
+	const select = container.querySelector("select")!;
+	await act(async () => {
+		select.value = "waitlist";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+	expect(container.textContent).toContain("Save or discard");
+	await click("Save changes");
+	expect(state.save).toHaveBeenCalledOnce();
+	const [path, options] = state.save.mock.calls[0]!;
+	expect(path).toBe("/api/admin/configuration?project=example-app");
+	expect(JSON.parse(options.body)).toMatchObject({
+		version: 0,
+		policy: {
+			registration: {
+				mode: "waitlist",
+				blockAliases: false,
+				blockDisposable: false,
+			},
+		},
+	});
+});
 
 /** @see ../auth-policy/route.ts */
 it("presents GitHub only where an operator can configure it", async () => {

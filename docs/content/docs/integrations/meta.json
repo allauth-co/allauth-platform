@@ -14,6 +14,7 @@
     "waku",
     "allauth-react-authentication",
     "allauth-device-accounts",
+    "allauth-registration",
     "allauth-js-sdk",
     "---Backend---",
     "allauth-server-sdk",

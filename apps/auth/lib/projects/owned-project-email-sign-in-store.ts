@@ -7,9 +7,13 @@ import {
 import type { Pool, PoolClient } from "pg";
 import * as z from "zod";
 import type { AuthPolicy } from "../auth-policy/policy";
-import type { OwnedProjectEmailAliases, ProjectEmailIdentity } from "./owned-project-email-aliases";
+import type {
+	OwnedProjectEmailAliases,
+	ProjectEmailIdentity,
+} from "./owned-project-email-aliases";
 import type { ProjectUser } from "./owned-project-engine-store";
 import { createProjectEngineStore } from "./owned-project-engine-store";
+import type { ProjectRegistration } from "./registration";
 
 const nativeIdAlphabet =
 	"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -88,6 +92,7 @@ function sameHash(left: string, right: string) {
 
 export function createProjectEmailSignInStore(options: {
 	database: Pool;
+	registration?: ProjectRegistration;
 	schemaName: string;
 	policy: AuthPolicy;
 	emailAliases?: OwnedProjectEmailAliases;
@@ -128,14 +133,26 @@ export function createProjectEmailSignInStore(options: {
 	const insertProof = `INSERT INTO "verification" (id, identifier, value, "expiresAt")
 		SELECT $3, $4, $5, statement_timestamp() + interval '5 minutes' FROM recipient WHERE eligible`;
 
-	async function issueMagic(proof: EmailProof) {
+	async function canCreate(
+		client: PoolClient,
+		request: Request,
+		email: string,
+	) {
+		if (!options.policy.signUpEnabled) return false;
+		if (!options.registration) return true;
+		return (
+			(await options.registration.reserve(client, request, email)) !== null
+		);
+	}
+
+	async function issueMagic(proof: EmailProof, request: Request) {
 		const token = randomText(magicAlphabet);
 		return store.transaction(async (client) => {
 			const result = await client.query(
 				`WITH recipient AS (${recipient}) ${insertProof}`,
 				[
 					proof.email,
-					options.policy.signUpEnabled,
+					await canCreate(client, request, proof.email),
 					randomUUID(),
 					`magic-link:${hash(token)}`,
 					JSON.stringify({
@@ -150,7 +167,7 @@ export function createProjectEmailSignInStore(options: {
 		});
 	}
 
-	async function issueOtp(identity: ProjectEmailIdentity) {
+	async function issueOtp(identity: ProjectEmailIdentity, request: Request) {
 		const identifier = otpIdentifier(identity.email);
 		const otp = String(randomInt(1_000_000)).padStart(6, "0");
 		return store.transaction(async (client) => {
@@ -162,7 +179,7 @@ export function createProjectEmailSignInStore(options: {
 				${insertProof}`,
 				[
 					identity.email,
-					options.policy.signUpEnabled,
+					await canCreate(client, request, identity.email),
 					randomUUID(),
 					identifier,
 					`${hash(otp)}:0`,
@@ -264,8 +281,17 @@ export function createProjectEmailSignInStore(options: {
 			return { status: "blocked" };
 		let created = false;
 		if (!user) {
-			if (!options.policy.signUpEnabled || options.emailAliases?.reserved(proof.email))
+			if (
+				!options.policy.signUpEnabled ||
+				options.emailAliases?.reserved(proof.email)
+			)
 				return { status: "signup-disabled" };
+			const complete = await options.registration?.reserve(
+				client,
+				request,
+				proof.email,
+			);
+			if (complete === null) return { status: "signup-disabled" };
 			const newId = randomText(nativeIdAlphabet);
 			const inserted = await client.query<{ id: string }>(
 				`INSERT INTO "user" (id,name,email,image,"emailVerified",role,banned,"twoFactorEnabled",
@@ -275,6 +301,7 @@ export function createProjectEmailSignInStore(options: {
 				[newId, proof.name ?? "", proof.email, proof.image ?? null],
 			);
 			created = inserted.rows.length === 1;
+			if (created) await complete?.(newId);
 			user = created
 				? await store.lockUser(client, newId)
 				: await lockUserByEmail(client, proof.email);

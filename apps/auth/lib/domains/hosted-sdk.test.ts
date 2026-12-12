@@ -272,6 +272,43 @@ describe("hosted SDK transport", () => {
 		expect(gateway.withPortalAuthEngine).not.toHaveBeenCalled();
 	});
 
+	it("confines registration posts, challenge tokens and terms cookies to the hosted realm", async () => {
+		verifiedFixture();
+		for (const path of ["registration/accept", "registration/request"]) {
+			expect((await GET(request(path))).status).toBe(404);
+			expect(
+				(await POST(request(path, "POST", { origin: frontendOrigin }))).status,
+			).toBe(403);
+		}
+		expect(gateway.dispatch).not.toHaveBeenCalled();
+		const cookie = `__Secure-allauth_project_${slug}.registration=proof; Path=/; HttpOnly; Secure`;
+		const headers = new Headers();
+		headers.append("set-cookie", cookie);
+		headers.append(
+			"set-cookie",
+			"allauth_project_other.registration=other; HttpOnly",
+		);
+		gateway.dispatch.mockResolvedValueOnce(
+			Response.json({ accepted: true }, { headers }),
+		);
+		const consent = await POST(
+			request("registration/accept", "POST", { origin }),
+		);
+		expect(consent.headers.getSetCookie()).toEqual([cookie]);
+		const waitlist = request("registration/request", "POST", {
+			origin,
+			body: { email: "new@example.com" },
+		});
+		waitlist.headers.set("x-allauth-challenge", "test-check");
+		gateway.dispatch.mockResolvedValueOnce(
+			Response.json({ received: true }, { status: 202 }),
+		);
+		expect((await POST(waitlist)).status).toBe(202);
+		const forwarded = gateway.dispatch.mock.calls[1]?.[0] as Request;
+		expect(forwarded.headers.get("x-allauth-challenge")).toBe("test-check");
+		expect(forwarded.url).toBe(origin + "/api/auth/registration/request");
+	});
+
 	it("allows the packed provider’s default Accept header on hosted config only", async () => {
 		verifiedFixture();
 		gateway.dispatch.mockResolvedValue(Response.json({ google: false }));

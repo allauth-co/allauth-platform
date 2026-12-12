@@ -104,6 +104,11 @@ async function configurationResponse(
 	const managed = await dependencies.capabilities?.(scope);
 	let stored: StoredAuthPolicy;
 	if (input) {
+		if (input.policy.registration && scope.type !== "project")
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Registration controls apply to application environments only.",
+			});
 		if (
 			input.policy.supportAccess &&
 			(scope.type !== "project" ||

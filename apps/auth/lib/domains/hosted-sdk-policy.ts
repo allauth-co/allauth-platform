@@ -393,6 +393,8 @@ const getEndpoints = new Set([
 const postEndpoints = new Set([
 	"sdk/device-accounts/switch",
 	"sdk/device-accounts/remove",
+	"registration/accept",
+	"registration/request",
 	"phone-number/status",
 	"phone-number/send-otp",
 	"phone-number/verify",

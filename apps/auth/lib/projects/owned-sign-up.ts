@@ -11,6 +11,7 @@ import { credentialRoute } from "./credential-realm";
 import type { OwnedProjectEmailAliases } from "./owned-project-email-aliases";
 import type { OwnedEmailCallbackPolicy } from "./owned-project-email-callback";
 import { createProjectEngineStore } from "./owned-project-engine-store";
+import type { ProjectRegistration } from "./registration";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
 import { projectOrigin } from "./validation";
 
@@ -65,6 +66,7 @@ export function scheduleOwnedSignUpVerification(
 
 export interface OwnedSignUpOptions {
 	database: Pool;
+	registration?: ProjectRegistration;
 	emailAliases?: OwnedProjectEmailAliases;
 	project: CredentialRealm;
 	baseURL: string;
@@ -347,6 +349,12 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 		const hashed = await clerkCompatiblePasswords.hash(input.password);
 		if (reserved) return json({ token: null, user });
 		const outcome = await store.transaction(async (client) => {
+			const complete = await options.registration?.reserve(
+				client,
+				request,
+				user.email,
+			);
+			if (complete === null) return "restricted";
 			const inserted = await client.query<{ id: string }>(
 				`INSERT INTO "user" (id,name,email,image,"emailVerified","createdAt","updatedAt",role,banned,
 					"twoFactorEnabled","isAnonymous","directoryManaged","directoryDisabled",username,"displayUsername")
@@ -372,6 +380,7 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 				}
 				return "duplicate";
 			}
+			await complete?.(user.id);
 			const accountId = randomId();
 			await client.query(
 				`INSERT INTO "account" (id,"accountId","providerId","userId",password,"createdAt","updatedAt")
@@ -395,6 +404,12 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 			});
 			return "created";
 		});
+		if (outcome === "restricted")
+			return failure(
+				403,
+				"REGISTRATION_RESTRICTED",
+				"This address cannot register. Check your invitation or request access.",
+			);
 		if (outcome === "username-taken")
 			return failure(
 				400,

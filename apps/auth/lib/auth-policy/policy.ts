@@ -1,6 +1,7 @@
 import * as z from "zod";
-import sessionLifetime from "./session-lifetime.json";
 import { defaultPasswordPolicy, passwordPolicySchema } from "./password";
+import { registrationPolicySchema } from "./registration";
+import sessionLifetime from "./session-lifetime.json";
 
 /** An opt-in callback is an exact SDK route, never an arbitrary redirect destination. */
 export const supportCallbackSchema = z
@@ -57,6 +58,7 @@ export const authPolicySchema = z
 	.object({
 		emailAndPasswordEnabled: z.boolean(),
 		signUpEnabled: z.boolean(),
+		registration: registrationPolicySchema.optional(),
 		requireEmailVerification: z.boolean(),
 		passwordPolicy: passwordPolicySchema.default(defaultPasswordPolicy),
 		sessionExpiresInSeconds: z
@@ -76,6 +78,9 @@ export const authPolicySchema = z
 			.optional(),
 	})
 	.strict()
+	.refine((value) => !value.registration || value.requireEmailVerification, {
+		message: "Registration controls require email verification.",
+	})
 	.refine(
 		(value) =>
 			value.mfaMode !== "required" ||
