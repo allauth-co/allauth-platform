@@ -48,3 +48,9 @@ For social sign-in, call `auth.signInWithPopup({ provider: "google", callbackURL
 Read memberships with `auth.organization.list()`, choose a membership using `auth.organization.setActive({ organizationId })` and check a scoped action using `auth.organization.hasPermission({ organizationId, permissions: { member: ["create"] } })`. A browser result can guide the interface. Verify the actor's permission again on your server.
 
 For an enabled customer billing integration, `await auth.billing.state({ organizationId })` reads subscription status. Omit the organisation for an individual account. Billing methods reject on failure. Create a checkout only after an authorised user explicitly selects a plan.
+
+## Organisation membership and access keys
+
+Use `client.organization.enrollment.discover()` to list offers for the signed-in user's verified email domain. Call `accept(organizationId)` for an invitation or `request(organizationId)` for a suggestion. Applicants may call `withdraw(organizationId)`. Reviewers with the required permissions can call `queue(organizationId, offset)` and `review(organizationId, requestId, "approve")` or choose `"reject"`. The server rechecks the domain and permissions at the time of the decision. The member-only `profile(organizationId)` method returns public metadata and assigned application role information.
+
+With machine access enabled, use `client.organization.accessKeys.list(organizationId)`, `create({ organizationId, name, audience, scopes })`, `rotate({ organizationId, id })` and `revoke(organizationId, id)`. Only create and rotate return the new key. Show it once to the authorised user and keep it out of logs and browser storage. API consumers use it on their server. Both sets of methods need the matching signed proxy.

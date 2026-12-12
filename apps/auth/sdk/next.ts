@@ -272,8 +272,12 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 		bytes: Uint8Array<ArrayBuffer>,
 		selectedCookies?: string,
 	) => {
+		const route =
+			endpoint === "organization/access-keys"
+				? "machines/organization-keys"
+				: "auth/" + endpoint;
 		const target = new URL(
-			`${remote.origin}/api/projects/${options.project}/auth/${endpoint}`,
+			`${remote.origin}/api/projects/${options.project}/${route}`,
 		);
 		// Sign and send the same query representation that Next ingress will verify.
 		target.search = canonicalProxySearch(target.searchParams);
@@ -390,6 +394,9 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 				(request.method === "POST" &&
 					(endpoint === "sign-in/sso" ||
 						endpoint === "organization/join-managed" ||
+						(endpoint === "organization/access-keys" &&
+							!new URL(request.url).search) ||
+						endpoint === "organization/enrollment" ||
 						endpoint === "registration/request" ||
 						endpoint === "registration/accept" ||
 						endpoint === "sdk/device-accounts/switch" ||

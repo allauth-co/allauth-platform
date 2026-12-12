@@ -37,6 +37,8 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 	it.each([
 		"sign-in/sso",
 		"organization/join-managed",
+		"organization/enrollment",
+		"organization/access-keys",
 		"registration/request",
 		"registration/accept",
 		"sdk/device-accounts/switch",
@@ -60,7 +62,9 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 		const result = await handler(incoming(path, "POST", "{}"), context(path));
 		expect(result.status).toBe(200);
 		expect(String(fetcher.mock.calls[0]![0])).toBe(
-			`https://allauth.co/api/projects/${project}/auth/${path}`,
+			path === "organization/access-keys"
+				? `https://allauth.co/api/projects/${project}/machines/organization-keys`
+				: `https://allauth.co/api/projects/${project}/auth/${path}`,
 		);
 		expect(
 			new Headers(fetcher.mock.calls[0]![1]?.headers).get(
@@ -68,15 +72,20 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 			),
 		).toMatch(/^[0-9a-f]{64}$/);
 	});
-	it("keeps server-only organisation credentials and write routes outside the browser", async () => {
+	it.each([
+		"managed-organizations",
+		"machines",
+		"machines/organization-keys",
+		"organization/access-keys?key=other",
+	])("keeps server-only routes and unexpected key queries outside the browser %s", async (target) => {
 		const handler = createAllAuthProxy({
 			project,
 			proxySecret: secret,
 			appOrigin: origin,
 		});
-		const path = "managed-organizations";
+		const path = target.split("?")[0]!;
 		expect(
-			(await handler(incoming(path, "POST", "{}"), context(path))).status,
+			(await handler(incoming(target, "POST", "{}"), context(path))).status,
 		).toBe(404);
 		expect(fetcher).not.toHaveBeenCalled();
 	});

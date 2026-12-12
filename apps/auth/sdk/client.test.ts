@@ -175,6 +175,49 @@ describe("first-party SDK client", () => {
 		expect(assign).toHaveBeenCalledExactlyOnceWith(url);
 	});
 
+	it("scopes domain enrollment and organization key operations to signed routes", async () => {
+		browser();
+		const calls: unknown[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			calls.push([
+				new URL(url).pathname,
+				init.method,
+				JSON.parse(String(init.body)),
+			]);
+			return Response.json({});
+		});
+		const { enrollment, accessKeys } = createAllAuthClient(
+			"/api/allauth",
+			vi.fn(),
+		).organization;
+		await enrollment.discover();
+		await enrollment.request("org");
+		await enrollment.review("org", "request", "reject");
+		await accessKeys.list("org");
+		await accessKeys.revoke("org", "credential");
+		const domain = "/api/allauth/organization/enrollment",
+			keys = "/api/allauth/organization/access-keys";
+		expect(calls).toEqual([
+			[domain, "POST", { action: "discover" }],
+			[domain, "POST", { action: "request", organizationId: "org" }],
+			[
+				domain,
+				"POST",
+				{
+					action: "review",
+					organizationId: "org",
+					requestId: "request",
+					decision: "reject",
+				},
+			],
+			[keys, "POST", { action: "list", organizationId: "org" }],
+			[
+				keys,
+				"POST",
+				{ action: "revoke", organizationId: "org", id: "credential" },
+			],
+		]);
+	});
 	it("joins an open managed organization without sending operator credentials", async () => {
 		browser();
 		const member = {
