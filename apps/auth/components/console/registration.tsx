@@ -27,6 +27,7 @@ const input = "w-full rounded-md border bg-background p-2 text-sm";
 /** New-user restrictions share the environment's versioned settings save. */
 export function RegistrationSettings({
 	project,
+	countryLookup,
 	value,
 	onChange,
 	busy,
@@ -36,6 +37,7 @@ export function RegistrationSettings({
 	verified,
 }: {
 	project: string;
+	countryLookup?: boolean;
 	value?: RegistrationPolicy;
 	onChange: (policy?: RegistrationPolicy) => void;
 	busy: boolean;
@@ -133,6 +135,49 @@ export function RegistrationSettings({
 							domain. Blocked domains include subdomains and take precedence
 							over invitations.
 						</p>
+						<div className="grid gap-3 sm:grid-cols-2">
+							{(["blockedNetworks", "blockedCountries"] as const).map((key) => (
+								<label key={key}>
+									{key === "blockedNetworks"
+										? "Blocked IP networks"
+										: "Blocked countries"}
+									<textarea
+										className={input}
+										rows={3}
+										spellCheck={false}
+										disabled={
+											key === "blockedCountries" &&
+											!countryLookup &&
+											!value.blockedCountries?.length
+										}
+										value={value[key]?.join("\n") ?? ""}
+										placeholder={
+											key === "blockedNetworks" ? "192.0.2.0/24" : "AU"
+										}
+										onChange={(event) =>
+											onChange({
+												...value,
+												[key]: event.target.value
+													? event.target.value.split("\n")
+													: [],
+											})
+										}
+									/>
+								</label>
+							))}
+						</div>
+						<p>
+							Enter one IPv4 or IPv6 network in CIDR notation or one two-letter
+							country code per line. These rules also apply to invitations and
+							waitlist requests. An unknown address or required country prevents
+							registration. Check trusted proxy settings first.
+						</p>
+						{!countryLookup && (
+							<p role="status">
+								Country lookup is unavailable. Configure a local City database
+								or clear existing country rules to allow registration.
+							</p>
+						)}
 						{(["blockAliases", "blockDisposable"] as const).map((option) => (
 							<label className="flex items-center gap-2" key={option}>
 								<input

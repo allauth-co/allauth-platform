@@ -4,8 +4,10 @@ import * as z from "zod";
 import type { RegistrationPolicy } from "../auth-policy/registration";
 import {
 	registrationAddressAllowed,
+	registrationCountryCode,
 	registrationEmail,
 } from "../auth-policy/registration";
+import { canonicalIP } from "../control/security-policy";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
 
 const age = 15 * 60;
@@ -25,6 +27,29 @@ const reply = (body: object, status: number, cookie?: string) =>
 		},
 	});
 
+/** Apply live registration rules to new accounts and promotion of a new sign-in address. */
+export async function permittedRegistrationLocation(
+	client: PoolClient,
+	policy: RegistrationPolicy,
+	ipAddress: string | null | undefined,
+	country?: (ip: string) => Promise<string | null>,
+) {
+	const { blockedNetworks, blockedCountries } = policy;
+	if (!blockedNetworks?.length && !blockedCountries?.length) return true;
+	const ip = canonicalIP(ipAddress);
+	if (!ip) return false;
+	if (blockedNetworks?.length) {
+		const check = await client.query<{ blocked: boolean }>(
+			"SELECT $1::inet <<= ANY($2::inet[]) AS blocked",
+			[ip, blockedNetworks],
+		);
+		if (check.rows[0]?.blocked !== false) return false;
+	}
+	if (!blockedCountries?.length) return true;
+	const code = registrationCountryCode.safeParse(await country?.(ip));
+	return code.success && !blockedCountries.includes(code.data);
+}
+
 /** Bind admission decisions to account insertion, including all provider callbacks. */
 export function createProjectRegistration(options: {
 	policy: RegistrationPolicy;
@@ -32,6 +57,8 @@ export function createProjectRegistration(options: {
 	prefix: string;
 	signingSecret: string;
 	secure: boolean;
+	trustedIP?: (request: Request) => string | null;
+	country?: (ip: string) => Promise<string | null>;
 }) {
 	const { policy, prefix, signingSecret, projectId, secure } = options;
 	const name = prefix + "registration";
@@ -91,12 +118,29 @@ export function createProjectRegistration(options: {
 		return result.rowCount === 1;
 	}
 
-	async function requestAccess(client: PoolClient, input: unknown) {
+	function permittedLocation(client: PoolClient, request?: Request) {
+		return permittedRegistrationLocation(
+			client,
+			policy,
+			request && options.trustedIP?.(request),
+			options.country,
+		);
+	}
+
+	async function requestAccess(
+		client: PoolClient,
+		input: unknown,
+		request?: Request,
+	) {
 		const result = join.safeParse(input);
 		if (!result.success || policy.mode !== "waitlist")
 			return reply({ message: "Supply a valid email address." }, 400);
 		const { email } = result.data;
-		if (registrationAddressAllowed(policy, email) && (await current(client))) {
+		if (
+			registrationAddressAllowed(policy, email) &&
+			(await permittedLocation(client, request)) &&
+			(await current(client))
+		) {
 			await client.query(
 				`INSERT INTO "allauthRegistration" AS r (id,email,status,"expiresAt")
 				 SELECT $1,$2,'waiting',now()+interval '90 days'
@@ -117,7 +161,11 @@ export function createProjectRegistration(options: {
 		address: string,
 	) {
 		const email = address.toLowerCase();
-		if (!registrationAddressAllowed(policy, email) || !(await current(client)))
+		if (
+			!registrationAddressAllowed(policy, email) ||
+			!(await permittedLocation(client, request)) ||
+			!(await current(client))
+		)
 			return null;
 		const accepted = readReceipt(request);
 		if (terms && !accepted) return null;

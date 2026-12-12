@@ -5,6 +5,10 @@ import {
 	isControlActivityMutation,
 } from "../control/analytics-activity";
 import {
+	analyticsHistoryQuery,
+	queryAnalyticsHistory,
+} from "../control/analytics-history";
+import {
 	AnalyticsQueryError,
 	analyticsEntitiesQuery,
 	analyticsQuery,
@@ -16,6 +20,7 @@ import type {
 	AnalyticsFilters,
 } from "../control/analytics-types";
 import { isPrimaryAuthenticationPath } from "../control/event-contract";
+import { queryRevenueHistory } from "../control/revenue-history";
 import { canonicalIP } from "../control/security-policy";
 import type { ControlDatabase, ControlPrincipal } from "../control/types";
 import type { CredentialRealm, ManagedRealm } from "./credential-realm";
@@ -32,6 +37,7 @@ import { admitOwnedProjectNativeRoute } from "./owned-project-native-admission";
 
 const summaryPath = "/control/analytics";
 const entitiesPath = "/control/analytics/entities";
+const historyPath = "/control/analytics/history";
 const publicMutations = new Set([
 	"/request-password-reset",
 	"/reset-password",
@@ -98,7 +104,7 @@ export function createOwnedProjectAnalytics(options: {
 	async function read(request: Request, path: string) {
 		if (
 			request.method !== "GET" ||
-			(path !== summaryPath && path !== entitiesPath)
+			(path !== summaryPath && path !== entitiesPath && path !== historyPath)
 		)
 			return;
 		const url = new URL(request.url);
@@ -128,8 +134,20 @@ export function createOwnedProjectAnalytics(options: {
 			if (limited) return limited;
 		}
 		const query = Object.fromEntries(url.searchParams);
+		if (
+			path === historyPath &&
+			url.searchParams.size !== Object.keys(query).length
+		)
+			return accountLinkJson(
+				{ message: "Supply each query parameter once." },
+				400,
+			);
 		const parsed = (
-			path === summaryPath ? analyticsQuery : analyticsEntitiesQuery
+			path === historyPath
+				? analyticsHistoryQuery
+				: path === summaryPath
+					? analyticsQuery
+					: analyticsEntitiesQuery
 		).safeParse(query);
 		if (!parsed.success)
 			return accountLinkJson(
@@ -161,6 +179,26 @@ export function createOwnedProjectAnalytics(options: {
 				await sql`SET LOCAL search_path TO ${sql.id(schema)}`.execute(
 					transaction,
 				);
+				if ("report" in filters) {
+					if (filters.report === "revenue") {
+						return accountLinkJson(
+							await queryRevenueHistory(
+								transaction,
+								workspace.project === platformCredentialRealm
+									? null
+									: workspace.project.id,
+								filters,
+							),
+						);
+					}
+					const history = await queryAnalyticsHistory(transaction, filters);
+					return history
+						? accountLinkJson(history)
+						: accountLinkJson(
+								{ message: "Activity history is unavailable for this user." },
+								404,
+							);
+				}
 				const result = hasCohort(filters)
 					? await queryControlAnalyticsEntities(transaction, filters)
 					: await queryControlAnalytics(transaction, filters);

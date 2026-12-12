@@ -69,7 +69,13 @@ async function setup() {
 			email: true,
 		}),
 	);
-	const capabilities = vi.fn(async () => ({ sms: false, challenge: false }));
+	const capabilities = vi.fn(
+		async (): Promise<{
+			sms: boolean;
+			challenge: boolean;
+			countryLookup?: boolean;
+		}> => ({ sms: false, challenge: false }),
+	);
 	const handler = configurationHandler({
 		capabilities,
 		origin,
@@ -128,6 +134,66 @@ describe("configuration console authority and admission", () => {
 	let state: Awaited<ReturnType<typeof setup>>;
 	beforeEach(async () => {
 		state = await setup();
+	});
+	it("requires a working local lookup for registration country rules and permits removal", async () => {
+		const registration = {
+			mode: "open",
+			allow: [],
+			deny: [],
+			blockAliases: false,
+			blockDisposable: false,
+			blockedCountries: ["AU"],
+		};
+		const send = () =>
+			state.request("PATCH", {
+				version: 0,
+				policy: { ...defaultAuthPolicy, registration },
+			});
+		await expect(send()).rejects.toMatchObject({ statusCode: 400 });
+		expect(state.update).not.toHaveBeenCalled();
+		state.capabilities.mockResolvedValueOnce({
+			sms: false,
+			challenge: false,
+			countryLookup: true,
+		});
+		expect((await send()).status).toBe(200);
+		registration.blockedCountries = [];
+		expect((await send()).status).toBe(200);
+	});
+	it("requires explicit empty lists to clear network and country restrictions in an older registration update", async () => {
+		const registration = {
+			mode: "open" as const,
+			allow: [],
+			deny: [],
+			blockAliases: false,
+			blockDisposable: false,
+		};
+		const restrictions = {
+			blockedCountries: ["AU"],
+			blockedNetworks: ["192.0.2.0/24"],
+		};
+		state.read.mockResolvedValue({
+			...defaultStoredAuthPolicy(),
+			policy: {
+				...defaultAuthPolicy,
+				registration: { ...registration, ...restrictions },
+			},
+		});
+		const send = (rules: object) =>
+			state.request("PATCH", {
+				version: 0,
+				policy: {
+					...defaultAuthPolicy,
+					registration: { ...registration, ...rules },
+				},
+			});
+		expect(await (await send({})).json()).toMatchObject({
+			policy: { registration: restrictions },
+		});
+		const cleared = { blockedCountries: [], blockedNetworks: [] };
+		expect(await (await send(cleared)).json()).toMatchObject({
+			policy: { registration: cleared },
+		});
 	});
 	/** @see ../../../../docs/content/docs/integrations/allauth-registration.mdx */
 	it("preserves registration rules on older settings writes and allows explicit removal", async () => {
@@ -192,6 +258,45 @@ describe("configuration console authority and admission", () => {
 		});
 		expect(state.update).toHaveBeenCalledOnce();
 	});
+	it("requires verified email delivery and preserves opted-in profile addresses on older writes", async () => {
+		const policy = {
+			...defaultAuthPolicy,
+			accountSecurity: { profileEmails: true },
+		};
+		const save = async (next: typeof defaultAuthPolicy) =>
+			(await (
+				await state.request("PATCH", { version: 0, policy: next })
+			).json()) as ReturnType<typeof defaultStoredAuthPolicy>;
+		const stored = await save(policy);
+		expect(stored.policy.accountSecurity?.profileEmails).toBe(true);
+		state.read.mockResolvedValue(stored);
+		expect(
+			(
+				await save({
+					...defaultAuthPolicy,
+					accountSecurity: { idleSeconds: 600 },
+				})
+			).policy.accountSecurity,
+		).toEqual({ idleSeconds: 600, profileEmails: true });
+		await expect(
+			save({ ...policy, requireEmailVerification: false }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		state.providers.mockReturnValue({
+			email: false,
+			google: true,
+			github: false,
+			microsoft: false,
+		});
+		await expect(save(policy)).rejects.toMatchObject({ statusCode: 400 });
+		expect(
+			(
+				await save({
+					...defaultAuthPolicy,
+					accountSecurity: { profileEmails: false },
+				})
+			).policy.accountSecurity?.profileEmails,
+		).toBe(false);
+	});
 	it("accepts bounded project account controls, preserves them on legacy updates and permits explicit removal", async () => {
 		const accountSecurity = {
 			passwordLockout: {
@@ -228,6 +333,34 @@ describe("configuration console authority and admission", () => {
 			).policy.accountSecurity,
 		).toEqual({});
 	});
+	it("preserves sign-in tasks across legacy updates and requires a project and verified email", async () => {
+		const sessionTasks = {
+			requireMfaEnrollment: true,
+			selectOrganization: true,
+		};
+		const save = (overrides: object) =>
+			state.request("PATCH", {
+				version: 0,
+				policy: { ...defaultAuthPolicy, ...overrides },
+			});
+		const stored = (await (await save({ sessionTasks })).json()) as ReturnType<
+			typeof defaultStoredAuthPolicy
+		>;
+		expect(stored.policy.sessionTasks).toEqual(sessionTasks);
+		state.read.mockResolvedValue(stored);
+		expect(await (await save({})).json()).toMatchObject({
+			policy: { sessionTasks },
+		});
+		await expect(
+			save({ requireEmailVerification: false }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		await expect(save({ sessionTasks: { skip: true } })).rejects.toThrow();
+		state.resolveScope.mockResolvedValue({ ...scope, type: "platform" });
+		await expect(save({ sessionTasks })).rejects.toMatchObject({
+			statusCode: 400,
+		});
+	});
+
 	it("rejects platform account controls, unsafe lockouts, impossible timeouts and unavailable verification", async () => {
 		const save = (accountSecurity: object) =>
 			state.request("PATCH", {

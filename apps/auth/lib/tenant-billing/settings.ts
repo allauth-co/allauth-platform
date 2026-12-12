@@ -80,6 +80,7 @@ export const secrets = z.strictObject({
 	dubToken: secret.optional(),
 });
 export const settingsPatch = z.strictObject({
+	revenueReporting: z.boolean().optional(),
 	version: z.number().int().min(0).max(2147483646),
 	settings: tenantSettings,
 	secrets: secrets.default({}),
@@ -99,6 +100,7 @@ export const initialSettings: Settings = {
 	dub: { enabled: false, event: "Sign up" },
 };
 export interface PublicSettings {
+	revenueEnabledAt?: string | null;
 	canManage: boolean;
 	version: number;
 	environment: "development" | "production";

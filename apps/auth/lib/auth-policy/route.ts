@@ -11,6 +11,7 @@ import { managedCapabilities } from "../features/runtime-status";
 import { httpError, isHttpError } from "../http-error";
 import { readOAuth } from "../managed/oauth-storage";
 import { platformServiceScope } from "../managed/storage";
+import { travelConfigured } from "../managed/travel";
 import { readProjectAppleProvider } from "../project-providers/apple";
 import { readProjectMicrosoftProvider } from "../project-providers/microsoft";
 import { googleProviderRepository } from "../project-providers/repository";
@@ -71,14 +72,17 @@ export async function authConfigurationRoute(
 					};
 				},
 				read: repository.read,
-				capabilities: (scope) =>
-					managedCapabilities(
+				capabilities: async (scope) => ({
+					...(await managedCapabilities(
 						database,
 						env,
 						scope.type === "platform"
 							? platformServiceScope
 							: { realmId: scope.id, workspaceId: scope.workspaceId! },
-					),
+					)),
+					countryLookup:
+						scope.type === "project" && (await travelConfigured(env)),
+				}),
 				update: (id, version, policy, actorId, scope) =>
 					repository.update(id, version, policy, actorId, scope.schemaName),
 				providers: async (scope) => {

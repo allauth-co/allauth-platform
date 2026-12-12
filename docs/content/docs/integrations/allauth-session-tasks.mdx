@@ -1,0 +1,97 @@
+---
+title: AllAuth sign-in tasks
+description: Require authenticator setup or organization selection before issuing a project session, and require a password reset for an individual user.
+---
+
+## Enable tasks for a project
+
+In **User & authentication → Account security → Sign-in tasks**, turn on one
+or both controls for a project environment. Both start off. Require verified
+email addresses first.
+
+- **Choose an organization** asks members to choose one of their current
+  organizations and sets the active organization for the new session. A person
+  with no memberships can still sign in and accept an invitation. Apps should
+  continue to check membership and permissions for each resource.
+- **Set up MFA at sign-in** asks people without a second factor to enroll an
+  authenticator app and save their backup codes. Accounts with a password
+  must confirm it to begin setup. Enrolled users keep their existing MFA
+  challenge. The separate **Required** MFA policy still rejects unenrolled
+  accounts. To enroll people gradually, enable the setup task while MFA
+  is optional.
+
+Use hosted sign-in or implement and test the task flow in your own app first.
+Existing SDK proxies may omit these routes. Turning on a task affects new
+sign-ins to verified accounts. Existing sessions continue until expiry or
+revocation. Anonymous guest sessions and platform accounts are unaffected.
+
+To use the management API, read `GET /api/admin/configuration?project=<slug>`
+as a workspace administrator. Include the following field in the complete
+policy sent with its current version in a same-origin `PATCH`. Omitting
+`sessionTasks` preserves existing settings. Sending `{}` for that field clears
+both controls.
+
+```json
+{
+  "sessionTasks": {
+    "requireMfaEnrollment": true,
+    "selectOrganization": true
+  }
+}
+```
+
+## Complete a pending sign-in
+
+After primary authentication and any existing second-factor challenge, a
+JSON sign-in can return HTTP 200 with `sessionTaskRedirect: true` and a
+`task` of `select-organization` or `enroll-mfa`. Browser callbacks can redirect
+directly to the next step. Hosted sign-in handles the steps automatically.
+
+A pending sign-in has a signed, HTTP-only cookie scoped to its project and
+bound to the sign-in origin. No session is issued until the last step succeeds.
+With only this cookie, `/get-session` returns `null` and authenticated APIs reject
+the request. Do not treat a successful HTTP status alone as proof of a session.
+
+Send same-origin JSON `POST` requests with cookies to the following paths under
+the project authentication base. A custom proxy must preserve the trusted
+origin and the project's response cookies. Never log setup keys, passwords,
+authenticator codes or backup codes.
+
+| Path | Request body | Successful result |
+| --- | --- | --- |
+| `/session-tasks/status` | `{}` or `{"offset":50}` | Current task, plus up to 50 `organizations` with `id`, `name` and a separate `hasMore` flag, or `passwordRequired` for enrollment |
+| `/session-tasks/select-organization` | `{"organizationId":"org-id"}` | Enrollment step if required, otherwise `session` and `user` |
+| `/session-tasks/start-mfa` | `{"password":"current-password"}` or `{}` for passwordless users | `method` of `totp`, `totpURI` and one-time `backupCodes` |
+| `/session-tasks/verify-mfa` | `{"code":"123456"}` | `session` and `user` after checking the six-digit code |
+| `/session-tasks/cancel` | `{}` | `cancelled: true` and the pending cookie expires |
+
+Organization selection comes first. The service rechecks membership before
+issuing the session. There is one pending sign-in per project account, with
+ten minutes to complete it and up to eight combined setup and verification
+attempts. If you receive `SESSION_TASK_EXPIRED`, restart sign-in. Audit events
+include `auth.session-task-required` and `auth.session-task-completed`.
+
+## Require a password reset
+
+Under **Users → Profile → Access management**, choose **Require password
+reset** and confirm. A verified workspace owner or administrator can also
+send a same-origin `POST` to
+`/api/projects/<slug>/auth/project-admin/require-password-reset` with
+`{"userId":"user-id"}` using their platform session.
+
+Check delivery and test **Forgot password** in the selected environment first.
+The service requires enabled password sign-in, configured email recovery with
+trusted callbacks, an active verified local account and a single password
+credential. Required MFA must already be enrolled. Ineligible requests return
+HTTP 409 with `RECOVERY_UNAVAILABLE` and leave the user's sessions intact.
+
+On success, the service returns `{"success":true}`, records
+`user.password-reset-required` and revokes sessions, pending sign-in proofs,
+OAuth tokens and old recovery links and codes. The action sends no email.
+Tell the user to choose **Forgot password** and request a new message. A
+sign-in can return HTTP 403 with `PASSWORD_RESET_REQUIRED` until the user
+chooses a different password through a verified reset link or email code.
+Keep the recovery method available throughout this process.
+
+Self-hosted administrators should apply `040-session-tasks.sql` and update
+all service replicas before enabling these controls or requiring a reset.

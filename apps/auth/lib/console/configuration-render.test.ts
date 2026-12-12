@@ -138,6 +138,8 @@ it("keeps account controls project-only and sends the selected policy with its v
 	await render("project-a");
 	await click("Account security");
 	for (const label of [
+		"Set up MFA at sign-in",
+		"Choose an organization",
 		"Lock repeated password failures",
 		"Verify unfamiliar devices",
 		"Idle timeout",
@@ -176,6 +178,7 @@ it("keeps account controls project-only and sends the selected policy with its v
 		version: 0,
 		policy: {
 			...defaultAuthPolicy,
+			sessionTasks: { requireMfaEnrollment: true, selectOrganization: true },
 			accountSecurity: {
 				passwordLockout: {
 					maxFailures: 5,

@@ -27,6 +27,7 @@ const consoleReads = new Set([
 	"/control/overview",
 	"/control/analytics",
 	"/control/analytics/entities",
+	"/control/analytics/history",
 	"/control/events",
 	"/control/logs",
 	"/control/logs/detail",

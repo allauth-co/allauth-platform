@@ -26,6 +26,7 @@ import type { ControlWebhookEnvelope } from "../control/webhooks";
 import { deliverPendingWebhooks } from "../control/webhooks";
 import { createAuthOptions } from "../legacy-auth-fixture";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { projectManagement } from "./management-plugin";
 import type { OwnedProjectAdminDeletionOptions } from "./owned-project-admin-deletion";
 import { createOwnedProjectAppleDeletion } from "./owned-project-apple-deletion";
@@ -301,15 +302,7 @@ describe.skipIf(!existsSync(fixturePath))(
 			const fixture: { container: string; DATABASE_URL: string } = JSON.parse(
 				readFileSync(fixturePath, "utf8"),
 			);
-			const url = new URL(fixture.DATABASE_URL);
-			if (
-				fixture.container !== "allauth-production-test-20261007" ||
-				url.hostname !== "127.0.0.1" ||
-				url.port !== "55445"
-			)
-				throw new Error(
-					"Project administrator erasure tests require isolated local PostgreSQL.",
-				);
+			const url = projectPostgresFixture(fixture);
 			administrator = new Pool({ connectionString: url.href, max: 1 });
 			await administrator.query(`CREATE DATABASE "${databaseName}"`);
 			created = true;

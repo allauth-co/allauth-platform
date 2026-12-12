@@ -50,6 +50,18 @@ export async function travelConfigured(env: AuthEnvironment) {
 	return Boolean(await cityDatabase(env));
 }
 
+/** Resolve only the network country from the operator's local database. */
+export async function registrationCountry(env: AuthEnvironment, ip: string) {
+	try {
+		const address = canonicalIP(ip);
+		if (!address) return null;
+		const city = await cityDatabase(env);
+		return city?.get(address)?.country?.iso_code ?? null;
+	} catch {
+		return null;
+	}
+}
+
 /** Discard precise positions, place names and low-confidence fixes before storage. */
 export function coarseLocation(value: unknown): Position | null {
 	const result = location.safeParse(value);
