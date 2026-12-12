@@ -5,7 +5,7 @@ description: Use the framework-independent client with a signed application prox
 
 Use AllAuth from browser JavaScript with a same-origin signed proxy. The package supplies ES modules and TypeScript declarations. It has no React dependency.
 
-Install the verified archive with `pnpm add ./allauth-js-1.1.0.tgz`. Mount the server SDK's `createAllAuthProxy` at `/api/allauth/*` or use the matching Next.js adapter. Keep the project proxy secret on your server.
+Install the verified archive with `pnpm add ./allauth-js-1.2.0.tgz`. Mount the server SDK's `createAllAuthProxy` at `/api/allauth/*` or use the matching Next.js adapter. Keep the project proxy secret on your server.
 
 ## Render a signed-in state
 
@@ -34,10 +34,17 @@ Create the client in the browser. Session subscribers share one request and refr
 ```ts
 const result = await auth.signIn.email({ email, password })
 if (result.error) showError(result.error.message)
-else if (!result.data?.twoFactorRedirect) await refreshAccount()
+else if (result.data?.sessionTaskRedirect) {
+  const pending = await auth.sessionTasks.status()
+  if (pending.error) showError(pending.error.message)
+  else if (pending.data) showSignInTask(pending.data)
+  else showSignInForm()
+} else if (!result.data?.twoFactorRedirect) {
+  await refreshAccount()
+}
 ```
 
-Submit a second factor with `auth.twoFactor.verifyTotp({ code })` or `auth.twoFactor.verifyBackupCode({ code })`. Confirm an active session before displaying account data. Enforce access separately on the server.
+Submit a second factor with `auth.twoFactor.verifyTotp({ code })` or `auth.twoFactor.verifyBackupCode({ code })`. After each factor or task, check for another pending task. Confirm an active session before displaying account data. Enforce access separately on the server.
 
 Use `auth.emailOtp.sendVerificationOtp({ email, type: "sign-in" })` followed by `auth.signIn.emailOtp({ email, otp })` for email codes. For an enabled phone provider use `auth.phone.status()`, `auth.phone.sendCode({ phone, purpose: "sign-in" })` and `auth.signIn.phone({ id, code })`. A protected SMS send or registration needs a fresh challenge in the request's `x-allauth-challenge` header. Enrolment requires a recent eligible account session.
 
