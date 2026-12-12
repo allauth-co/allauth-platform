@@ -76,12 +76,12 @@ The signature is the lowercase hexadecimal HMAC-SHA256 under the project proxy s
 
 Every action needs the exact `organizationId`. Owners can perform each action. Delegates must hold the listed `apiKey` permissions in a single organization role. The built-in administrator role has no default key-management permission.
 
-| Action | Additional fields | Required permissions |
-| --- | --- | --- |
-| `list` | None | `read` |
-| `create` | `name`, `audience`, `scopes`, optional `expiresInDays` | `create` |
-| `rotate` | Key `id`, optional `expiresInDays` | `create` and `delete` |
-| `revoke` | Key `id` | `delete` |
+| Action   | Additional fields                                      | Required permissions  |
+| -------- | ------------------------------------------------------ | --------------------- |
+| `list`   | None                                                   | `read`                |
+| `create` | `name`, `audience`, `scopes`, optional `expiresInDays` | `create`              |
+| `rotate` | Key `id`, optional `expiresInDays`                     | `create` and `delete` |
+| `revoke` | Key `id`                                               | `delete`              |
 
 Creation and rotation return `credential` metadata and a one-time `key`. A key belongs to the organization, so changes to the creator's role affect future management requests while the issued key remains valid until expiry, rotation, revocation or deletion of the organization or audience.
 
@@ -100,12 +100,70 @@ if (identity.kind !== "organization") throw new Error("Organization key required
 
 Run migration `034-machine-identities.sql` through the normal project migration process before enabling the feature. The following storage ceilings apply to hosted and self-hosted projects and work independently of billing. For the self-hosted Compose deployment, set these values in `.env.self-host` and recreate the auth service. Set a limit to zero to block new records of that type. Lowering a limit preserves existing credentials.
 
-| Setting | Default | Maximum |
-| --- | ---: | ---: |
-| `ALLAUTH_MACHINES_PER_PROJECT` | 50 | 200 |
-| `ALLAUTH_KEYS_PER_ORGANIZATION` | 20 | 200 |
-| `ALLAUTH_TOKENS_PER_MACHINE` | 1,000 | 10,000 |
+| Setting                         | Default | Maximum |
+| ------------------------------- | ------: | ------: |
+| `ALLAUTH_MACHINES_PER_PROJECT`  |      50 |     200 |
+| `ALLAUTH_KEYS_PER_ORGANIZATION` |      20 |     200 |
+| `ALLAUTH_TOKENS_PER_MACHINE`    |   1,000 |  10,000 |
 
 The server endpoint shares a per-project rate limit of 1,200 requests per minute with an initial burst of 120. Organization key management allows 30 requests per minute per project user. Treat authentication failures as access denied. Back off on HTTP 429. Never cache successful authorization across requests if you need immediate revocation.
 
 The console reads `GET /api/admin/projects/{slug}/machines` and posts the actions `enable`, `create`, `grant`, `withdraw`, `rotate`, `revoke` and `disable` to the same URL. Writes require a same-origin console session. Rotation checks the displayed machine version, and disabling requires explicit confirmation. Keep the machine access check independent of [managed organization membership](./allauth-managed-organizations).
+
+## Issue short-lived signed machine tokens
+
+Opaque tokens are the default. After applying migration 050 in all project
+schemas, open **Machine identities** and expand **Signed machine tokens**.
+Choose **Enable signed tokens** only if receivers can tolerate up to 60 seconds
+of revocation delay. Copy the displayed issuer and public key set URL into
+the receiver configuration. Use trusted configuration for the expected
+machine IDs, exact issuer and scopes.
+
+Use the server-side HTTP helper above for this optional format. The existing
+SDK machine methods use opaque tokens.
+
+```ts
+const signed = await machineRequest(endpoint, callerKey, {
+  action: "issueJwt",
+  audience: reportsMachineId,
+  scopes: ["reports:read"],
+  expiresInSeconds: 60,
+})
+```
+
+Signed and opaque tokens use the same active grants, quotas and machine key
+expiry limits. The response contains the same fields. The signed token uses
+a dedicated key for this project. Each receiver must verify the signature,
+type, algorithm, exact audience, issuer, caller, required scope and lifetime.
+For example, load the pinned endpoint with the server-side `jose` package.
+
+```ts
+import { createRemoteJWKSet, jwtVerify } from "jose"
+
+const keys = createRemoteJWKSet(new URL(configuredMachineIssuer + "/jwks"))
+const { payload } = await jwtVerify(receivedToken, keys, {
+  issuer: configuredMachineIssuer,
+  audience: reportsMachineId,
+  subject: expectedCallerId,
+  algorithms: ["ES256"],
+  typ: "allauth-machine+jwt",
+  maxTokenAge: 60,
+  requiredClaims: ["iat", "exp", "jti", "scope"],
+})
+if (typeof payload.scope !== "string" ||
+    !payload.scope.split(" ").includes("reports:read")) {
+  throw new Error("Missing permission")
+}
+```
+
+For current revocation status use `action: "verifyJwt"` with the receiver's
+machine key, the signed bearer and required scopes on every operation.
+Revocation, grant withdrawal and credential changes stop online verification
+immediately. Offline checks with cached keys may continue until token expiry.
+Rotating or disabling the signing key retires its public key immediately.
+Refresh the receiver's trusted keys after rotation. Opaque tokens keep working
+across signing-key changes. Never accept a machine JWT as a user identity.
+
+The administration action `signingKey` requires `confirm: true`, `enabled` and
+the current `kid` (null for initial activation). A stale key ID returns 409.
+Before a rollback, disable signing and wait at least 60 seconds.

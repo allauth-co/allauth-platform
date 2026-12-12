@@ -15,6 +15,7 @@ type Machine = {
 	organizationScopes: string[];
 };
 type MachineState = {
+	signer?: { issuer: string; kid: string | null } | null;
 	enabled: boolean;
 	machines: Machine[];
 	grants: { machineId: string; audience: string; scopes: string[] }[];
@@ -101,7 +102,7 @@ export function Machines({ project }: { project: string }) {
 			await change(
 				body,
 				grant
-					? "Replacing this grant immediately revokes tokens between these machines. Continue?"
+					? "Replacing this grant stops online verification. Offline tokens can work until expiry. Continue?"
 					: undefined,
 			)
 		)
@@ -150,6 +151,81 @@ export function Machines({ project }: { project: string }) {
 									{data.limits.tokensPerMachine} live tokens per machine ·{" "}
 									{data.limits.perOrganization} keys per organization
 								</p>
+								{data.signer && (
+									<details className="space-y-3 rounded-md border p-4 text-sm">
+										<summary className="cursor-pointer font-medium">
+											Signed machine tokens ·{" "}
+											{data.signer.kid ? "Enabled" : "Off"}
+										</summary>
+										<p>
+											Allow services to verify JWTs locally for up to 60
+											seconds. Offline verifiers can accept revoked tokens until
+											expiry. Keep using opaque tokens for immediate revocation.
+										</p>
+										<dl className="space-y-2 break-all">
+											<dt className="font-medium">Issuer</dt>
+											<dd>
+												<code>{data.signer.issuer}</code>
+											</dd>
+											<dt className="font-medium">Public key set</dt>
+											<dd>
+												<code>{data.signer.issuer}/jwks</code>
+											</dd>
+											{data.signer.kid && (
+												<>
+													<dt className="font-medium">Key ID</dt>
+													<dd>
+														<code>{data.signer.kid}</code>
+													</dd>
+												</>
+											)}
+										</dl>
+										<div className="flex flex-wrap gap-2">
+											<Button
+												type="button"
+												variant="outline"
+												disabled={busy || !!key}
+												onClick={() =>
+													void change(
+														{
+															action: "signingKey",
+															kid: data.signer?.kid,
+															enabled: true,
+															confirm: true,
+														},
+														data.signer?.kid
+															? "Rotate the signing key and retire the previous public key now?"
+															: "Allow registered machines to request signed tokens for their existing grants?",
+													)
+												}
+											>
+												{data.signer.kid
+													? "Rotate signing key"
+													: "Enable signed tokens"}
+											</Button>
+											{data.signer.kid && (
+												<Button
+													type="button"
+													variant="outline"
+													disabled={busy || !!key}
+													onClick={() =>
+														void change(
+															{
+																action: "signingKey",
+																kid: data.signer?.kid,
+																enabled: false,
+																confirm: true,
+															},
+															"Stop signing machine tokens and retire the public key?",
+														)
+													}
+												>
+													Disable signing
+												</Button>
+											)}
+										</div>
+									</details>
+								)}
 								{key && (
 									<div
 										className="space-y-2 rounded-md border p-4"
@@ -260,7 +336,7 @@ export function Machines({ project }: { project: string }) {
 														},
 														"Replace the key for " +
 															machine.name +
-															" with a 90-day key and invalidate all incoming and outgoing tokens immediately?",
+															" with a 90-day key and stop online token verification? Offline tokens can work until expiry.",
 													)
 												}
 											>

@@ -27,6 +27,12 @@ const audience = id;
 
 export const adminInput = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("enable") }),
+	z.strictObject({
+		action: z.literal("signingKey"),
+		kid: id.nullable(),
+		enabled: z.boolean(),
+		confirm: z.literal(true),
+	}),
 	z.strictObject({ action: z.literal("disable"), confirm: z.literal(true) }),
 	z.strictObject({
 		action: z.literal("create"),
@@ -50,6 +56,13 @@ export const adminInput = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("withdraw"), machineId: id, audience }),
 ]);
 export const machineInput = z.discriminatedUnion("action", [
+	z.strictObject({
+		action: z.literal("issueJwt"),
+		audience,
+		scopes,
+		expiresInSeconds: z.number().int().min(1).max(60).default(60),
+	}),
+	z.strictObject({ action: z.literal("verifyJwt"), scopes }),
 	z.strictObject({
 		action: z.literal("issue"),
 		audience,
@@ -121,14 +134,20 @@ export function machineAuthorization(
 	const key = headers.get("allauth-machine-key") ?? "";
 	const authorization = headers.get("authorization");
 	if (!/^aamk_[A-Za-z0-9_-]{43}$/.test(key)) throw httpError("UNAUTHORIZED");
-	if (input.action === "issue" || input.action === "revoke") {
+	if (
+		input.action === "issue" ||
+		input.action === "issueJwt" ||
+		input.action === "revoke"
+	) {
 		if (authorization !== null) throw httpError("UNAUTHORIZED");
 		return { key, bearer: "" };
 	}
 	const pattern =
-		input.action === "verify"
-			? /^Bearer (aamt_[A-Za-z0-9_-]{43})$/
-			: /^Bearer (aaok_[A-Za-z0-9_-]{43})$/;
+		input.action === "verifyJwt"
+			? /^Bearer ([A-Za-z0-9_-]{1,256}\.[A-Za-z0-9_-]{1,3200}\.[A-Za-z0-9_-]{86})$/
+			: input.action === "verify"
+				? /^Bearer (aamt_[A-Za-z0-9_-]{43})$/
+				: /^Bearer (aaok_[A-Za-z0-9_-]{43})$/;
 	const bearer = pattern.exec(authorization ?? "")?.[1];
 	if (!bearer) throw httpError("UNAUTHORIZED");
 	return { key, bearer };

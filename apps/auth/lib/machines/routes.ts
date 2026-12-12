@@ -16,6 +16,7 @@ import {
 	machineLimits,
 	organizationInput,
 } from "./policy";
+import { machineSigning } from "./signing";
 import { machineStore } from "./store";
 
 function humanRequest(request: Request) {
@@ -52,6 +53,7 @@ export function machineAdministration(request: Request, slug: string) {
 				db,
 				project.schemaName,
 				machineLimits(env),
+				machineSigning(env, project),
 			);
 			if (!input) return json(await repository.list());
 			const result = await repository.administer(input);
@@ -93,10 +95,12 @@ export function machineRequest(request: Request, slug: string) {
 			throw httpError("TOO_MANY_REQUESTS");
 		return workspaceTransaction(env, async (db) =>
 			json(
-				await machineStore(db, project.schemaName, machineLimits(env)).operate(
-					input,
-					credentials,
-				),
+				await machineStore(
+					db,
+					project.schemaName,
+					machineLimits(env),
+					machineSigning(env, project),
+				).operate(input, credentials),
 			),
 		);
 	});
@@ -150,5 +154,18 @@ export function organizationKeyRequest(request: Request, slug: string) {
 				).organization(input, principal),
 			),
 		);
+	});
+}
+
+/** Publish just the current machine verification key for the exact project. */
+export function machineVerificationKeys(slug: string, projectId: string) {
+	return apiResponse(async () => {
+		const env = await getAuthEnvironment();
+		const project = await getProject(slug, env);
+		if (project.id !== projectId) throw httpError("NOT_FOUND");
+		return workspaceTransaction(env, async (db) => {
+			const key = await machineSigning(env, project).current(db);
+			return json({ keys: key ? [key] : [] });
+		});
 	});
 }
