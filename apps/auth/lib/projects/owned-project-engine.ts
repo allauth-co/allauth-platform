@@ -3969,6 +3969,7 @@ export function createOwnedProjectEngine(
 						analytics.session(session, 4, organizationId, true)
 				: undefined,
 		membershipLimit: options.organization?.membershipLimit,
+		denyEnrollment: security.denyProvisioning,
 		invitationEmail: options.organization?.invitationEmail,
 		async renewInvitationSession(request, client, principal) {
 			const headers = new Headers();

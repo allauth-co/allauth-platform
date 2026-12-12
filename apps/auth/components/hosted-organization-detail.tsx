@@ -13,6 +13,7 @@ import {
 	useAccountBasePath,
 	useHostedOrganizationClient,
 } from "./hosted-organization-client";
+import { OrganizationReviews } from "./hosted-organization-enrollment";
 import { useHostedOrganizationPermission } from "./hosted-organization-management";
 import { HostedOrganizationPeople } from "./hosted-organization-people";
 import { HostedOrganizationRoles } from "./hosted-organization-roles";
@@ -183,6 +184,16 @@ function OrganizationDetail({
 						Checking role access…
 					</p>
 				))}
+			{selectedView === "people" &&
+				basePath !== "/api/auth" &&
+				session.data?.user.emailVerified && (
+					<OrganizationReviews
+						key={organization.data.id}
+						client={client}
+						userId={userId}
+						organizationId={organization.data.id}
+					/>
+				)}
 			{selectedView === "people" && (
 				<HostedOrganizationPeople
 					key={organization.data.id}

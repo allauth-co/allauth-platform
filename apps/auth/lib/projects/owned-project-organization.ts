@@ -8,6 +8,8 @@ import {
 } from "../control/analytics-activity";
 import { mutationEventType } from "../control/event-contract";
 import type { ControlEventInput } from "../control/types";
+import { handleEnrollment } from "../organization-enrollment/enrollment";
+import { hasApplicationPermission } from "../organization-enrollment/store";
 import type { ProjectSession, ProjectUser } from "./owned-project-engine-store";
 import { createProjectEngineStore } from "./owned-project-engine-store";
 import {
@@ -71,6 +73,12 @@ export interface OwnedProjectOrganizationOptions {
 	): Pick<ControlEventInput, "ipAddress" | "userAgent">;
 	/** Null represents the unlimited workspace entitlement. Omission retains the native default. */
 	membershipLimit?(client: PoolClient): Promise<number | null>;
+	/** Recheck current project restrictions before accepting or reviewing a request. */
+	denyEnrollment?(
+		client: PoolClient,
+		request: Request,
+		email: string,
+	): Promise<boolean>;
 	/** Deliver after the invitation transaction commits. A resend reuses the pending row. */
 	invitationEmail?: OwnedProjectInvitationEmail;
 	collectActivity?(
@@ -152,6 +160,7 @@ const routeMethods = {
 	"/organization/invite-member": "POST",
 	"/organization/cancel-invitation": "POST",
 	"/organization/join-managed": "POST",
+	"/organization/enrollment": "POST",
 } as const;
 
 type RoutePath = keyof typeof routeMethods;
@@ -275,6 +284,8 @@ async function nativeManagedActionTarget(
 }
 
 async function checkPermission(
+	client: PoolClient,
+	project: boolean,
 	realm: RealmOrganizations,
 	input: unknown,
 	principal: OrganizationSession,
@@ -295,6 +306,20 @@ async function checkPermission(
 	if (!roles) return invalidPermissions();
 	const permissions =
 		"permissions" in body.data ? body.data.permissions : undefined;
+	if (
+		project &&
+		permissions &&
+		Object.keys(permissions).some((resource) => resource.startsWith("app."))
+	)
+		return json({
+			error: null,
+			success: await hasApplicationPermission(
+				client,
+				organizationId,
+				member.id,
+				permissions,
+			),
+		});
 	return json({
 		error: null,
 		success: hasOrganizationPermission(roles, member.role, permissions),
@@ -590,6 +615,7 @@ export function createOwnedProjectOrganizationHttp(
 					isOrganizationRoleRoute(path) ||
 					isOrganizationTeamRoute(path) ||
 					path === "/organization/accept-invitation" ||
+					path === "/organization/enrollment" ||
 					path === "/organization/join-managed")
 					? <T>(work: (client: PoolClient) => Promise<T>) =>
 							retryProjectOrganizationTransaction(() => store.transaction(work))
@@ -669,6 +695,8 @@ export function createOwnedProjectOrganizationHttp(
 					);
 
 				switch (path) {
+					case "/organization/enrollment":
+						return handleEnrollment(client, principal, input, request, options);
 					case "/organization/join-managed": {
 						const body = z
 							.strictObject({ organizationId: requiredField })
@@ -722,7 +750,13 @@ export function createOwnedProjectOrganizationHttp(
 						return json({ member });
 					}
 					case "/organization/has-permission":
-						return checkPermission(realm, input, principal);
+						return checkPermission(
+							client,
+							options.project.schemaName !== "public",
+							realm,
+							input,
+							principal,
+						);
 					case "/organization/invite-member":
 						return issueInvitation(realm, input, principal);
 					case "/organization/cancel-invitation":

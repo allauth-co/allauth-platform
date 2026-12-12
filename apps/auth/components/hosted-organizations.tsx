@@ -3,15 +3,16 @@
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { authError } from "@/sdk/helpers";
+import { useId, useRef, useState } from "react";
 import type { AllAuthClient } from "@/sdk/client";
+import { authError } from "@/sdk/helpers";
 import {
 	hostedUserInvitationsKey,
 	respondToHostedInvitation,
 	selectHostedOrganization,
 } from "./hosted-organization-client";
+import { OrganizationOffers } from "./hosted-organization-enrollment";
 import { AppSelect, AppSelectOption } from "./ui/app-select";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -290,6 +291,12 @@ export function HostedOrganizationSettings({
 					)}
 				</CardContent>
 			</Card>
+			{verified && session.data && (
+				<OrganizationOffers
+					sessionId={session.data.session.id}
+					refresh={organizations.refetch}
+				/>
+			)}
 			<Card>
 				<CardHeader>
 					<CardTitle>Your invitations</CardTitle>

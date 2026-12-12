@@ -406,6 +406,7 @@ const postEndpoints = new Set([
 	"sdk/tenant-billing",
 	"get-session",
 	"organization/create",
+	"organization/enrollment",
 	"organization/set-active",
 	"organization/check-slug",
 	"organization/has-permission",
