@@ -29,6 +29,7 @@
     "allauth-agent-tasks",
     "allauth-invitation-import",
     "allauth-commercial-plans",
+    "allauth-authentication-analytics",
     "allauth-tenant-billing",
     "hono",
     "fastify",

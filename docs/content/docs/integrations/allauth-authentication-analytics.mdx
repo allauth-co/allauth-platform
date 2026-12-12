@@ -1,0 +1,33 @@
+---
+title: AllAuth retention and user activity
+description: Read weekly retention cohorts and inspect daily authentication activity for one account.
+---
+
+## Choose an environment
+
+Open the application environment as a workspace owner, workspace administrator or platform administrator. The overview reports on that environment alone. Platform administration has its own separate data and requires a platform administrator.
+
+A completed sign-in, valid session check or successful authenticated action can mark an account active on a UTC day. Repeated checks on the same day count once. Organization activity requires an authorized member acting in that organization. AllAuth excludes guests, impersonation and administrative requests. This data does not establish product usage, customer churn or revenue.
+
+## Compare retention by creation week
+
+In **Overview**, select **Users** or **Organizations**, set the date range and choose an end date. Scroll to the retention table. Its rows always start on Monday UTC and end on Sunday, clipped at the edges of your selection. The interval selector affects the trend chart only.
+
+Each row groups everyone created during those dates, including inactive and subsequently deleted identities. Each cell shows the percentage and count of that group with activity in a particular week after their own creation date. The creation date is day zero.
+
+| Column | Days after creation |
+| --- | --- |
+| Week 1 | 1–7 |
+| Week 2 | 8–14 |
+| Week 4 | 22–28 |
+| Week 8 | 50–56 |
+
+For example, an account created on a Friday and active the next Monday counts toward Week 1. If 15 of 20 new accounts returned during their first week, the cell shows **75% (15)**. Activity in Week 1 is independent of later weeks. The **Retained** trend above the table compares adjacent periods of equal length across all active identities.
+
+The cutoff is the earlier of yesterday UTC and your selected end date. **Pending** means the latest creation date in the row has yet to finish the full observation window. To see Week 8, choose a long enough range, such as 90 days. **Unknown** means collection did not cover the full creation period. A dash means there were no new identities. **0%** means the entire observation window elapsed without activity from that group.
+
+## Read a user’s activity calendar
+
+Open **Users**, choose a non-guest account and select **Activity**. Change the range or ending date to inspect earlier dates. Select a day or move with the arrow keys to see which of the three activity sources were recorded. A filled dot indicates activity. An asterisk marks a partial day or today, a question mark identifies unavailable history and a dash marks a date before account creation.
+
+The active-day total includes only complete UTC days for this account. A partially recorded day can still show observed sources. Daily activity records survive audit log expiration. The separate event search below the calendar only searches retained audit events.
