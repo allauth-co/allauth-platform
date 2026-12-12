@@ -13,12 +13,14 @@ import type {
 	ProjectSession,
 	ProjectUser,
 } from "./owned-project-engine-store";
+import { resumeAuthAttempt } from "./owned-project-engine-store";
 
 const lifetime = 600;
 const digest = (value: string) =>
 	createHash("sha256").update(value).digest("hex");
 type Store = ReturnType<typeof createProjectEngineStore>;
 interface Task {
+	authAttemptId?: string | null;
 	digest: string;
 	userId: string;
 	origin: string;
@@ -274,6 +276,7 @@ export function createProjectSessionTasks(options: {
 				[key, user.id, caller],
 			);
 			if (!task) return expired();
+			await resumeAuthAttempt(client, task.authAttemptId);
 			const clear = async () => {
 				await client.query('DELETE FROM "allauthSessionTask" WHERE digest=$1', [
 					key,

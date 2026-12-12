@@ -15,7 +15,10 @@ import type { LegacyMfaKeys } from "./legacy-mfa-record";
 import { openLegacyMfaRecord } from "./legacy-mfa-record";
 import { readLegacySessionCookie } from "./legacy-session-cookie";
 import { verifyOwnedMfaTotp } from "./owned-mfa-enrollment-totp";
-import { createProjectEngineStore } from "./owned-project-engine-store";
+import {
+	createProjectEngineStore,
+	resumeAuthAttempt,
+} from "./owned-project-engine-store";
 import { consumeProjectRecoveryCode } from "./recovery-code-store";
 import { checkedProjectSchema } from "./validation";
 
@@ -162,7 +165,7 @@ export function createOwnedPendingMfa(options: {
 		const identifier = `2fa-${randomBytes(15).toString("base64url")}`;
 		await client.query(
 			`INSERT INTO "${schema}"."verification" (id, identifier, value, "expiresAt")
-			VALUES ($1, $2, $3, statement_timestamp() + $6::int * interval '1 second'),
+			VALUES (COALESCE(NULLIF(current_setting('allauth.auth_attempt_id',true),''), $1), $2, $3, statement_timestamp() + $6::int * interval '1 second'),
 			       ($4, $5, '0', statement_timestamp() + $6::int * interval '1 second')`,
 			[
 				randomUUID(),
@@ -393,9 +396,14 @@ export function createOwnedPendingMfa(options: {
 						[String(count + 1), counter.id],
 					);
 					await recordFactorFailure(client, enrolled.id);
-					return rejected(
-						input.method === "totp" ? "invalidTotp" : "invalidBackup",
-					);
+					// Associate a retry only after verifying the signed browser
+					// binding and locking a live challenge and matching owner.
+					return {
+						...rejected(
+							input.method === "totp" ? "invalidTotp" : "invalidBackup",
+						),
+						attemptId: challenge.id,
+					};
 				}
 
 				const verifyOnly = input.method === "backup" && input.disableSession;
@@ -412,6 +420,9 @@ export function createOwnedPendingMfa(options: {
 				const dontRememberMe = Boolean(
 					readLegacySessionCookie(headers, rememberCookie, signingSecret),
 				);
+				// Only the random row ID is shared. The cookie credential (identifier)
+				// never enters the audit log. Older non-UUID records remain valid.
+				await resumeAuthAttempt(client, challenge.id);
 				const session = await completeVerified(client, {
 					userId,
 					dontRememberMe,

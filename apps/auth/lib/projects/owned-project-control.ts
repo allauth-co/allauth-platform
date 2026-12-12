@@ -2,6 +2,7 @@ import { CompiledQuery, Kysely, PostgresDialect, sql } from "kysely";
 import type { Pool } from "pg";
 import * as z from "zod";
 import { rolesInclude } from "../configuration";
+import { attemptQuery, queryAuthAttempts } from "../control/attempt-queries";
 import { deliveryQuery, queryDeliveries } from "../control/delivery-queries";
 import { controlEventAttributes } from "../control/event-metadata";
 import {
@@ -50,6 +51,7 @@ const queries = {
 	"/control/logs": controlLogsQuery,
 	"/control/logs/detail": controlLogDetailQuery,
 	"/control/logs/delivery": deliveryQuery,
+	"/control/logs/attempts": attemptQuery,
 };
 type ControlPath = keyof typeof queries;
 const revokePath = "/control/revoke-session";
@@ -336,6 +338,13 @@ export function createOwnedProjectControl(options: {
 				const retention = policy
 					? securityPolicySchema.parse(policy.policy).logRetentionDays
 					: defaultSecurityPolicy.logRetentionDays;
+				if (path === "/control/logs/attempts") {
+					if (!workspacePrincipal || !parsed || !("kind" in parsed.data))
+						return forbidden();
+					return accountLinkJson(
+						await queryAuthAttempts(transaction, parsed.data, retention),
+					);
+				}
 				if (path === "/control/logs/delivery") {
 					if (!workspacePrincipal || !parsed || !("channel" in parsed.data))
 						return forbidden();

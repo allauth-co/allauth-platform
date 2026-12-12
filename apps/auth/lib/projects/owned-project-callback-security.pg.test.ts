@@ -174,6 +174,8 @@ describe.skipIf(!existsSync(fixturePath))(
 						"005-free-plugins",
 						"006-analytics",
 						"016-invitation-import-provenance",
+						"040-session-tasks",
+						"049-authentication-attempts",
 					])
 						await connection.query(
 							readFileSync(
@@ -1816,6 +1818,19 @@ describe.skipIf(!existsSync(fixturePath))(
 				expect(await exercise(candidate.dispatch, "owned")).toEqual(
 					standardized,
 				);
+				const groups = await database.query(
+					`SELECT count(*)::int AS steps,array_agg(type ORDER BY type) AS types
+					FROM ${scope}."allauthEvent"
+					WHERE "authAttemptId" IS NOT NULL AND type IN ('auth.sign-in','security.sign-in-failed')
+					AND "userAgent"=$1 AND outcome='failure' GROUP BY "authAttemptId"`,
+					[userAgent],
+				);
+				expect(groups.rows.length).toBeGreaterThan(0);
+				for (const row of groups.rows)
+					expect(row.types).toEqual([
+						"auth.sign-in",
+						"security.sign-in-failed",
+					]);
 				expect(new Set(observedRequests)).toEqual(
 					new Set([discovery, brokerDiscovery]),
 				);

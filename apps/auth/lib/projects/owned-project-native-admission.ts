@@ -32,6 +32,7 @@ const consoleReads = new Set([
 	"/control/logs",
 	"/control/logs/detail",
 	"/control/logs/delivery",
+	"/control/logs/attempts",
 	"/control/sessions",
 	"/control/security",
 	"/control/webhooks",
