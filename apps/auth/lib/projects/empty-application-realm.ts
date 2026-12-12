@@ -58,6 +58,7 @@ const tables = [
 	"agentHost",
 	"agent",
 	"agentCapabilityGrant",
+	"allauthAgentTask",
 	"approvalRequest",
 	"allauthAnalyticsEntity",
 	"allauthAnalyticsActivity",
@@ -97,6 +98,7 @@ const triggers = [
 	"allauth_clear_organization_domain",
 	"allauth_clear_organization_requests",
 	"allauth_track_organization_membership",
+	"allauth_retire_agent_tasks",
 ];
 
 function realm(project: Project) {

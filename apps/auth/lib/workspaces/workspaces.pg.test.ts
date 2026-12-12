@@ -2660,6 +2660,27 @@ describe.skipIf(!existsSync(fixturePath))(
 			}, 30000);
 
 			/** @see ../../../../docs/content/docs/integrations/allauth-managed-organizations.mdx */
+			/** @see ../../migrations/035-agent-task-consent.sql */
+			it("recognizes the task ledger and retirement function but blocks a configured machine realm", async () => {
+				const { first, pool, preview, remove } =
+					await setup("remove-task-ready");
+				const schema = checkedProjectSchema(first.schemaName);
+				const installed = await pool.query(
+					"SELECT to_regclass($1) IS NOT NULL AS tasks, to_regprocedure($2) IS NOT NULL AS retirement",
+					[
+						`"${schema}"."allauthAgentTask"`,
+						`"${schema}".allauth_retire_agent_tasks()`,
+					],
+				);
+				expect(installed.rows[0]).toEqual({ tasks: true, retirement: true });
+				const initial = await removalData(await preview());
+				expect(initial.blocked).toBeNull();
+				await pool.query(
+					`INSERT INTO "${schema}"."allauthMachinePolicy" (enabled) VALUES (true)`,
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+			}, 30000);
+
 			it("recognizes the managed organization tables and guard functions on an unused application", async () => {
 				const { first, preview, remove, pool } =
 					await setup("remove-org-ready");
