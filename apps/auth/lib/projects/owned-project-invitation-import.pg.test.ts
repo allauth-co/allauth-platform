@@ -235,7 +235,7 @@ describe.skipIf(!existsSync(fixture))(
 				for (const project of [alpha, beta]) {
 					await client.query(`CREATE SCHEMA "${project.schemaName}"`);
 					await client.query(`SET search_path TO "${project.schemaName}"`);
-					for (const migration of migrations)
+					for (const migration of [...migrations, "026-managed-organizations"])
 						await client.query(migrate(migration));
 				}
 				await client.query("SET search_path TO public");

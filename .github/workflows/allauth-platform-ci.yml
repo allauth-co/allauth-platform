@@ -120,7 +120,7 @@ jobs:
           pnpm --dir apps/auth/sdk pack --pack-destination "$candidate_dir"
           pnpm --dir apps/auth verify:sdk-artifact --candidate "$candidate_dir"/*.tgz
           pnpm --dir apps/auth run sdk:pack-portable "$candidate_dir"
-          printf '%s\n' '{"name":"allauth-consumer","private":true,"type":"module"}' > "$candidate_dir/package.json"
+          printf '%s\n' '{"name":"allauth-consumer","packageManager":"pnpm@11.1.1","private":true,"type":"module"}' > "$candidate_dir/package.json"
           pnpm --dir "$candidate_dir" add --ignore-scripts "$candidate_dir"/allauth-js-*.tgz "$candidate_dir"/allauth-server-*.tgz
           cp apps/auth/scripts/portable-consumer.mjs apps/auth/scripts/portable-types.mts "$candidate_dir/"
           node "$candidate_dir/portable-consumer.mjs"

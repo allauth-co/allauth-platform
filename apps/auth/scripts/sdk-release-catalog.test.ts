@@ -98,8 +98,14 @@ test("the default SDK stays React and each package announces only its newest ver
 			release.publishedAt && Number.isFinite(Date.parse(release.publishedAt)),
 		);
 		assert.ok(release.summary.trim().length > 20);
-		for (const link of [release.upgradeUrl, release.changelogUrl])
-			assert.equal(new URL(link).origin, "https://allauth.co");
+		const { family, tag } = sdkReleaseIdentity(release);
+		assert.equal(new URL(release.changelogUrl).origin, "https://allauth.co");
+		assert.equal(
+			release.upgradeUrl,
+			family === "react"
+				? "https://allauth.co/sdk/quickstart#upgrade"
+				: `${sdkRepositoryUrl}/blob/${tag}/packages/${family}/README.md`,
+		);
 	}
 });
 
