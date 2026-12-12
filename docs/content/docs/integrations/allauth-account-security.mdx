@@ -63,7 +63,9 @@ On a hosted project account, open **Security → Identity and trusted devices
 password user can confirm their current password here. Enrolled users must
 also enter a six-digit authenticator code, even on a browser that normally
 skips the MFA prompt. Passwordless and directory-managed users sign in again
-with their usual method. After confirming, retry the original action.
+with their usual method. Projects that use [SMS as a second factor](/docs/integrations/allauth-phone-verification)
+also require a full sign-in for users without an enrolled authenticator.
+After confirming, retry the original action.
 
 AllAuth keeps browser recognition separate from permission to skip an MFA
 prompt. A browser can have both entries.

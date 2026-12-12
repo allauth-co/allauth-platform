@@ -7,6 +7,7 @@ import type {
 	HostedPasswordResetStatus,
 	HostedSdkForm,
 } from "@/lib/domains/hosted-sdk-policy";
+import { PhoneSignUp } from "@/sdk/phone";
 import type { AllAuthCapabilities } from "@/sdk/react";
 import {
 	AllAuthProvider,
@@ -266,7 +267,31 @@ function HostedProjectSignUp({
 	HostedProjectAuthProps,
 	"destination" | "registration" | "showBroker" | "showEmail" | "showGithub"
 >) {
-	const { capabilities, branding } = useAllAuth();
+	const { capabilities, branding, basePath } = useAllAuth();
+	const [phoneOpen, setPhoneOpen] = useState(false);
+	const phoneSignUp =
+		capabilities &&
+		"phoneSignUp" in capabilities &&
+		capabilities.phoneSignUp === true &&
+		capabilities.signUpEnabled !== false;
+	const phone = phoneSignUp && (
+		<PhoneSignUp
+			basePath={basePath}
+			onOpen={() => setPhoneOpen(true)}
+			cancel={() => setPhoneOpen(false)}
+			complete={(result) => {
+				if (result.sessionTaskRedirect)
+					window.location.assign(
+						"/two-factor?" +
+							new URLSearchParams({
+								sessionTask: "1",
+								callbackUrl: destination,
+							}),
+					);
+				else window.location.assign(destination);
+			}}
+		/>
+	);
 	const passwordSignup =
 		capabilities?.emailPassword === true &&
 		capabilities.signUpEnabled !== false;
@@ -309,7 +334,8 @@ function HostedProjectSignUp({
 	) {
 		return (
 			<HostedProjectCard showBrandName={false} title={title} footer={footer}>
-				{choices}
+				{phone}
+				{!phoneOpen && choices}
 			</HostedProjectCard>
 		);
 	}
@@ -317,12 +343,15 @@ function HostedProjectSignUp({
 		return (
 			<>
 				<HostedProjectCard showBrandName={false} title={title} footer={footer}>
-					<HostedProjectPasswordSignup
-						destination={destination}
-						showEmail={showEmail}
-					/>
+					{phone}
+					{!phoneOpen && (
+						<HostedProjectPasswordSignup
+							destination={destination}
+							showEmail={showEmail}
+						/>
+					)}
 				</HostedProjectCard>
-				{choices}
+				{!phoneOpen && choices}
 			</>
 		);
 	}

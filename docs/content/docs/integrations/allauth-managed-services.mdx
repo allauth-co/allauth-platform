@@ -23,7 +23,9 @@ Counters reset on the first of each month at midnight UTC. Review **Monthly usag
 
 Sign in with an existing account that has a verified email, then open account security within ten minutes. Enter an E.164 number with a country code, such as `+12025550123`. Enter the received code in the same session. A number can belong to one user per environment. Remove it before enrolling a replacement. Anonymous, suspended, directory-managed and impersonated sessions cannot enrol a phone.
 
-On a later sign-in, choose SMS and enter the verified phone number. The service continues the normal MFA and trusted-device checks. SMS does not create accounts, verify email, replace an authenticator or reset passwords. Use the existing recovery flow if the phone is lost.
+On a later sign-in, choose SMS and enter the verified phone number. The service continues the normal MFA and trusted-device checks. SMS alone cannot create accounts, verify email, replace an authenticator or reset passwords.
+
+Projects can also enable [phone registration and SMS second factors](/docs/integrations/allauth-phone-verification). Phone registration requires a separate email code. Requiring SMS as a second factor disables standalone SMS sign-in.
 
 ## Custom clients
 

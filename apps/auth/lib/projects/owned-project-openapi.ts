@@ -89,11 +89,13 @@ export function ownedProjectOpenApi({
 	cookieName,
 	passwordMaxLength,
 	managedServices,
+	phoneAuthentication,
 }: {
 	serverURL: string;
 	cookieName: string;
 	passwordMaxLength?: number;
 	managedServices?: boolean;
+	phoneAuthentication?: { phoneSignUp: boolean; smsSecondFactor: boolean };
 }) {
 	return {
 		openapi: "3.1.1",
@@ -262,7 +264,9 @@ export function ownedProjectOpenApi({
 					},
 				},
 			},
-			...(managedServices ? phoneOperations("sessionCookie") : {}),
+			...(managedServices
+				? phoneOperations("sessionCookie", phoneAuthentication)
+				: {}),
 			...(passwordMaxLength === undefined
 				? {}
 				: {

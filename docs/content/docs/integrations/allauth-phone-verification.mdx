@@ -1,0 +1,91 @@
+---
+title: Phone registration and SMS second factors
+description: Verify a phone number before creating an account, or require an SMS code after another sign-in method.
+---
+
+## Choose a project policy
+
+In **User & authentication → Account security → Phone verification**, the
+two switches start off. Set up [SMS delivery](/docs/integrations/allauth-managed-services),
+configure project email delivery and require verified email addresses first.
+
+**Sign up with SMS** lets a new user enter their phone number first, then
+verify their email with a separate code. Enable sign-ups and keep MFA set
+to **Optional**. Registration rules still apply, including invitations,
+approved waitlist entries and terms. Both checks must succeed to create
+the account. Existing users should sign in and link their number from
+account security.
+
+**Use SMS as a second factor** disables standalone SMS sign-in across the
+project. A local user with a verified number and no enrolled authenticator
+must complete the usual primary sign-in and then verify the number. This
+also applies after a passkey sign-in. Users without a linked number keep
+their existing sign-in methods. Existing authenticator challenges and
+required MFA remain in effect. SMS cannot replace an authenticator, reset a
+password or verify an email address.
+
+Check the monthly allowance and test recovery in a development environment.
+If SMS is unavailable or the user loses the phone, a required SMS step blocks
+sign-in. A user with a recent eligible session can remove their number from
+account security within ten minutes of signing in. Removing a number cancels
+its pending challenges. Without access to a recent session, users should
+contact the application administrator for help. Do not rely on password
+reset to clear a required SMS step.
+
+For the management API, include this field in the full versioned policy
+sent to `PATCH /api/admin/configuration?project=<slug>`. Omitting the field
+preserves both settings. Set both booleans to `false` to turn the features off.
+
+```json
+{
+  "phoneAuthentication": {
+    "phoneSignUp": true,
+    "smsSecondFactor": true
+  }
+}
+```
+
+## Register a new account
+
+Use the hosted sign-up screen or send JSON `POST` requests under the project
+authentication base. Keep browser cookies on the same origin. Read
+`/phone-number/status` with `{}` and check `sms` and `phoneSignUp`. Where
+bot checks apply, supply fresh Turnstile tokens in `x-allauth-challenge`
+for the indicated actions.
+
+1. Send `{"purpose":"sign-up","phone":"+12025550123"}` to
+   `/phone-number/send-otp` with action `sms`. Save the returned `id`.
+   The response alone cannot confirm whether the number is eligible.
+2. Send `{"id":"challenge-id","code":"123456"}` to
+   `/phone-number/confirm-sign-up`. A `verified: true` response leaves ten
+   minutes to finish registration in this browser. No user or session
+   exists yet.
+3. Send `{"email":"alex@example.com","type":"sign-in"}` to
+   `/email-otp/send-verification-otp`.
+4. Send `{"id":"challenge-id","email":"alex@example.com","name":"Alex","otp":"654321"}`
+   to `/sign-up/phone-number` with action `register`. Supply the email code
+   in `otp`. Only a new email address and an unlinked phone can succeed.
+   Check for a pending sign-in task before accepting a session.
+
+## Complete the SMS task
+
+After primary sign-in, `sessionTaskRedirect: true` and `task: "verify-sms"`
+mean the user has no session yet. Read `/session-tasks/status` with `{}`.
+Display the four-digit `suffix` and ask the user for the full number. AllAuth
+stores a keyed digest and the last four digits of each linked number.
+
+1. Send `{"purpose":"second-factor","phone":"+12025550123"}` to
+   `/phone-number/send-otp` with action `sms` if required.
+2. Send `{"id":"challenge-id","code":"123456"}` to
+   `/session-tasks/verify-sms`. Continue any remaining
+   [sign-in tasks](/docs/integrations/allauth-session-tasks). Confirm a
+   session before granting access.
+
+Each SMS challenge allows five attempts within five minutes. The sign-in
+task expires after ten minutes. If a proof expires or project settings
+change, restart the flow. Avoid automatic resends, and keep numbers,
+codes and cookies out of logs.
+
+For self-hosting, apply `046-phone-proof.sql` and update all service replicas
+before enabling these settings. Upgrade custom clients and proxies to support
+the new routes, challenge actions and pending task responses first.

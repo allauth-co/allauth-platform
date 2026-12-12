@@ -156,6 +156,7 @@ export function createProjectReauthentication(options: {
 		return (
 			policy.emailAndPasswordEnabled &&
 			!user.directoryManaged &&
+			(!policy.phoneAuthentication?.smsSecondFactor || user.twoFactorEnabled) &&
 			(!policy.sessionTasks?.requireMfaEnrollment || user.twoFactorEnabled)
 		);
 	}

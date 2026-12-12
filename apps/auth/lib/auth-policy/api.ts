@@ -105,6 +105,11 @@ async function configurationResponse(
 	const managed = await dependencies.capabilities?.(scope);
 	let stored: StoredAuthPolicy;
 	if (input) {
+		if (input.policy.phoneAuthentication && scope.type !== "project")
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Phone registration and second-factor controls require an application project.",
+			});
 		if (
 			input.policy.registration?.blockedCountries?.length &&
 			!managed?.countryLookup
@@ -133,6 +138,7 @@ async function configurationResponse(
 		if (
 			scope.type === "project" &&
 			(!input.policy.accountSecurity ||
+				!input.policy.phoneAuthentication ||
 				!input.policy.sessionTasks ||
 				input.policy.accountSecurity.profileEmails === undefined ||
 				(!input.clearRegistration &&
@@ -141,6 +147,8 @@ async function configurationResponse(
 		) {
 			// A legacy settings editor omits policies it does not yet understand.
 			const existing = (await dependencies.read(scope.id)).policy;
+			if (existing.phoneAuthentication && !input.policy.phoneAuthentication)
+				input.policy.phoneAuthentication = existing.phoneAuthentication;
 			if (existing.registration && input.policy.registration) {
 				for (const key of ["blockedCountries", "blockedNetworks"] as const) {
 					if (
@@ -181,6 +189,24 @@ async function configurationResponse(
 				input.policy.registration = existing.registration;
 			}
 		}
+		const phone = input.policy.phoneAuthentication;
+		if (
+			(phone?.phoneSignUp || phone?.smsSecondFactor) &&
+			(!input.policy.requireEmailVerification ||
+				!providers.email ||
+				!managed?.sms)
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"Configure email delivery, require verified email and enable SMS before using phone registration or a separate SMS factor.",
+			});
+		if (
+			phone?.phoneSignUp &&
+			(!input.policy.signUpEnabled || input.policy.mfaMode === "required")
+		)
+			throw httpError("BAD_REQUEST", {
+				message: "Phone registration requires open sign-ups and optional MFA.",
+			});
 		if (
 			(input.policy.sessionTasks?.requireMfaEnrollment ||
 				input.policy.sessionTasks?.selectOrganization) &&

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { defaultAuthPolicy } from "../auth-policy/policy";
 import { deviceProject, deviceReviewPath } from "./device";
 import {
 	agentProtocolPath,
@@ -12,6 +13,26 @@ import {
 import { featureInventory } from "./status";
 
 describe("additional plugin authority boundaries", () => {
+	it("does not offer primary SMS sign-in when phone verification is a second factor", () => {
+		const status = featureInventory(
+			{
+				ALLAUTH_TWILIO_ACCOUNT_SID: "AC" + "a".repeat(32),
+				ALLAUTH_TWILIO_AUTH_TOKEN: "fixture",
+				ALLAUTH_TWILIO_VERIFY_SERVICE_SID: "VA" + "b".repeat(32),
+			},
+			{
+				project: true,
+				sms: true,
+				smsEnabled: true,
+				policy: {
+					...defaultAuthPolicy,
+					phoneAuthentication: { phoneSignUp: false, smsSecondFactor: true },
+				},
+			},
+		).find((item) => item.id === "phone-number");
+		expect(status?.detail).toContain("after primary sign-in");
+		expect(status?.detail).not.toContain("sign in with a code");
+	});
 	it("never classifies browser-origin or fetch-metadata requests as server integrations", () => {
 		expect(
 			isServerTokenRequest(new Headers({ authorization: "Bearer signed" })),

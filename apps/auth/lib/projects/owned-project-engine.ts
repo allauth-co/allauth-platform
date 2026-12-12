@@ -32,6 +32,7 @@ import { issueProjectJwt } from "../jwt-templates/issue";
 import { issueInput } from "../jwt-templates/settings";
 import type { ManagedOptions } from "../managed/phone";
 import { checkChallenge, handlePhone, phonePaths } from "../managed/phone";
+import { linkSignupPhone, phoneBinding } from "../managed/phone-proof";
 import { publicServiceFlags } from "../managed/storage";
 import { observeSignInTravel, registrationCountry } from "../managed/travel";
 import { applicationMfaCallback } from "../mfa-continuation";
@@ -81,6 +82,7 @@ import { createOwnedProjectEmailChange } from "./owned-project-email-change";
 import { createOwnedProjectEmailOtpVerification } from "./owned-project-email-otp-verification";
 import type { OwnedProjectEmailSignInOptions } from "./owned-project-email-sign-in";
 import { createOwnedProjectEmailSignIn } from "./owned-project-email-sign-in";
+import { createProjectEmailSignInStore } from "./owned-project-email-sign-in-store";
 import type { ProjectSession, ProjectUser } from "./owned-project-engine-store";
 import {
 	afterOwnedProjectCommit,
@@ -476,11 +478,24 @@ export function createOwnedProjectEngine(
 	const accountSecurity = platformAuthority
 		? undefined
 		: policy.accountSecurity;
+	const smsSecondFactor =
+		!platformAuthority && Boolean(policy.phoneAuthentication?.smsSecondFactor);
+	const phoneSignUp = Boolean(
+		!platformAuthority &&
+			policy.phoneAuthentication?.phoneSignUp &&
+			policy.requireEmailVerification &&
+			policy.signUpEnabled &&
+			policy.mfaMode !== "required" &&
+			options.managedServices &&
+			options.emailSignIn &&
+			emailConfigured(options.emailSignIn.email.environment),
+	);
 	const taskPolicy =
 		!platformAuthority &&
-		(policy.sessionTasks?.requireMfaEnrollment ||
+		(smsSecondFactor ||
+			policy.sessionTasks?.requireMfaEnrollment ||
 			policy.sessionTasks?.selectOrganization)
-			? policy.sessionTasks
+			? (policy.sessionTasks ?? {})
 			: undefined;
 	if (
 		platformAuthority &&
@@ -1138,12 +1153,15 @@ export function createOwnedProjectEngine(
 	}
 
 	const taskCookie = `${prefix}session_task`;
+	const phoneCookie = prefix + "phone_signup";
 	const tasks =
 		taskPolicy &&
 		createProjectSessionTasks({
 			project: options.project,
 			store,
 			policy: taskPolicy,
+			smsSecondFactor,
+			services: options.managedServices,
 			origin,
 			secure,
 			issuer: options.appName ?? options.passkeys?.name ?? "AllAuth",
@@ -1182,6 +1200,7 @@ export function createOwnedProjectEngine(
 		path: string,
 		callback?: string,
 		providerProof?: {
+			phoneProved?: boolean;
 			managed?: boolean;
 			allowUnverifiedEmail: boolean;
 			anonymousUserId?: string;
@@ -1302,6 +1321,7 @@ export function createOwnedProjectEngine(
 			rememberMe,
 			primaryAuditMetadata(path).path,
 			callback,
+			providerProof?.phoneProved,
 		);
 		if (pending?.ok && device?.setCookie)
 			pending.headers.append("Set-Cookie", device.setCookie);
@@ -1363,6 +1383,8 @@ export function createOwnedProjectEngine(
 				headers,
 			);
 		}
+		if (providerProof?.phoneProved)
+			return json({ session, user: value }, 200, headers);
 		if (path === "/sign-in/email-otp")
 			return json({ token, user: value }, 200, headers);
 		if (path === "/email-otp/verify-email")
@@ -2955,6 +2977,100 @@ export function createOwnedProjectEngine(
 			},
 		});
 	const emailSignIn = options.emailSignIn;
+	async function phoneRegistration(request: Request) {
+		const services = options.managedServices;
+		const caller = request.headers.get("origin");
+		if (
+			!phoneSignUp ||
+			!services ||
+			!emailSignIn ||
+			!caller ||
+			request.method !== "POST" ||
+			!trustedRequest(request.headers, true)
+		)
+			return forbidden();
+		const reject = () =>
+			failure(
+				400,
+				"INVALID_PHONE_SIGN_UP",
+				"Check your codes or sign in to an existing account.",
+			);
+		const binding = phoneBinding(tokenFrom(request.headers, phoneCookie));
+		const parsed = z
+			.strictObject({
+				id: z.uuid(),
+				name: z.string().trim().max(256),
+				email: z.email().max(320).toLowerCase(),
+				otp: z.string().regex(/^\d{6}$/),
+			})
+			.safeParse(await requestBody(request));
+		if (!binding || !parsed.success) return reject();
+		const { email, name, id, otp } = parsed.data;
+		if (emailAliases.reserved(email)) return reject();
+		const admission = await emailSignIn.admit(
+			request,
+			"sign-in/email-otp",
+			email,
+		);
+		if (admission instanceof Response) return admission;
+		if (!admission.allowed)
+			return failure(429, "TOO_MANY_REQUESTS", "Wait before trying again.");
+		const refusal = await store.transaction(async (tx) => {
+			if (await security.admit(tx, request, { email, signup: true }))
+				return securityBlocked();
+			const current = await tx.query(
+				`SELECT 1 FROM "allauthPhoneProof" WHERE id=$1 AND binding=$2 AND origin=$3 AND purpose='sign-up' AND "confirmedAt" IS NOT NULL AND "expiresAt">clock_timestamp()`,
+				[id, binding, caller],
+			);
+			return current.rowCount ? null : reject();
+		});
+		if (refusal) return refusal;
+		const challenge = await checkChallenge(
+			{ ...services, store },
+			request,
+			"register",
+		);
+		if (challenge) return challenge;
+		// Both proofs, registration restrictions, account creation and the number link commit together.
+		const signup = createProjectEmailSignInStore({
+			database: options.database,
+			schemaName: options.project.schemaName,
+			policy,
+			registration,
+			emailAliases,
+			newAccountsOnly: true,
+			async completeSignIn({ client, user }) {
+				// A settings change during either challenge must take effect before
+				// issuing this credential, even when there were no registration rules.
+				const live = await client.query(
+					'SELECT 1 FROM public."allauthAuthConfiguration" WHERE id=$1 AND policy=$2::jsonb FOR SHARE',
+					[services.scope.realmId, JSON.stringify(policy)],
+				);
+				if (!live.rowCount) return reject();
+				if (
+					!(await linkSignupPhone(
+						client,
+						{ ...services, store },
+						{ id, binding, origin: caller, userId: user.id },
+					))
+				)
+					return reject();
+				const response = await primaryResult(
+					client,
+					user,
+					request,
+					true,
+					"/sign-in/email-otp",
+					undefined,
+					{ phoneProved: true, allowUnverifiedEmail: false },
+				);
+				if (response.ok) writeCookie(response.headers, phoneCookie, "", 0);
+				return response;
+			},
+		});
+		const result = await signup.verifyOtp({ email, name }, otp, request);
+		return "response" in result ? result.response : reject();
+	}
 	const emailSignInHttp =
 		emailSignIn &&
 		createOwnedProjectEmailSignIn({
@@ -4206,6 +4322,13 @@ export function createOwnedProjectEngine(
 	async function publicSDKConfiguration() {
 		const providerOptions = options.oauth;
 		const services = options.managedServices;
+		const serviceFlags = services
+			? await publicServiceFlags(
+					options.database,
+					services.env,
+					services.scope.realmId,
+				)
+			: {};
 		const billing =
 			services &&
 			(
@@ -4223,13 +4346,11 @@ export function createOwnedProjectEngine(
 		const microsoft = Boolean(providerOptions?.microsoft);
 		return json({
 			...(billing ? { tenantBilling: true } : {}),
-			...(services
-				? await publicServiceFlags(
-						options.database,
-						services.env,
-						services.scope.realmId,
-					)
+			...serviceFlags,
+			...(phoneSignUp && "sms" in serviceFlags && serviceFlags.sms
+				? { phoneSignUp: true }
 				: {}),
+			...(smsSecondFactor ? { smsSecondFactor: true } : {}),
 			nativePasskeys: (options.passkeys && options.sdk?.nativePasskeys) || {
 				enabled: false,
 				ios: false,
@@ -4425,6 +4546,8 @@ export function createOwnedProjectEngine(
 				});
 			});
 		}
+		if (path === "/sign-up/phone-number" && phoneSignUp)
+			return phoneRegistration(request);
 		if (options.managedServices && phonePaths.has(path)) {
 			if (request.method !== "POST" || !trustedRequest(request.headers, true))
 				return forbidden();
@@ -4440,6 +4563,16 @@ export function createOwnedProjectEngine(
 				return securityBlocked();
 			return handlePhone({
 				...options.managedServices,
+				access: !platformAuthority
+					? {
+							phoneSignUp,
+							smsSecondFactor,
+							taskBinding: phoneBinding(tokenFrom(request.headers, taskCookie)),
+							signupNonce: tokenFrom(request.headers, phoneCookie),
+							writeSignup: (headers, value) =>
+								writeCookie(headers, phoneCookie, value, 15 * 60),
+						}
+					: undefined,
 				store,
 				request,
 				path,
@@ -4482,6 +4615,7 @@ export function createOwnedProjectEngine(
 					serverURL: `${origin}${options.basePath}`,
 					cookieName: sessionCookie,
 					managedServices: !!options.managedServices,
+					phoneAuthentication: { phoneSignUp, smsSecondFactor },
 					passwordMaxLength:
 						policy.emailAndPasswordEnabled && !missingSupportAdapter
 							? defaultPasswordPolicy.maxLength

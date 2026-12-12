@@ -101,6 +101,9 @@ export const authPolicySchema = z
 		requireEmailVerification: z.boolean(),
 		passwordPolicy: passwordPolicySchema.default(defaultPasswordPolicy),
 		accountSecurity: accountSecuritySchema.optional(),
+		phoneAuthentication: z
+			.strictObject({ phoneSignUp: z.boolean(), smsSecondFactor: z.boolean() })
+			.optional(),
 		sessionTasks: z
 			.strictObject({
 				requireMfaEnrollment: z.boolean().optional(),

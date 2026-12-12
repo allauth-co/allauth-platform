@@ -17,6 +17,8 @@ import { publicBranding } from "@/sdk/branding";
 
 const projectCapabilities = z.object({
 	sms: z.boolean().optional(),
+	phoneSignUp: z.boolean().optional(),
+	smsSecondFactor: z.boolean().optional(),
 	botChallenge: z.boolean().optional(),
 	oidcLabel: z.string().max(48).optional(),
 	oauthPopup: z.boolean().optional(),
@@ -95,7 +97,9 @@ export function GET(request: Request) {
 				apiKeys: capability.apiKeys ?? available.apiKeys,
 				enterpriseSSO: capability.enterpriseSSO ?? available.enterpriseSSO,
 				scim: capability.scim ?? available.scim,
-				...(capability.sms ? { sms: true } : {}),
+				...(capability.sms && !capability.smsSecondFactor ? { sms: true } : {}),
+				...(capability.phoneSignUp ? { phoneSignUp: true } : {}),
+				...(capability.smsSecondFactor ? { smsSecondFactor: true } : {}),
 				...(capability.botChallenge ? { botChallenge: true } : {}),
 				...(capability.oidcLabel ? { oidcLabel: capability.oidcLabel } : {}),
 				...(capability.oauthPopup ? { oauthPopup: true } : {}),

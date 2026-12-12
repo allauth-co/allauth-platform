@@ -111,6 +111,11 @@ describe("hosted sign-in advertises the effective authentication policy", () => 
 		expect(await response.json()).toMatchObject({ passwordPolicy });
 	});
 	it("reads the current hosted environment options without trusting a project query", async () => {
+		Object.assign(fixture.projectConfig, {
+			sms: true,
+			phoneSignUp: true,
+			smsSecondFactor: true,
+		});
 		fixture.binding = {
 			hostname: "accounts.fixture.example",
 			project: { id: "fixture-id", slug: "fixture-production" },
@@ -127,8 +132,14 @@ describe("hosted sign-in advertises the effective authentication policy", () => 
 			emailPassword: true,
 			signUpEnabled: true,
 			emailVerificationRequired: true,
+			smsSecondFactor: true,
+			phoneSignUp: true,
 			broker: true,
 		});
+		const config = await (
+			await GET(new Request("https://accounts.fixture.example/api/config"))
+		).json();
+		expect(config).not.toHaveProperty("sms");
 	});
 	it("advertises direct tenant Google without exposing credentials or losing app branding", async () => {
 		fixture.binding = {

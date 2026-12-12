@@ -44,7 +44,7 @@ both controls.
 
 After primary authentication and any existing second-factor challenge, a
 JSON sign-in can return HTTP 200 with `sessionTaskRedirect: true` and a
-`task` of `select-organization` or `enroll-mfa`. Browser callbacks can redirect
+`task` of `verify-sms`, `select-organization` or `enroll-mfa`. Browser callbacks can redirect
 directly to the next step. Hosted sign-in handles the steps automatically.
 
 A pending sign-in has a signed, HTTP-only cookie scoped to its project and
@@ -59,15 +59,17 @@ authenticator codes or backup codes.
 
 | Path | Request body | Successful result |
 | --- | --- | --- |
-| `/session-tasks/status` | `{}` or `{"offset":50}` | Current task, plus up to 50 `organizations` with `id`, `name` and a separate `hasMore` flag, or `passwordRequired` for enrollment |
+| `/session-tasks/status` | `{}` or `{"offset":50}` | Current task with a phone `suffix`, up to 50 `organizations` with `id`, `name` and a separate `hasMore` flag, or `passwordRequired` for enrollment |
+| `/session-tasks/verify-sms` | `{"id":"challenge-id","code":"123456"}` | Next task or `session` and `user` |
 | `/session-tasks/select-organization` | `{"organizationId":"org-id"}` | Enrollment step if required, otherwise `session` and `user` |
 | `/session-tasks/start-mfa` | `{"password":"current-password"}` or `{}` for passwordless users | `method` of `totp`, `totpURI` and one-time `backupCodes` |
 | `/session-tasks/verify-mfa` | `{"code":"123456"}` | `session` and `user` after checking the six-digit code |
 | `/session-tasks/cancel` | `{}` | `cancelled: true` and the pending cookie expires |
 
-Organization selection comes first. The service rechecks membership before
+Complete any [required SMS check](/docs/integrations/allauth-phone-verification)
+before organization selection and authenticator setup. The service rechecks membership before
 issuing the session. There is one pending sign-in per project account, with
-ten minutes to complete it and up to eight combined setup and verification
+ten minutes to complete it and up to eight combined authenticator setup and verification
 attempts. If you receive `SESSION_TASK_EXPIRED`, restart sign-in. Audit events
 include `auth.session-task-required` and `auth.session-task-completed`.
 

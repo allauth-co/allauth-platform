@@ -92,6 +92,8 @@ function sameHash(left: string, right: string) {
 
 export function createProjectEmailSignInStore(options: {
 	database: Pool;
+	/** A registration that adds a new credential must never promote or link an existing mailbox. */
+	newAccountsOnly?: boolean;
 	registration?: ProjectRegistration;
 	schemaName: string;
 	policy: AuthPolicy;
@@ -287,6 +289,7 @@ export function createProjectEmailSignInStore(options: {
 		let user = proof.userId
 			? await store.lockUser(client, proof.userId)
 			: await lockUserByEmail(client, proof.email);
+		if (options.newAccountsOnly && user) return { status: "blocked" };
 		if (proof.userId && (user?.email !== proof.email || !user.emailVerified))
 			return { status: "blocked" };
 		let created = false;
@@ -318,6 +321,7 @@ export function createProjectEmailSignInStore(options: {
 				[newId, proof.name ?? "", proof.email, proof.image ?? null],
 			);
 			created = inserted.rows.length === 1;
+			if (options.newAccountsOnly && !created) return { status: "blocked" };
 			if (created) await complete?.(newId);
 			user = created
 				? await store.lockUser(client, newId)

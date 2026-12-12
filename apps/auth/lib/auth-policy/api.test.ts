@@ -333,6 +333,41 @@ describe("configuration console authority and admission", () => {
 			).policy.accountSecurity,
 		).toEqual({});
 	});
+	it("requires project SMS, verified email and open sign-up, and preserves phone settings across legacy saves", async () => {
+		const phoneAuthentication = { phoneSignUp: true, smsSecondFactor: true };
+		const save = (changes: object) =>
+			state.request("PATCH", {
+				version: 0,
+				policy: { ...defaultAuthPolicy, ...changes },
+			});
+		await expect(save({ phoneAuthentication })).rejects.toMatchObject({
+			statusCode: 400,
+		});
+		state.capabilities.mockResolvedValue({ sms: true, challenge: false });
+		await expect(
+			save({ phoneAuthentication, signUpEnabled: false }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		await expect(
+			save({ phoneAuthentication, requireEmailVerification: false }),
+		).rejects.toMatchObject({ statusCode: 400 });
+		const stored = (await (
+			await save({ phoneAuthentication })
+		).json()) as ReturnType<typeof defaultStoredAuthPolicy>;
+		expect(stored.policy.phoneAuthentication).toEqual(phoneAuthentication);
+		state.read.mockResolvedValue(stored);
+		expect(await (await save({})).json()).toMatchObject({
+			policy: { phoneAuthentication },
+		});
+		const disabled = { phoneSignUp: false, smsSecondFactor: false };
+		state.capabilities.mockResolvedValue({ sms: false, challenge: false });
+		expect(
+			await (await save({ phoneAuthentication: disabled })).json(),
+		).toMatchObject({ policy: { phoneAuthentication: disabled } });
+		state.resolveScope.mockResolvedValue({ ...scope, type: "platform" });
+		await expect(save({ phoneAuthentication: disabled })).rejects.toMatchObject(
+			{ statusCode: 400 },
+		);
+	});
 	it("preserves sign-in tasks across legacy updates and requires a project and verified email", async () => {
 		const sessionTasks = {
 			requireMfaEnrollment: true,

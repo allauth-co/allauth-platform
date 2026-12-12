@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import * as z from "zod";
+import { SmsFactor } from "@/sdk/phone";
 import { withAuthReturnTo } from "@/sdk/react";
 import { HostedProjectCard } from "./hosted-project-forms";
 import { Button } from "./ui/button";
@@ -10,6 +11,10 @@ import { Input } from "./ui/input";
 import { PasswordInput } from "./ui/password-input";
 
 const status = z.union([
+	z.object({
+		task: z.literal("verify-sms"),
+		suffix: z.string().regex(/^\d{4}$/),
+	}),
 	z.object({
 		task: z.literal("select-organization"),
 		organizations: z.array(z.object({ id: z.string(), name: z.string() })),
@@ -29,6 +34,7 @@ const status = z.union([
 type Status = z.infer<typeof status>;
 type Step = Exclude<Status, { user: unknown } | { cancelled: true }>;
 type Action =
+	| "verify-sms"
 	| "status"
 	| "select-organization"
 	| "start-mfa"
@@ -109,15 +115,18 @@ export function HostedSessionTasks({
 			active.current = null;
 		};
 	}, [run]);
+	const sms = step && "task" in step && step.task === "verify-sms";
 	const select = step && "task" in step && step.task === "select-organization";
 	return (
 		<HostedProjectCard
 			title={
-				select
-					? "Choose an organization"
-					: step
-						? "Set up your authenticator"
-						: "Finish signing in"
+				sms
+					? "Verify your phone"
+					: select
+						? "Choose an organization"
+						: step
+							? "Set up your authenticator"
+							: "Finish signing in"
 			}
 			subtitle="Complete the required steps within ten minutes."
 			footer={
@@ -136,6 +145,14 @@ export function HostedSessionTasks({
 			}
 		>
 			{!step && busy && <p role="status">Checking sign-in…</p>}
+			{sms && (
+				<SmsFactor
+					basePath={basePath}
+					suffix={step.suffix}
+					disabled={busy}
+					verify={(input) => run("verify-sms", input)}
+				/>
+			)}
 			{select && (
 				<div className="grid gap-2">
 					{step.organizations.map((org) => (
