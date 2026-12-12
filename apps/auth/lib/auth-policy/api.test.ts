@@ -143,16 +143,17 @@ describe("configuration console authority and admission", () => {
 			policy: { ...defaultAuthPolicy, registration },
 		});
 		const update = { version: 0, policy: defaultAuthPolicy };
-		expect(
-			(await (await state.request("PATCH", update)).json()).policy.registration,
-		).toEqual(registration);
-		expect(
-			(
-				await (
-					await state.request("PATCH", { ...update, clearRegistration: true })
-				).json()
-			).policy.registration,
-		).toBeUndefined();
+		expect(await (await state.request("PATCH", update)).json()).toMatchObject({
+			policy: { registration },
+		});
+		const cleared = await state.request("PATCH", {
+			...update,
+			clearRegistration: true,
+		});
+		expect(cleared.status).toBe(200);
+		const data: unknown = await cleared.json();
+		expect(data).toHaveProperty("policy");
+		expect(data).not.toHaveProperty("policy.registration");
 		await expect(
 			state.request("PATCH", {
 				...update,
