@@ -95,3 +95,22 @@ const delivery = await verifyWebhook(request, secrets.webhookSecret)
 ```
 
 Verify the original POST request before parsing its JSON. The SDK checks the endpoint signature over the original bytes and allows five minutes of signing clock skew. Invalid signatures throw `INVALID_WEBHOOK`. An event's creation time may be earlier than the signing timestamp. Deduplicate retries by `delivery.deliveryId` in the same transaction as your application effect. The event identifier is `delivery.id`. Read live authority before granting access.
+
+## Server-to-server access
+
+Use a separate machine key in each service. In the administration console, enable machines in the project environment and grant the sending machine access to the receiving machine with the required scopes. Keep the receiver's ID in trusted application configuration.
+
+```ts
+import { createAllAuthServer } from "@allauth/server"
+
+const access = { audience: reportsMachineId, scopes: ["reports:read"] }
+const sender = createAllAuthServer({ project, machineKey: workerSecret })
+const issued = await sender.machines.issue({ ...access, expiresInSeconds: 60 })
+
+// In the receiving service, verify the token from the incoming bearer header.
+const receiver = createAllAuthServer({ project, machineKey: reportsSecret })
+const identity = await receiver.machines.verify({ ...access, token: issued.token })
+await sender.machines.revoke({ id: issued.id })
+```
+
+Use `receiver.machines.verifyOrganizationKey({ ...access, key, organizationId })` for an organisation-owned key. Resolve the organisation ID from the protected resource and require the scopes for the operation. Reject access on errors, including service outages. Keep credentials out of browser code, logs and query strings. Verification checks the live grant on every call and does not establish a user session.

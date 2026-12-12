@@ -1,3 +1,4 @@
+// cspell:words aamk aamt aaok
 import { proxyBasePath } from "../sdk/helpers";
 import type { AllAuthProxyOptions as ProxyOptions } from "../sdk/next";
 import { createAllAuthProxy as createProxy } from "../sdk/next";
@@ -63,6 +64,8 @@ export interface AllAuthServerOptions {
 	directoryKey?: string;
 	/** A separate organizations:manage credential for this project. */
 	organizationsKey?: string;
+	/** Credential of a single machine in this environment. Never expose it in a browser. */
+	machineKey?: string;
 	/** Optional trusted Fetch implementation, e.g. a worker service binding. */
 	fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
@@ -530,6 +533,171 @@ function actor(input: ManagedActor, override?: OperatorOverride) {
 	};
 }
 
+/** Explicit authorization requirements from the receiving service. */
+export interface MachineAccess {
+	audience: string;
+	scopes: readonly string[];
+}
+
+const machineIdPattern =
+	/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const tokenPattern = /^aamt_[A-Za-z0-9_-]{43}$/;
+function validScopes(values: unknown): values is string[] {
+	return (
+		Array.isArray(values) &&
+		values.length > 0 &&
+		values.length <= 16 &&
+		new Set(values).size === values.length &&
+		values.every(
+			(v: unknown) =>
+				string(v) &&
+				v.length <= 80 &&
+				/^[a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*$/.test(v),
+		)
+	);
+}
+
+function machineClient(
+	transport: NonNullable<AllAuthServerOptions["fetch"]>,
+	url: string,
+	key: string | undefined,
+) {
+	async function call(body: Record<string, unknown>, bearer?: string) {
+		if (!key || !/^aamk_[A-Za-z0-9_-]{43}$/.test(key))
+			throw new TypeError("Supply a server-only machine key.");
+		const headers = new Headers({
+			"allauth-machine-key": key,
+			"content-type": "application/json",
+			accept: "application/json",
+		});
+		if (bearer) headers.set("authorization", "Bearer " + bearer);
+		const { value } = await send(transport, url, headers, JSON.stringify(body));
+		if (!object(value)) invalidResponse();
+		return value;
+	}
+	function requirements({ audience, scopes }: MachineAccess) {
+		if (
+			!string(audience) ||
+			!machineIdPattern.test(audience) ||
+			!validScopes(scopes)
+		)
+			throw new TypeError("Supply a machine audience and required scopes.");
+		return { audience, scopes: [...scopes] };
+	}
+	function grant(value: Record<string, unknown>, access: MachineAccess) {
+		const { id, audience, expiresAt, scopes } = value;
+		if (
+			!string(id) ||
+			!machineIdPattern.test(id) ||
+			audience !== access.audience ||
+			!string(expiresAt) ||
+			!(Date.parse(expiresAt) > Date.now()) ||
+			!validScopes(scopes) ||
+			!access.scopes.every((s) => scopes.includes(s))
+		)
+			invalidResponse();
+		return { id, audience: access.audience, scopes: [...scopes], expiresAt };
+	}
+	function machine(value: Record<string, unknown>, access: MachineAccess) {
+		if (!string(value.machineId) || !machineIdPattern.test(value.machineId))
+			invalidResponse();
+		return { ...grant(value, access), machineId: value.machineId };
+	}
+	return {
+		/** Issue a short-lived token for an administrator-approved audience and scope set. */
+		async issue({
+			audience,
+			scopes,
+			expiresInSeconds,
+		}: MachineAccess & { expiresInSeconds?: number }) {
+			const access = requirements({ audience, scopes });
+			if (
+				expiresInSeconds !== undefined &&
+				(!Number.isInteger(expiresInSeconds) ||
+					expiresInSeconds < 1 ||
+					expiresInSeconds > 3600)
+			)
+				throw new TypeError(
+					"Machine token lifetime must be between 1 and 3600 seconds.",
+				);
+			const value = await call({
+				action: "issue",
+				...access,
+				expiresInSeconds,
+			});
+			const record = machine(value, access);
+			if (
+				!string(value.token) ||
+				!tokenPattern.test(value.token) ||
+				record.scopes.length !== access.scopes.length
+			)
+				invalidResponse();
+			return { ...record, token: value.token };
+		},
+		/** Introspect a machine token with the intended recipient's own machine key. */
+		async verify({
+			token,
+			audience,
+			scopes,
+		}: MachineAccess & { token: string }) {
+			if (!string(token) || !tokenPattern.test(token))
+				throw new TypeError("Invalid machine token.");
+			const access = requirements({ audience, scopes });
+			const value = await call(
+				{ action: "verify", scopes: access.scopes },
+				token,
+			);
+			if (value.kind !== "machine") invalidResponse();
+			return { kind: "machine" as const, ...machine(value, access) };
+		},
+		/** Introspect an organization-owned key against a trusted tenant and receiving machine. */
+		async verifyOrganizationKey({
+			key: credential,
+			organizationId,
+			audience,
+			scopes,
+		}: MachineAccess & { key: string; organizationId: string }) {
+			if (
+				!string(credential) ||
+				!/^aaok_[A-Za-z0-9_-]{43}$/.test(credential) ||
+				!string(organizationId) ||
+				organizationId.length > 160 ||
+				/\p{Cc}/u.test(organizationId)
+			)
+				throw new TypeError(
+					"Invalid organization key or organization identifier.",
+				);
+			const access = requirements({ audience, scopes });
+			const value = await call(
+				{
+					action: "verifyOrganizationKey",
+					organizationId,
+					scopes: access.scopes,
+				},
+				credential,
+			);
+			if (
+				value.kind !== "organization" ||
+				value.organizationId !== organizationId
+			)
+				invalidResponse();
+			return {
+				kind: "organization" as const,
+				...grant(value, access),
+				organizationId,
+			};
+		},
+		/** Revoke one token as its issuer or its audience. */
+		async revoke({ id }: { id: string }) {
+			if (!string(id) || !machineIdPattern.test(id))
+				throw new TypeError("Invalid machine token identifier.");
+			const value = await call({ action: "revoke", id });
+			if (value.revoked !== true) invalidResponse();
+			return { revoked: true as const };
+		},
+	};
+}
+
 /** Create a project-scoped server client. No caller-supplied URL, token or HTTP headers select authority. */
 export function createAllAuthServer(options: AllAuthServerOptions) {
 	const { project, proxySecret, directoryKey, organizationsKey } = options;
@@ -913,6 +1081,11 @@ export function createAllAuthServer(options: AllAuthServerOptions) {
 
 	return {
 		getSession,
+		machines: machineClient(
+			transport,
+			service.origin + "/api/projects/" + project + "/machines",
+			options.machineKey,
+		),
 		requireSession,
 		hasPermission,
 		requirePermission,

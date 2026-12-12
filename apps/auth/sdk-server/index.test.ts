@@ -725,3 +725,139 @@ describe("AllAuth identity webhooks", () => {
 		).rejects.toMatchObject({ code: "INVALID_WEBHOOK" });
 	});
 });
+
+// cspell:words aamk aamt aaok
+describe("machine credentials", () => {
+	const machineKey = "aamk_" + "g".repeat(43);
+	const token = "aamt_" + "t".repeat(43);
+	const key = "aaok_" + "k".repeat(43);
+	const access = { audience: project.id, scopes: ["reports:read"] };
+	const id = "c0000000-0000-4000-8000-000000000003";
+	const machineId = "e0000000-0000-4000-8000-000000000002";
+	const grant = { ...access, id, expiresAt: "2099-01-02T00:00:00Z" };
+	const organizationId = "alpha";
+	const issued = { ...grant, machineId, token };
+	const identity = { ...grant, machineId, kind: "machine" };
+	const organization = { ...grant, organizationId, kind: "organization" };
+	it("sends only the machine credential and the required bearer to the service", async () => {
+		const results = [
+			issued,
+			{ ...identity, extra: "omit" },
+			organization,
+			{ revoked: true },
+		];
+		const calls: unknown[] = [];
+		const { machines } = createAllAuthServer({
+			...options,
+			machineKey,
+			fetch: async (url, init) => {
+				expect(url).toBe(
+					"https://allauth.co/api/projects/" + project.slug + "/machines",
+				);
+				expect(init).toMatchObject({
+					method: "POST",
+					redirect: "error",
+					credentials: "omit",
+					cache: "no-store",
+				});
+				const headers = new Headers(init.headers);
+				expect(headers.get("allauth-machine-key")).toBe(machineKey);
+				expect(
+					[...headers.keys()].every((name) =>
+						[
+							"accept",
+							"content-type",
+							"allauth-machine-key",
+							"authorization",
+						].includes(name),
+					),
+				).toBe(true);
+				calls.push([
+					headers.get("authorization"),
+					JSON.parse(String(init.body)),
+				]);
+				return Response.json(results.shift());
+			},
+		});
+		expect(await machines.issue({ ...access, expiresInSeconds: 60 })).toEqual(
+			issued,
+		);
+		expect(await machines.verify({ ...access, token })).toEqual(identity);
+		expect(
+			await machines.verifyOrganizationKey({ ...access, key, organizationId }),
+		).toEqual(organization);
+		expect(await machines.revoke({ id })).toEqual({ revoked: true });
+		expect(calls).toEqual([
+			[null, { action: "issue", ...access, expiresInSeconds: 60 }],
+			["Bearer " + token, { action: "verify", scopes: access.scopes }],
+			[
+				"Bearer " + key,
+				{
+					action: "verifyOrganizationKey",
+					scopes: access.scopes,
+					organizationId,
+				},
+			],
+			[null, { action: "revoke", id }],
+		]);
+	});
+	it("does not use other credentials, accept empty checks or mix token types", async () => {
+		const fetch = vi.fn();
+		const { machines } = createAllAuthServer({ ...options, machineKey, fetch });
+		await expect(
+			createAllAuthServer({ ...options, fetch }).machines.issue(access),
+		).rejects.toThrow(TypeError);
+		await expect(
+			machines.issue({ ...access, expiresInSeconds: 3601 }),
+		).rejects.toThrow(TypeError);
+		await expect(machines.verify({ ...access, token: key })).rejects.toThrow(
+			TypeError,
+		);
+		await expect(
+			machines.verifyOrganizationKey({ ...access, key: token, organizationId }),
+		).rejects.toThrow(TypeError);
+		await expect(
+			machines.verify({ ...access, token, scopes: [] }),
+		).rejects.toThrow(TypeError);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+	it.each([
+		{ audience: id },
+		{ scopes: ["reports:write"] },
+		{ expiresAt: "1970-01-01" },
+		{ expiresAt: "invalid" },
+		{ kind: "organization" },
+		{ machineId: "" },
+	])("rejects invalid authorization results %j", async (delta) => {
+		const { machines } = createAllAuthServer({
+			...options,
+			machineKey,
+			fetch: async () => Response.json({ ...identity, ...delta }),
+		});
+		await expect(machines.verify({ ...access, token })).rejects.toMatchObject({
+			code: "INVALID_ALLAUTH_RESPONSE",
+		});
+	});
+	it("binds the organization and checks for extra scopes on issue", async () => {
+		const { machines } = createAllAuthServer({
+			...options,
+			machineKey,
+			fetch: async () =>
+				Response.json({
+					...organization,
+					...issued,
+					scopes: [...access.scopes, "reports:write"],
+				}),
+		});
+		await expect(
+			machines.verifyOrganizationKey({
+				...access,
+				key,
+				organizationId: "beta",
+			}),
+		).rejects.toMatchObject({ code: "INVALID_ALLAUTH_RESPONSE" });
+		await expect(machines.issue(access)).rejects.toMatchObject({
+			code: "INVALID_ALLAUTH_RESPONSE",
+		});
+	});
+});
