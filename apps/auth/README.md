@@ -2,7 +2,7 @@
 
 AllAuth provides managed and self-hosted authentication, account security and organization management. The service lives in `apps/auth` and supports separate development and production environments.
 
-The platform source is available under the MIT license. The React SDK is published separately as versioned GitHub releases and downloadable archives. [MIT license](../../LICENSE.md) · [Third-party notices](../../THIRD_PARTY_NOTICES.md) · [SDK releases](https://github.com/allauth-co/allauth-sdk/releases)
+The platform source is available under the MIT license. The SDKs are published separately as versioned GitHub releases and downloadable archives. [MIT license](../../LICENSE.md) · [Third-party notices](../../THIRD_PARTY_NOTICES.md) · [SDK releases](https://github.com/allauth-co/allauth-sdk/releases)
 
 - [Self-hosting and recovery](../../docs/SELF_HOSTING.md)
 - [Hosted plans](https://allauth.co/pricing)
@@ -20,7 +20,7 @@ Free includes AllAuth attribution, up to 20 members per application end-user org
 
 ## Authentication architecture
 
-AllAuth React SDK 2.0.0 owns the client, components and signed proxy integration. Its package has zero Better Auth dependencies and works with the existing platform endpoints. Customers choose when to upgrade their applications. [Integration guide](INTEGRATION.md) · [SDK 2.0.0 release notes](https://allauth.co/releases/sdk-2-0-0)
+[AllAuth React SDK 2.1.0](https://github.com/allauth-co/allauth-sdk/releases/tag/v2.1.0) includes the client, components and signed Next.js proxy. It has no Better Auth dependencies. Customers choose when to upgrade their applications. [Integration guide](INTEGRATION.md) · [Release notes](https://allauth.co/releases/sdk-2-1-0) · [JavaScript client](../../docs/content/docs/integrations/allauth-js-sdk.mdx) · [TypeScript server SDK](../../docs/content/docs/integrations/allauth-server-sdk.mdx)
 
 The platform and self-hosted server use AllAuth for project authentication, hosted sign-in and the shared OAuth/OIDC issuer. A database writer lease keeps concurrent requests on the admitted revision. Previously issued sessions, credentials and installed SDKs retain their wire formats. Historical implementations run in development fixtures for migration comparisons. [Engine interface](lib/auth-engine.ts) · [Platform issuer](lib/platform-issuer.ts) · [Provider inventory](PLUGINS.md) · [Self-hosted upgrades](../../docs/SELF_HOSTING.md)
 
