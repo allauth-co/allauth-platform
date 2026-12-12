@@ -68,7 +68,7 @@
     "@radix-ui/react-toggle-group": "^1.2.2",
     "@radix-ui/react-tooltip": "^1.4.2",
     "@react-email/components": "^1.0.8",
-    "@simplewebauthn/browser": "13.3.0",
+    "@simplewebauthn/browser": "14.0.0",
     "@simplewebauthn/server": "13.3.3",
     "@tanstack/query-core": "5.108.4",
     "@tanstack/react-form": "1.33.6",
