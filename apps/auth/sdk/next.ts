@@ -397,11 +397,14 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 						(endpoint === "organization/access-keys" &&
 							!new URL(request.url).search) ||
 						endpoint === "organization/enrollment" ||
+						endpoint === "agent/tasks/decide" ||
+						endpoint === "agent/tasks/revoke" ||
 						endpoint === "registration/request" ||
 						endpoint === "registration/accept" ||
 						endpoint === "sdk/device-accounts/switch" ||
 						endpoint === "sdk/device-accounts/remove")) ||
 				(request.method === "GET" && endpoint === "sdk/device-accounts") ||
+				(request.method === "GET" && endpoint === "agent/tasks") ||
 				(request.method === "GET" &&
 					/^sso\/callback\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/.test(
 						endpoint,

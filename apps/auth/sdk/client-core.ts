@@ -186,6 +186,32 @@ type RequestOptions = ClientQueryOptions & {
 	method?: "GET" | "POST";
 };
 
+/** Read permissions that a task owner may approve once each. */
+export type AllAuthTaskScope =
+	| "allauth.profile.read"
+	| "allauth.organizations.read"
+	| "allauth.sessions.summary";
+
+/** An agent request for review. Treat names and reasons as untrusted text. */
+export interface AllAuthAgentTask {
+	task_id: string;
+	agent_id: string;
+	agent_name: string;
+	host_name: string;
+	reason: string;
+	capabilities: AllAuthTaskScope[];
+	executed: AllAuthTaskScope[];
+	created_at: string;
+	expires_at: string;
+	status:
+		| "pending"
+		| "approved"
+		| "denied"
+		| "revoked"
+		| "expired"
+		| "completed";
+}
+
 /** An account already signed in on this browser. Refresh handles after switching. */
 export interface AllAuthDeviceAccount {
 	handle: string;
@@ -829,6 +855,32 @@ export function createBrowserClient(
 	>(request);
 	return {
 		getSession,
+		/** Present the exact requested capabilities for an explicit owner decision. */
+		agentTasks: {
+			list: get<{
+				tasks: AllAuthAgentTask[];
+				analytics: Record<
+					| "executions"
+					| "pending"
+					| "completed"
+					| "denied"
+					| "revoked"
+					| "expired",
+					number
+				>;
+			}>("agent/tasks"),
+			decide: post<
+				{ status: "approved" | "denied" },
+				{
+					task_id: string;
+					capabilities: readonly AllAuthTaskScope[];
+					action: "approve" | "deny";
+				}
+			>("agent/tasks/decide"),
+			revoke: post<{ status: "revoked" }, { task_id: string }>(
+				"agent/tasks/revoke",
+			),
+		},
 		/** Switch between verified browser accounts without reading their credentials. */
 		deviceAccounts: {
 			list: get<AllAuthDeviceAccount[]>("sdk/device-accounts"),

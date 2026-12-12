@@ -38,6 +38,8 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 		"sign-in/sso",
 		"organization/join-managed",
 		"organization/enrollment",
+		"agent/tasks/decide",
+		"agent/tasks/revoke",
 		"organization/access-keys",
 		"registration/request",
 		"registration/accept",
@@ -71,6 +73,26 @@ describe("Next.js AllAuth app proxy boundaries", () => {
 				"allauth-proxy-signature",
 			),
 		).toMatch(/^[0-9a-f]{64}$/);
+	});
+	it("allows owners to read their task list and keeps agent execution off the browser proxy", async () => {
+		const handler = createAllAuthProxy({
+			project,
+			proxySecret: secret,
+			appOrigin: origin,
+		});
+		const path = "agent/tasks";
+		expect((await handler(incoming(path), context(path))).status).toBe(200);
+		for (const route of [
+			path,
+			"agent/execute",
+			"agent/register",
+			"agent/request-capability",
+		]) {
+			expect(
+				(await handler(incoming(route, "POST", "{}"), context(route))).status,
+			).toBe(404);
+		}
+		expect(fetcher).toHaveBeenCalledTimes(1);
 	});
 	it.each([
 		"managed-organizations",

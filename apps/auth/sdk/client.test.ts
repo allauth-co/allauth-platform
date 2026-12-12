@@ -429,3 +429,37 @@ describe("first-party SDK client", () => {
 		expect(fetch).toHaveBeenCalledOnce();
 	});
 });
+
+it("sends owner decisions only for the exact displayed task permissions", async () => {
+	browser();
+	const calls: unknown[] = [];
+	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		calls.push([
+			new URL(url).pathname,
+			init.method,
+			init.body ? JSON.parse(String(init.body)) : null,
+		]);
+		return Response.json({});
+	});
+	const { agentTasks } = createAllAuthClient("/api/allauth", vi.fn());
+	await agentTasks.list();
+	await agentTasks.decide({
+		task_id: "first",
+		capabilities: ["allauth.profile.read"],
+		action: "deny",
+	});
+	await agentTasks.revoke({ task_id: "second" });
+	expect(calls).toEqual([
+		["/api/allauth/agent/tasks", "GET", null],
+		[
+			"/api/allauth/agent/tasks/decide",
+			"POST",
+			{
+				task_id: "first",
+				capabilities: ["allauth.profile.read"],
+				action: "deny",
+			},
+		],
+		["/api/allauth/agent/tasks/revoke", "POST", { task_id: "second" }],
+	]);
+});

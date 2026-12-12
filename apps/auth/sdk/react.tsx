@@ -90,6 +90,7 @@ import type {
 } from "./client";
 
 export type {
+	AllAuthAgentTask,
 	AllAuthClient,
 	AllAuthClientError,
 	AllAuthDeviceAccount,
@@ -99,6 +100,7 @@ export type {
 	AllAuthPublicMetadata,
 	AllAuthSession,
 	AllAuthSessionState,
+	AllAuthTaskScope,
 	AllAuthUser,
 } from "./client";
 export type { TenantBillingScope, TenantBillingState } from "./tenant-billing";
