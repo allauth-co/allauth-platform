@@ -104,6 +104,25 @@ async function configurationResponse(
 	const managed = await dependencies.capabilities?.(scope);
 	let stored: StoredAuthPolicy;
 	if (input) {
+		if (scope.type !== "project" && input.policy.accountSecurity)
+			throw httpError("BAD_REQUEST", {
+				message: "Account controls require an application project.",
+			});
+		if (scope.type === "project" && !input.policy.accountSecurity) {
+			// Legacy editors omit this field. Explicitly sending {} clears all controls.
+			const existing = (await dependencies.read(scope.id)).policy
+				.accountSecurity;
+			if (existing) input.policy.accountSecurity = existing;
+		}
+		if (
+			input.policy.accountSecurity?.verifyNewDevices &&
+			(!input.policy.requireEmailVerification ||
+				(!providers.email && input.policy.mfaMode !== "required"))
+		)
+			throw httpError("BAD_REQUEST", {
+				message:
+					"New device verification requires verified emails and either configured email delivery or required MFA.",
+			});
 		if (
 			input.policy.supportAccess &&
 			(scope.type !== "project" ||

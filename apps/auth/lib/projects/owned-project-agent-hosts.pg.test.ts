@@ -15,8 +15,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { clerkCompatiblePasswords } from "../clerk-password";
 import { extraServerPlugins } from "../features/server";
-import { agentPostgresFixture } from "../testing/agent-postgres-fixture";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
+import { projectPostgresFixture } from "../testing/project-postgres-fixture";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import { projectSecret } from "./runtime";
 
@@ -183,7 +183,7 @@ describe.skipIf(!existsSync(fixture))(
 				container: string;
 				DATABASE_URL: string;
 			};
-			const url = agentPostgresFixture(config);
+			const url = projectPostgresFixture(config);
 			administrator = new Pool({ connectionString: url.href, max: 1 });
 			await administrator.query(`CREATE DATABASE "${name}"`);
 			created = true;

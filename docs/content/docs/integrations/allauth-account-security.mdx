@@ -1,0 +1,93 @@
+---
+title: AllAuth project account security
+description: Set password lockout, unfamiliar device verification, session deadlines and recent sign-in requirements for each project.
+---
+
+Open **User & authentication → Account security** for the selected application
+environment. Each control starts off. These settings apply to project accounts.
+Platform administrator accounts retain their existing policy.
+
+## Password attempts and unfamiliar devices
+
+**Lock repeated password failures** counts incorrect passwords against the same
+credential, including attempts through the username, primary email or a
+configured email alias from different IP addresses. A successful password check
+clears the streak before lockout. The configured lock lasts for a fixed
+duration. Attempts during that time do not extend it. Sign-in keeps returning
+the usual invalid-credentials response even for a correct password while locked.
+
+Password recovery and other configured sign-in methods remain available.
+Replacing a password starts a new count. IP limits, MFA challenge limits and
+existing security rules still apply independently. Monitor mode for IP rules
+does not disable account controls. Look for `security.account-locked` in Logs.
+
+**Verify unfamiliar devices** requires extra proof after password verification
+when the browser has no recognized device cookie for this account. This
+includes the first sign-in and browsers with cleared cookies. An enrolled
+account enters the standard second-factor challenge even if it also presents
+a remembered MFA cookie. Other accounts receive HTTP 403 with code
+`NEW_DEVICE_VERIFICATION_REQUIRED`. Offer an email code or another verified
+sign-in method and complete that sign-in normally. The error itself sends
+no message. A successful verified sign-in registers the device for future
+password checks.
+
+Enable verified email addresses and configure email delivery or require MFA
+before switching on this check. Test the alternate sign-in flow in your app
+first. The check uses the signed device cookie and the project's device
+registry. Impossible-travel monitoring remains advisory.
+
+## Session checks and sensitive changes
+
+- **Idle timeout** extends the activity window when AllAuth verifies the active
+  session through `/get-session`, activates a saved account, or renews a
+  session. Listing saved accounts leaves inactive sessions alone. Signed
+  backend checks count as activity even with `disableRefresh=true`. That
+  flag still prevents rolling renewal and cookie refresh. Avoid background
+  polling when a user is inactive.
+- **Absolute lifetime** sets a hard deadline at the next sign-in. A rolling
+  refresh or credential rotation cannot extend that deadline. An earlier
+  expiry or revocation takes precedence. Revoke existing sessions from Users
+  or Sessions to end access immediately.
+- **Recent sign-in** checks the age of the original sign-in before credential
+  changes, account deletion, linked-account changes, phone enrollment or
+  removal, personal API key changes and one-time session token generation.
+  A stale session receives HTTP 403 with `REVERIFICATION_REQUIRED`. Ask the
+  user to sign in again and then retry the action. An ordinary refresh
+  does not satisfy this check. Existing stricter checks continue to apply.
+
+## Management API
+
+Read `GET /api/admin/configuration?project=<slug>` as a verified workspace
+administrator. Add `accountSecurity` to the returned policy and send the
+complete policy with its current version in a same-origin `PATCH` request.
+Omitting the entire field preserves the current controls for older clients.
+An explicit empty object disables all controls. Supplying a partial object
+replaces the previous controls with those specified.
+
+```json
+{
+  "accountSecurity": {
+    "passwordLockout": {
+      "maxFailures": 5,
+      "windowSeconds": 900,
+      "blockSeconds": 900
+    },
+    "verifyNewDevices": true,
+    "idleSeconds": 1800,
+    "absoluteSeconds": 86400,
+    "reverificationSeconds": 300
+  }
+}
+```
+
+| Optional field | Accepted values |
+| --- | --- |
+| `passwordLockout` | All three integer fields together. 3–100 failures and 60–86,400 seconds for each duration |
+| `verifyNewDevices` | Boolean |
+| `idleSeconds` | 60–2,592,000, at most the absolute lifetime when both are set |
+| `absoluteSeconds` | 300–31,536,000 |
+| `reverificationSeconds` | 60–86,400 |
+
+Self-hosted deployments should apply migration
+`038-project-session-security.sql` and update all service replicas before
+turning on these controls.
