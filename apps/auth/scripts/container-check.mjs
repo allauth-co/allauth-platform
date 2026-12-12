@@ -187,10 +187,10 @@ async function checkRecovery({
 		assert.equal(
 			await query(
 				`SELECT count(*) FROM "${realm}"."allauthMigrations"
-			WHERE name IN ('030-auth-methods.sql', '031-travel.sql', '033-registration.sql', '034-machine-identities.sql', '035-agent-task-consent.sql', '036-organization-enrollment.sql', '038-project-session-security.sql', '039-jwt-templates.sql', '040-session-tasks.sql', '042-profile-emails.sql', '045-workspace-operators.sql')`,
+			WHERE name IN ('030-auth-methods.sql', '031-travel.sql', '033-registration.sql', '034-machine-identities.sql', '035-agent-task-consent.sql', '036-organization-enrollment.sql', '038-project-session-security.sql', '039-jwt-templates.sql', '040-session-tasks.sql', '042-profile-emails.sql', '045-workspace-operators.sql', '046-phone-proof.sql')`,
 				target,
 			),
-			"11",
+			"12",
 		);
 	}
 	// Exercise writes only on the disposable recovered copy. Reading reports
@@ -377,6 +377,7 @@ async function checkProjectProvisioning(origin) {
 		"040-session-tasks.sql",
 		"042-profile-emails.sql",
 		"045-workspace-operators.sql",
+		"046-phone-proof.sql",
 	]) {
 		assert.equal(
 			await query(
