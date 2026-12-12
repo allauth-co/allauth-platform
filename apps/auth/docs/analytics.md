@@ -6,10 +6,11 @@ Daily activity and actual identity creation/deletion facts live in each realm's 
 
 ## Endpoints
 
-Both endpoints require a fresh, verified, active administrator. Project selection uses the existing scoped control request; a genuine platform owner can administer a selected project through the trusted server callback. Requests cannot choose a database schema or grant themselves a project role.
+The console requires a current, verified administrator session. Use `/api/auth/control` for platform accounts and `/api/projects/{slug}/auth/control` for the selected environment on the console origin. The server checks the session and administrator rights inside the selected project transaction. Project requests require a workspace owner or administrator, or a platform administrator. Protected workspaces require a platform administrator. Requests cannot choose a database schema or grant themselves a project role.
 
 - `GET /api/auth/control/analytics` returns summary metrics, chart buckets, definitions and collection coverage.
 - `GET /api/auth/control/analytics/entities` returns the exact identities represented by a cohort, with bounded pagination and safe current profiles.
+- `GET /api/auth/control/analytics/history` returns a retention table or a user activity calendar. Its query parameters are described separately below.
 
 Common query parameters:
 
@@ -44,7 +45,18 @@ Migration `006-analytics.sql` establishes the collection timestamp and imports s
 
 Chart `values` are `null` for unknown or incomplete history, rather than fake zero. `observed` holds actual collected values for a distinct partial-data rendering. Hide unknown points; identify partial points clearly. Organization `traffic` and per-point sign-in fields are `null`: user sign-in attempts are not automatically attributed to an organization. User sign-in/failure traffic comes from canonical completion events and survives audit deletion. Pending MFA does not count as completed sign-in.
 
-The public TypeScript contract is in `lib/control/analytics-types.ts`. Analytics facts have no automatic age-based pruning; audit retention is controlled separately.
+The summary and drill-down contracts are in `lib/control/analytics-types.ts`. Analytics facts have no automatic age-based pruning. Audit retention is controlled separately.
+
+## History reports
+
+The native console history route accepts one report per request. It rejects repeated or unknown parameters, bearer credentials, expired sessions and access outside the authorized realm. Responses have `Cache-Control: no-store`. Both reports return inclusive UTC dates, the collection start, the first complete day and `through`, the earlier of yesterday and the selected end date. The response types are in `lib/control/analytics-history.ts`.
+
+- `report=retention&entity=users&from=2024-01-01&to=2024-03-31` groups registrations by Monday week, clipped to the supplied 1–186 UTC days. Both dates are required. The optional entity selects `users` (default) or `organizations`. The denominator includes inactive and later deleted registrations. Each member can count once in each independent window of days 1–7, 8–14, 22–28 and 50–56 after their own creation date. Creation day is excluded.
+- `report=user&userId=example&range=30d&end=2024-03-31` returns one day per date for an existing non-guest account. The required user ID is an exact match. The range uses the values above and defaults to `90d` when omitted. The console initially requests `30d`. The optional end date defaults to today. Missing, guest and deleted accounts return the same 404 response. No profile fields or raw event records are included.
+
+For each retention row, `size` is null for a creation interval with incomplete coverage or one still in progress. Each cell returns a week number and a distinct retained count. Divide by the row size only when the cell is `complete`. A cell returns null for `retained` when the creation interval predates full coverage (`unknown`), the row has no registrations (`empty`), or the last registration date in the row has yet to finish that observation week (`pending`).
+
+Calendar dates are marked `before-account`, `unknown`, `partial`, `in-progress` or `complete`. The `sources` list can include `sign-in`, `session` and `mutation` at most once each. An empty list indicates inactivity only on a complete day. Subscription status and seat counts do not establish paid amounts, so these reports include no revenue estimates.
 
 ## Overview links
 

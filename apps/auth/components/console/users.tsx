@@ -19,6 +19,7 @@ import {
 	getManagementClient,
 	projectManagementPath,
 } from "@/lib/management-client";
+import { UserActivityCalendar } from "./analytics-history";
 import {
 	Badge,
 	CopyValue,
@@ -692,6 +693,18 @@ function UserDrawer({
 							</button>
 						))}
 					</div>
+					{tab === "Activity" && (
+						<>
+							{data.user.isAnonymous ? (
+								<p className="text-xs mb-4">
+									Guest activity is excluded from analytics.
+								</p>
+							) : (
+								<UserActivityCalendar project={project} userId={userId} />
+							)}
+							<h3 className="font-medium mb-3">Recent audit events</h3>
+						</>
+					)}
 					{collection && (
 						<SearchField
 							value={search}
