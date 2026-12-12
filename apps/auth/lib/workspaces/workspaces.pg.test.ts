@@ -2971,12 +2971,14 @@ describe.skipIf(!existsSync(fixturePath))(
 					`SELECT to_regclass($1) IS NOT NULL AS managed,
 						to_regclass($2) IS NOT NULL AS exclusions,
 						to_regprocedure($3) IS NOT NULL AS protected,
-						to_regprocedure($4) IS NOT NULL AS enterprise`,
+						to_regprocedure($4) IS NOT NULL AS enterprise,
+						to_regprocedure($5) IS NOT NULL AS redaction`,
 					[
 						`"${schema}"."allauthManagedOrganization"`,
 						`"${schema}"."allauthManagedOrganizationExclusion"`,
 						`"${schema}".allauth_guard_managed_organization_write()`,
 						`"${schema}".allauth_guard_managed_organization_enterprise()`,
+						`"${schema}".allauth_operator_event_type(text)`,
 					],
 				);
 				expect(installed.rows[0]).toEqual({
@@ -2984,6 +2986,7 @@ describe.skipIf(!existsSync(fixturePath))(
 					exclusions: true,
 					protected: true,
 					enterprise: true,
+					redaction: true,
 				});
 				const initial = await removalData(await preview());
 				expect(initial.blocked).toBeNull();
@@ -3107,6 +3110,31 @@ describe.skipIf(!existsSync(fixturePath))(
 					).rowCount,
 				).toBe(2);
 			}, 30000);
+
+			it("protects active report grants while allowing unused environments after revocation", async () => {
+				const { first, pool, workspaceId, preview, remove } =
+					await setup("remove-reports");
+				const initial = await removalData(await preview());
+				expect(initial.blocked).toBeNull();
+				const seat = randomUUID();
+				await pool.query(
+					`INSERT INTO public."allauthWorkspaceMember" (id,"workspaceId","userId",role) VALUES ($1,$2,$3,'member')`,
+					[seat, workspaceId, bob.principal.user.id],
+				);
+				await pool.query(
+					`INSERT INTO public."allauthWorkspaceReportGrant" ("memberId","projectId",analytics,audit,revision) VALUES ($1,$2,true,false,$3)`,
+					[seat, first.id, randomUUID()],
+				);
+				expect((await removalData(await preview())).blocked).toContain(
+					"Production",
+				);
+				expect((await remove(initial.revision)).status).toBe(409);
+				await pool.query(
+					'DELETE FROM public."allauthWorkspaceMember" WHERE id=$1',
+					[seat],
+				);
+				expect((await removalData(await preview())).blocked).toBeNull();
+			});
 
 			it("keeps busy, integrated and unknown realms intact", async () => {
 				const { first, pool, preview, remove } = await setup("remove-busy");

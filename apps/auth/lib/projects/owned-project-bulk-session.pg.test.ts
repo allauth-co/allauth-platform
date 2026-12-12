@@ -7,12 +7,15 @@ import { getTestInstance } from "better-auth/test";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createAllAuthProxy } from "../../sdk-server/index";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { extraServerPlugins } from "../features/server";
 import { dropClosedFixtureDatabase } from "../testing/postgres-fixture";
 import { createOwnedProjectEngine } from "./owned-project-engine";
 import { issuerDigest } from "./owned-project-issuer-http";
+import { projectProxySecret, verifiedProjectRequest } from "./proxy";
+import type { Project } from "./registry";
 
 const fixturePath = new URL(
 	"../../../../.secrets/local-postgres.json",
@@ -219,6 +222,164 @@ describe.skipIf(!existsSync(fixturePath))(
 			return response.json() as Promise<unknown>;
 		}
 
+		it("binds a single satellite redemption to the initiating browser, registered app and live session", async () => {
+			const primary = "https://app.example",
+				target = "https://reports.example",
+				other = "https://portal.example";
+			const binding: Project = {
+				id: randomUUID(),
+				name: "Fixture",
+				slug,
+				schemaName: schema,
+				primaryOrigin: primary,
+				origins: [primary, target, other],
+				applicationId: randomUUID(),
+				environment: "production",
+				workspaceId: randomUUID(),
+				brokerClientId: "fixture",
+				brokerSecret: "fixture",
+				proxyVersion: randomUUID(),
+				createdBy: "fixture",
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			};
+			const env = {
+				ALLAUTH_AUTH_SECRET: signingSecret,
+				BETTER_AUTH_SECRET: signingSecret,
+			};
+			const user = await account("shared-domains");
+			const signed = await signIn(user.email);
+			await database.query(
+				`UPDATE "${schema}"."user" SET "emailVerified"=true WHERE id=$1`,
+				[user.id],
+			);
+			const candidate = createOwnedProjectEngine({
+				database,
+				project: binding,
+				baseURL: origin,
+				basePath,
+				trustedOrigins: binding.origins,
+				signingSecret,
+				policy: defaultAuthPolicy,
+				trustedIP: () => "203.0.113.41",
+				sdk: { satellite: binding },
+			});
+			const proxy = (appOrigin: string) =>
+				createAllAuthProxy({
+					appOrigin,
+					allauthURL: origin,
+					project: slug,
+					proxySecret: projectProxySecret(binding, env),
+					satellite: {
+						primaryOrigin: primary,
+						satelliteOrigins: [target, other],
+						returnPath: "/home",
+					},
+				});
+			const targetProxy = proxy(target),
+				source = proxy(primary);
+			const fetcher = vi
+				.spyOn(globalThis, "fetch")
+				.mockImplementation(async (url, init) => {
+					const incoming = new Request(url, init);
+					expect(incoming.url).toBe(issuer + "/sdk/satellite");
+					expect(incoming.headers.has("allauth-proxy-signature")).toBe(true);
+					return candidate.dispatch(
+						await verifiedProjectRequest(incoming, binding, env, {
+							consumeBody: true,
+						}),
+					);
+				});
+			const start = (caller = target) =>
+				targetProxy(
+					new Request(target + "/api/allauth/satellite/start", {
+						method: "POST",
+						headers: { origin: caller },
+					}),
+				);
+			const flow = async () => {
+				const begin = await start();
+				expect(begin.status).toBe(303);
+				const state = begin.headers.getSetCookie()[0]!.split(";")[0]!;
+				expect(state).toMatch(/^__Host-/);
+				const authorize = begin.headers.get("location")!;
+				const fromPrimary = (address: string) =>
+					source(new Request(address, { headers: { cookie: signed.cookie } }));
+				expect(
+					(
+						await fromPrimary(
+							authorize.slice(0, -1) + (authorize.endsWith("0") ? "1" : "0"),
+						)
+					).status,
+				).toBe(403);
+				const grant = await fromPrimary(authorize);
+				expect(grant.status).toBe(303);
+				const complete = grant.headers.get("location")!;
+				expect(
+					complete.startsWith(target + "/api/allauth/satellite/complete/"),
+				).toBe(true);
+				expect(complete).not.toContain(signed.cookie.split("=")[1]);
+				expect(complete).not.toContain(state.split("=")[1]);
+				return { state, complete };
+			};
+			try {
+				expect((await start(other)).status).toBe(403);
+				expect(
+					(
+						await candidate.dispatch(
+							new Request(issuer + "/sdk/satellite", {
+								method: "POST",
+								headers: { origin: primary, cookie: signed.cookie },
+							}),
+						)
+					).status,
+				).toBe(403);
+				const { state, complete } = await flow();
+				const finish = (cookie: string, url = complete, app = targetProxy) =>
+					app(new Request(url, { headers: { cookie } }));
+				expect((await finish("")).status).toBe(403);
+				expect((await finish(state + "; " + signed.cookie)).status).toBe(403);
+				expect(
+					(await finish(state.replace(/=.*/, "=" + "1".repeat(64)))).status,
+				).toBe(403);
+				expect(
+					(await finish(state, complete.replace(target, other), proxy(other)))
+						.status,
+				).toBe(403);
+				const race = await Promise.all([finish(state), finish(state)]);
+				expect(race.map((x) => x.status).sort()).toEqual([303, 403]);
+				const landing = race.find((x) => x.status === 303)!;
+				expect(landing.headers.get("location")).toBe(target + "/home");
+				const cookie = landing.headers
+					.getSetCookie()
+					.find((c) => c.startsWith(cookieName + "="))!;
+				expect(cookie).toContain("HttpOnly");
+				expect(cookie).not.toMatch(/Domain=|Max-Age/i);
+				expect(
+					await read(candidate.dispatch, cookie.split(";")[0]!),
+				).toMatchObject({ session: { id: signed.id } });
+				const expired = await flow();
+				await database.query(
+					`UPDATE "${schema}".verification SET "expiresAt"=now() WHERE identifier LIKE 'satellite:%'`,
+				);
+				expect((await finish(expired.state, expired.complete)).status).toBe(
+					403,
+				);
+				const pending = await flow();
+				await database.query(`DELETE FROM "${schema}".session WHERE id=$1`, [
+					signed.id,
+				]);
+				expect((await finish(pending.state, pending.complete)).status).toBe(
+					403,
+				);
+				expect(
+					await read(candidate.dispatch, cookie.split(";")[0]!),
+				).toBeNull();
+			} finally {
+				fetcher.mockRestore();
+			}
+		});
+
 		it("exchanges legacy and owned one-time session transfers once without setting a cookie", async () => {
 			const user = await account("server-session-transfer");
 			const signed = await signIn(user.email);
@@ -365,18 +526,24 @@ describe.skipIf(!existsSync(fixturePath))(
 			const unaffected = await seedGrants(clientId, user.id, active.id);
 			const deferred: (() => Promise<void>)[] = [];
 			const deliveries: string[] = [];
-			const writerDatabase = new Pool({ connectionString: database.options.connectionString, max: 2 });
-			const candidate = engine({
-				defer(task) {
-					deferred.push(task);
+			const writerDatabase = new Pool({
+				connectionString: database.options.connectionString,
+				max: 2,
+			});
+			const candidate = engine(
+				{
+					defer(task) {
+						deferred.push(task);
+					},
+					async post(url, body) {
+						expect(url.href).toBe(endpoint);
+						expect(await read(native.handler, sibling.cookie)).toBeNull();
+						deliveries.push(body.get("logout_token")!);
+						return 204;
+					},
 				},
-				async post(url, body) {
-					expect(url.href).toBe(endpoint);
-					expect(await read(native.handler, sibling.cookie)).toBeNull();
-					deliveries.push(body.get("logout_token")!);
-					return 204;
-				},
-			}, writerDatabase);
+				writerDatabase,
+			);
 
 			const refused = await engine().dispatch(
 				revoke("/revoke-other-sessions", { cookie: active.cookie, origin }),
@@ -390,9 +557,11 @@ describe.skipIf(!existsSync(fixturePath))(
 				sid: sibling.id,
 			});
 
-			const response = await candidate.dispatch(
-				revoke("/revoke-other-sessions", { cookie: active.cookie, origin }),
-			).finally(() => writerDatabase.end());
+			const response = await candidate
+				.dispatch(
+					revoke("/revoke-other-sessions", { cookie: active.cookie, origin }),
+				)
+				.finally(() => writerDatabase.end());
 			expect(response.status).toBe(200);
 			expect(await response.json()).toEqual({ status: true });
 			expect(response.headers.getSetCookie()).toEqual([]);

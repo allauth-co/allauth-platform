@@ -689,6 +689,13 @@ export async function createOwnedProjectRuntimeCandidate(options: Options) {
 			supportedEventTypes: webhookEventTypes,
 		},
 		sdk: {
+			satellite: hosted
+				? undefined
+				: {
+						primaryOrigin: app,
+						origins: project.origins,
+						proxyVersion: project.proxyVersion,
+					},
 			avatar: avatarStorage,
 			personalApiKeys: true,
 			getBranding: readBranding,

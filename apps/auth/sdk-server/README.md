@@ -121,3 +121,11 @@ const allowed = await billing.guard(
 Every supplied requirement must pass. Treat errors as unavailable access. For one provider feature use `billing.check(subject, feature)`. The browser's status display is advisory.
 
 For enabled metered providers, `billing.usage(subject, { feature, value, idempotencyKey })` reports a positive increment. Commet also supports `billing.seats(subject, event)` for an absolute quantity including zero. Both can affect charges. Reuse the same key only for an identical event. A queue acknowledgement does not confirm provider processing.
+
+## Profile, sign-in and device routes
+
+Deploy `createAllAuthProxy` on the same origin as the app before enabling these controls. Keep the project secret on the server. The browser calls `GET profile/emails` or same-origin JSON `POST` routes under `profile/emails/{request,verify}`, `session-tasks/{status,select-organization,start-mfa,verify-mfa,cancel}` and `session/{devices,forget-device,reverify}`. These routes reject query parameters and bearer credentials.
+
+Forward the proxy response and project cookies intact. A `.session_task` HTTP-only cookie represents pending sign-in. It cannot authorize account access. A `.reverified` HTTP-only cookie is a short-lived proof scoped to an existing session. Check the current session on protected routes and preserve `Cache-Control: no-store`. Keep passwords, enrollment details, backup codes and email verification codes out of logs. For browser callbacks, route `/sign-in?challenge=session-task` to your app's sign-in screen and have the browser read task status.
+
+The same signed proxy also accepts JSON `POST` requests to `phone-number/confirm-sign-up`, `sign-up/phone-number` and `session-tasks/verify-sms`. Preserve the project-scoped `.phone_signup` HTTP-only cookie between steps. The proxy forwards `x-allauth-challenge` for `phone-number/send-otp` and `sign-up/phone-number` using the corresponding SMS and registration challenges. Phone verification alone does not complete sign-up.

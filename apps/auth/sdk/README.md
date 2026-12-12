@@ -217,3 +217,42 @@ Use `client.agentTasks.list()` to display the current owner's tasks. Render name
 React applications can render `<AccountSwitcher />` inside the provider. The prebuilt `SignUp` form follows the project's waitlist and terms settings. Use the same version for the browser and Next.js proxy.
 
 Use `client.issueTemplateToken({ template: "reports" })` for a configured token template when signed in. Use the returned `jwt` only with its configured audience. Keep it in memory, discard it by `expiresAt`, and never treat it as an AllAuth session. The receiving service must verify the dedicated issuer, signature, type, expiration and audience.
+
+## Pending sign-in tasks
+
+Upgrade the signed application proxy with the browser client before enabling sign-in tasks. A successful sign-in or MFA request can return `sessionTaskRedirect: true`. The old session has been cleared. Keep the user in sign-in until the final step returns a matching session and user. Check `error` on every response.
+
+Within `AllAuthProvider`, `SignIn` and `SignUp` automatically present these steps. Serve `SignIn` at `/sign-in` for browser callbacks and provide `forgotPasswordUrl` for recovery. To build a separate continuation screen, mount `<SessionTasks afterSignInUrl="/account" />`. Use a known local path and never pass an untrusted query value directly.
+
+1. Call `client.sessionTasks.status()` after a pending result or on a same-origin sign-in callback with `challenge=session-task`. Treat the URL only as a prompt to check the pending cookie. If the task expired, restart sign-in.
+2. For `select-organization` render the supplied organisations. Use `status({ offset: 50 })` for the next page if `hasMore`. Call `selectOrganization({ organizationId })` on the same object with the selected ID. A new task may follow.
+3. For `enroll-mfa` call `startMfa({ password })` when `passwordRequired` is true, otherwise `startMfa()`. Let the user enter the `totpURI` secret in their authenticator and save the one-time `backupCodes` privately. Keep them in memory only, out of logs, third-party QR services and analytics. Call `verifyMfa({ code })` with the six-digit authenticator code.
+4. Offer `cancel()` to clear the pending sign-in. On `PASSWORD_RESET_REQUIRED` direct the user to password recovery.
+
+## Additional email addresses
+
+`UserProfile` shows the contact panel automatically for eligible users when the public configuration includes `profileEmails: true`. Custom layouts can mount `<ProfileEmails />` inside the provider.
+
+When profile email management is enabled, call `client.profileEmails.list()` for the primary address, verified contacts and `canPromote`. Secondary addresses are contacts only. Sign-in and account recovery use the primary. Address changes need a recent sign-in. The service rechecks eligibility when confirming a change.
+
+Use `client.profileEmails.request({ action: "add", email })` for a new address or supply the address `id` and action `"remove"` or `"promote"` for an existing contact. A request ID alone does not confirm delivery or eligibility. Call `client.profileEmails.verify({ requestId, code })` with the new address's code for addition or the primary's code for removal. For promotion, include both `code` from the proposed address and `primaryCode` from the current primary. Refresh displayed account details after confirmation.
+
+## Remembered devices and reverification
+
+Mount `<TrustedDevices />` inside `AllAuthProvider` on your account security page to opt in. This panel is separate from account switching and session revocation.
+
+Use `client.sessionSecurity.devices({ offset: 0 })` to read up to 50 recognized browsers and remembered MFA devices. Follow `hasMore` with offsets in steps of 50. Before forgetting a device, check `reverification.fresh`. A stale session requires a new sign-in for method `"sign-in"`. Otherwise use `client.sessionSecurity.reverify({ password })` and include a new six-digit `code` for `"password-totp"`. Never save credentials or proof cookies in application storage.
+
+After explicit confirmation call `client.sessionSecurity.forgetDevice({ id, kind })` or `forgetDevice({ all: true })` and refresh the list. If the server responds with `REVERIFICATION_REQUIRED`, fetch current requirements and ask the user to confirm again. Forgetting removes device recognition or MFA trust. Active sessions remain signed in.
+
+## Phone registration and SMS verification
+
+Use `client.phone.status()` to check availability. When `phoneSignUp` is enabled, apply the project's registration and terms controls first. Ask for a number with country code and send `client.phone.sendCode({ phone, purpose: "sign-up" })` with a fresh SMS challenge when required. Keep the returned `id` in memory for this sign-up.
+
+1. Call `client.phone.confirmSignUp({ id, code })` with the SMS code. Check for `verified: true`.
+2. Request a separate email code through `client.emailOtp.sendVerificationOtp({ email, type: "sign-in" })`.
+3. Call `client.signUp.phone({ id, email, name, otp })` with the email code and a fresh registration challenge when required. Complete any pending sign-in tasks before proceeding.
+
+When `smsSecondFactor` is on, hide standalone SMS sign-in. If `client.sessionTasks.status()` returns `verify-sms`, display only `suffix` and ask the user to enter their enrolled number. Call `client.phone.sendCode({ phone, purpose: "second-factor" })`, then `client.sessionTasks.verifySms({ id, code })` with its returned ID and the SMS code. Continue organisation selection or authenticator setup if requested. Keep phone numbers, verification codes and bot proofs out of logs.
+
+`SignUp` offers SMS registration after the registration gates when both public configuration and phone status enable it. `SessionTasks` handles `verify-sms`. Custom flows can use `PhoneSignUp` and `SmsFactor` after applying equivalent project controls. For headless requests, render the `field` from `useSmsChallenge(basePath)` before sending a text. Pass its `fetchOptions` as the second argument to `phone.sendCode` and call `reset()` after each attempt. Use `useRegistrationChallenge` separately for `signUp.phone` and wait for the corresponding `blocked` flag to clear before submitting.

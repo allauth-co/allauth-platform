@@ -1,3 +1,4 @@
+import type { AllAuthSessionTaskName } from "../sdk/client-core";
 import { createBrowserClient } from "../sdk/client-core";
 import { signInWithPopup } from "../sdk/oauth-popup";
 import { createTenantBillingClient } from "../sdk/tenant-billing";
@@ -6,17 +7,24 @@ export type {
 	AllAuthAgentTask,
 	AllAuthClientError,
 	AllAuthDeviceAccount,
+	AllAuthDeviceSecurity,
 	AllAuthInvitation,
 	AllAuthOrganization,
 	AllAuthOrganizationMember,
 	AllAuthOrganizationRole,
 	AllAuthPasskey,
 	AllAuthPermissions,
+	AllAuthProfileEmailRequest,
+	AllAuthProfileEmails,
 	AllAuthSession,
 	AllAuthSessionState,
+	AllAuthSessionTask,
+	AllAuthSessionTaskName,
+	AllAuthTaskEnrollment,
 	AllAuthTaskScope,
 	AllAuthTeam,
 	AllAuthTeamMember,
+	AllAuthTrustedDevice,
 	AllAuthUser,
 } from "../sdk/client-core";
 export type { ClientResult } from "../sdk/client-query";
@@ -30,6 +38,8 @@ export type {
 export interface AllAuthBrowserOptions {
 	basePath?: string;
 	onTwoFactorRedirect?: (methods?: string[]) => void;
+	/** Pending sign-in requires a follow-up through sessionTasks.status(). */
+	onSessionTaskRedirect?: (task?: AllAuthSessionTaskName) => void;
 }
 
 /** Use in the browser after hydration. No network traffic starts until the first request or subscription. */
@@ -48,7 +58,13 @@ export function createAllAuthClient(options: AllAuthBrowserOptions = {}) {
 		useActiveMemberRole,
 		useListPasskeys,
 		...client
-	} = createBrowserClient(basePath, onTwoFactorRedirect);
+	} = createBrowserClient(
+		basePath,
+		onTwoFactorRedirect,
+		undefined,
+		undefined,
+		options.onSessionTaskRedirect,
+	);
 	return {
 		...client,
 		billing: createTenantBillingClient(basePath),

@@ -73,5 +73,5 @@ export function useAuthReturnTo(explicit: string | undefined, fallback: string, 
 
 function browserReturnQuery(): string | null {
 	const params = new URLSearchParams(window.location.search);
-	return params.get("returnTo") ?? (params.get("challenge") === "two-factor" ? params.get("callbackUrl") : null);
+	return params.get("returnTo") ?? (["two-factor", "session-task"].includes(params.get("challenge") ?? "") ? params.get("callbackUrl") : null);
 }

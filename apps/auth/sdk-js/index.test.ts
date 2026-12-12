@@ -16,6 +16,44 @@ function browser() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the framework-independent browser client", () => {
+	it("keeps simultaneous organisation reads and permission checks scoped to their tab", async () => {
+		const { transport } = browser();
+		transport.mockImplementation(async () => Response.json({ success: false }));
+		const { organization } = createAllAuthClient();
+		expect(() => organization.forTab(" ")).toThrow(/organization/i);
+		const one = organization.forTab("one");
+		const two = organization.forTab("two");
+		expect(Object.isFrozen(one)).toBe(true);
+		const [, permission] = await Promise.all([
+			one.listMembers({ limit: 10 }),
+			two.hasPermission({ project: ["write"] }),
+			one.getMemberRole(),
+			two.listInvitations(),
+			one.profile(),
+			two.listTeams(),
+			one.listRoles(),
+		]);
+		expect(permission.data?.success).toBe(false);
+		expect(
+			transport.mock.calls.map(([input, init]) => {
+				const url = new URL(String(input));
+				const body = init?.body ? JSON.parse(String(init.body)) : null;
+				return [
+					url.pathname.split("/").pop(),
+					body?.organizationId ?? url.searchParams.get("organizationId"),
+				];
+			}),
+		).toEqual([
+			["list-members", "one"],
+			["has-permission", "two"],
+			["get-active-member-role", "one"],
+			["list-invitations", "two"],
+			["enrollment", "one"],
+			["list-teams", "two"],
+			["list-roles", "one"],
+		]);
+	});
+
 	it("requires a browser and a relative, same-origin proxy path", () => {
 		expect(() => createAllAuthClient()).toThrow(/browser/);
 		browser();

@@ -6,10 +6,13 @@ import {
 	responseCookies,
 	signProxyRequest,
 } from "./proxy-transport";
+import type { AllAuthSatelliteOptions } from "./satellite-server";
+import { createSatelliteRoutes } from "./satellite-server";
 import type { AllAuthSupportAccessOptions } from "./support-server";
 import { createSupportRoutes } from "./support-server";
 
 export type { AllAuthBrokerTwoFactorOptions } from "./broker-two-factor-server";
+export type { AllAuthSatelliteOptions } from "./satellite-server";
 export type { AllAuthSupportAccessOptions } from "./support-server";
 
 export interface AllAuthProxyOptions {
@@ -21,6 +24,8 @@ export interface AllAuthProxyOptions {
 	brokerTwoFactor?: AllAuthBrokerTwoFactorOptions;
 	/** Enable the explicitly registered support callback and safe session restoration. */
 	supportAccess?: AllAuthSupportAccessOptions;
+	/** Explicit session handoff between trusted HTTPS origins registered to this project. */
+	satellite?: AllAuthSatelliteOptions;
 	/** Extract the IP using headers verified by your hosting provider. */
 	getClientIP?: (request: Request) => string | undefined;
 }
@@ -75,6 +80,21 @@ const exactPaths = new Set([
 const pluginPath =
 	/^(?:callback\/[a-zA-Z0-9_-]+|reset-password\/[a-zA-Z0-9_-]+|two-factor\/(?:enable|disable|verify-totp|verify-backup-code|generate-backup-codes|get-totp-uri)|organization\/(?:has-permission|create-role|list-roles|get-role|update-role|delete-role|list|create|update|delete|get-full-organization|set-active|get-active-member|get-active-member-role|check-slug|invite-member|accept-invitation|reject-invitation|cancel-invitation|get-invitation|list-invitations|list-user-invitations|list-members|update-member-role|remove-member|leave|create-team|update-team|remove-team|set-active-team|list-teams|list-user-teams|add-team-member|remove-team-member|list-team-members)|passkey\/(?:generate-register-options|verify-registration|generate-authenticate-options|verify-authentication|list-user-passkeys|delete-passkey|update-passkey)|sso\/(?:sign-in|callback\/[a-zA-Z0-9_-]+))$/;
 const maximumBodyBytes = 262144;
+const browserPosts = new Set([
+	"phone-number/confirm-sign-up",
+	"sign-up/phone-number",
+	"session-tasks/verify-sms",
+	"profile/emails/request",
+	"profile/emails/verify",
+	"session-tasks/status",
+	"session-tasks/select-organization",
+	"session-tasks/start-mfa",
+	"session-tasks/verify-mfa",
+	"session-tasks/cancel",
+	"session/devices",
+	"session/forget-device",
+	"session/reverify",
+]);
 const privateResponseKeys = new Set([
 	"token",
 	"sessiontoken",
@@ -122,6 +142,26 @@ function sdkContinuation(
 		return;
 	const destination = appContinuation(location, app);
 	if (!destination) return;
+	if (
+		destination.pathname === "/sign-in" &&
+		destination.searchParams.getAll("challenge").join() === "session-task" &&
+		((request.method === "GET" && endpoint === "verify-email") ||
+			(request.method === "POST" &&
+				[
+					"sign-in/email",
+					"sign-in/username",
+					"sign-in/email-otp",
+					"sign-in/phone-number",
+					"sign-up/phone-number",
+					"sign-up/email",
+					"email-otp/verify-email",
+					"passkey/verify-authentication",
+					"passkey/verify-registration",
+					"two-factor/verify-totp",
+					"two-factor/verify-backup-code",
+				].includes(endpoint)))
+	)
+		return { sessionTaskRedirect: true };
 	if (
 		request.method === "POST" &&
 		(endpoint === "sign-in/email" || endpoint === "sign-in/username")
@@ -187,18 +227,25 @@ async function boundedRequestBody(
 	return bytes;
 }
 
-function browserResponse(value: unknown, depth = 0): unknown {
+function browserResponse(value: unknown, depth = 0, protect = false): unknown {
 	if (depth > 64) return null;
 	if (Array.isArray(value))
-		return value.map((entry) => browserResponse(entry, depth + 1));
+		return value.map((entry) => browserResponse(entry, depth + 1, protect));
 	if (!value || typeof value !== "object") return value;
 	return Object.fromEntries(
 		Object.entries(value)
 			.filter(
-				([key]) =>
-					!privateResponseKeys.has(key.toLowerCase().replace(/[-_]/g, "")),
+				([key, entry]) =>
+					!privateResponseKeys.has(key.toLowerCase().replace(/[-_]/g, "")) &&
+					(!protect ||
+						key.toLowerCase() !== "code" ||
+						(typeof entry === "string" && /^[A-Z][A-Z0-9_]*$/.test(entry))) &&
+					(!protect ||
+						!/^(?:totpuri|backupcodes|otp|primarycode|secret|proof|jwt)$/i.test(
+							key.replace(/[-_]/g, ""),
+						)),
 			)
-			.map(([key, entry]) => [key, browserResponse(entry, depth + 1)]),
+			.map(([key, entry]) => [key, browserResponse(entry, depth + 1, protect)]),
 	);
 }
 
@@ -258,6 +305,13 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 				.replace(/;\s*Domain=[^;]*/gi, "")
 				.replace(/;\s*Path=[^;]*/gi, "; Path=/");
 			if (!/;\s*Path=/i.test(value)) value += "; Path=/";
+			if (
+				/\.(?:session_task|reverified|phone_signup)=/.test(
+					value.split(";", 1)[0]!,
+				) &&
+				!/;\s*HttpOnly(?:;|$)/i.test(value)
+			)
+				value += "; HttpOnly";
 			if (app.protocol === "http:")
 				value = value
 					.replace(/^__Secure-/, "")
@@ -288,6 +342,7 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 		}
 		if (
 			endpoint === "sign-up/email" ||
+			endpoint === "sign-up/phone-number" ||
 			endpoint === "phone-number/send-otp" ||
 			endpoint === "registration/request"
 		) {
@@ -343,6 +398,26 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 			signal: AbortSignal.timeout(15000),
 		});
 	};
+	const satellite = options.satellite
+		? createSatelliteRoutes(
+				app,
+				options.project,
+				options.proxySecret,
+				options.satellite,
+				(request, body, cookie) => {
+					const headers = new Headers(request.headers);
+					headers.set("content-type", "application/json");
+					return send(
+						new Request(request.url, { headers }),
+						"sdk/satellite",
+						"POST",
+						new TextEncoder().encode(JSON.stringify(body)),
+						cookie,
+					);
+				},
+				cookieHeaders,
+			)
+		: null;
 	const support = options.supportAccess?.enabled
 		? createSupportRoutes({
 				project: options.project,
@@ -375,6 +450,8 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 	) => {
 		const { all = [] } = await context.params;
 		const endpoint = all.join("/");
+		const protectedEndpoint =
+			browserPosts.has(endpoint) || endpoint === "profile/emails";
 		const failure = (error: string, status: number) =>
 			Response.json(
 				{ error: { message: error } },
@@ -382,13 +459,40 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 			);
 		if (request.method === "GET" && endpoint === "popup-return")
 			return popupCompletion();
+		if (satellite && endpoint.startsWith("satellite/"))
+			return satellite(request, endpoint);
 		if (support && endpoint.startsWith("support/"))
 			return support(request, endpoint);
 		if (brokerTwoFactor && endpoint === "broker-two-factor/accept")
 			return brokerTwoFactor.accept(request);
+		if (protectedEndpoint) {
+			if (
+				new URL(request.url).search ||
+				request.method !== (browserPosts.has(endpoint) ? "POST" : "GET")
+			)
+				return failure("Unknown request.", 404);
+			if (
+				request.headers.has("authorization") ||
+				(request.headers.has("sec-fetch-site") &&
+					request.headers.get("sec-fetch-site") !== "same-origin") ||
+				(request.headers.has("origin") &&
+					request.headers.get("origin") !== app.origin)
+			)
+				return failure("A same-origin browser session is required.", 403);
+			if (
+				request.method === "POST" &&
+				request.headers
+					.get("content-type")
+					?.split(";", 1)[0]
+					?.trim()
+					.toLowerCase() !== "application/json"
+			)
+				return failure("Use a JSON request.", 415);
+		}
 		if (
 			!["GET", "POST"].includes(request.method) ||
 			!(
+				protectedEndpoint ||
 				exactPaths.has(endpoint) ||
 				pluginPath.test(endpoint) ||
 				(request.method === "POST" &&
@@ -527,6 +631,35 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 						headers: resultHeaders,
 					});
 				const data: unknown = JSON.parse(body);
+				if (endpoint === "session-tasks/start-mfa" && upstream.ok) {
+					if (
+						!data ||
+						typeof data !== "object" ||
+						!("method" in data) ||
+						data.method !== "totp" ||
+						!("totpURI" in data) ||
+						typeof data.totpURI !== "string" ||
+						!data.totpURI.startsWith("otpauth://totp/") ||
+						!/^[A-Z2-7]{8,256}={0,6}$/i.test(
+							new URL(data.totpURI).searchParams.getAll("secret").join(),
+						) ||
+						!("backupCodes" in data) ||
+						!Array.isArray(data.backupCodes) ||
+						!data.backupCodes.length ||
+						!data.backupCodes.every(
+							(value: unknown) => typeof value === "string" && value.length > 0,
+						)
+					)
+						return failure("Setup details were unavailable.", 502);
+					return Response.json(
+						{
+							method: data.method,
+							totpURI: data.totpURI,
+							backupCodes: data.backupCodes,
+						},
+						{ headers: resultHeaders },
+					);
+				}
 				if (
 					brokerTwoFactor &&
 					endpoint === "broker-two-factor/verify" &&
@@ -544,6 +677,8 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 						upstream.ok && brokerTwoFactor
 							? await brokerTwoFactor.decorate(endpoint, data, resultHeaders)
 							: data,
+						0,
+						protectedEndpoint,
 					),
 					{
 						status: upstream.status,
@@ -551,6 +686,8 @@ export function createAllAuthProxy(options: AllAuthProxyOptions) {
 					},
 				);
 			}
+			if (protectedEndpoint)
+				return failure("Invalid authentication response.", 502);
 			return new Response(upstream.body, {
 				status: upstream.status,
 				headers: resultHeaders,
