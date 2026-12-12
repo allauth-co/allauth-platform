@@ -75,6 +75,7 @@ const tables = [
 	"allauthMachineToken",
 	"allauthOrganizationAccessKey",
 	"allauthOrganizationDomain",
+	"allauthEnrollmentProof",
 	"allauthOrganizationExclusion",
 	"allauthOrganizationRequest",
 	"allauthOrganizationRoleSet",

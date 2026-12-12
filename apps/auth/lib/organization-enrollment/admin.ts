@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { apiResponse, json, requireSameOrigin } from "../api";
 import { getAuthEnvironment } from "../auth-environment";
 import { consoleBody } from "../console/database";
@@ -7,6 +8,7 @@ import { getProject } from "../projects/registry";
 import { checkedProjectSchema } from "../projects/validation";
 import { requireWorkspacePrincipal } from "../workspaces/authorization";
 import { workspaceAudit, workspaceTransaction } from "../workspaces/repository";
+import { checkDomain, domainChallenges } from "./domain";
 import { administration } from "./policy";
 import { administer } from "./store";
 
@@ -28,7 +30,7 @@ export function organizationAdministration(request: Request, slug: string) {
 		const principal = await requireWorkspacePrincipal(request.headers, env);
 		const project = await getProject(slug, env);
 		const input = administration.parse(await consoleBody(request));
-		return workspaceTransaction(env, async (db) => {
+		const authorize = async (db: PoolClient) => {
 			if (
 				!(await lockOwnedProjectWorkspaceAdministrator(db, project, principal))
 			)
@@ -36,7 +38,24 @@ export function organizationAdministration(request: Request, slug: string) {
 			await db.query(
 				`SET LOCAL search_path TO "${checkedProjectSchema(project.schemaName)}", pg_temp`,
 			);
-			const result = await administer(db, input);
+		};
+		let verified: string | undefined;
+		if (input.action === "checkDomain") {
+			const record = await workspaceTransaction(env, async (db) => {
+				await authorize(db);
+				return (await domainChallenges(db, input.organizationId)).find(
+					(entry) => entry.id === input.id && !entry.verified,
+				);
+			});
+			if (!record) throw httpError("NOT_FOUND");
+			await checkDomain(record);
+			verified = record.challenge;
+		}
+		return workspaceTransaction(env, async (db) => {
+			await authorize(db);
+			const result = verified
+				? await administer(db, input, verified)
+				: await administer(db, input);
 			if (input.action !== "read")
 				await workspaceAudit(
 					db,

@@ -5,6 +5,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { defaultAuthPolicy } from "../auth-policy/policy";
 import { createOwnedProjectEngine } from "../projects/owned-project-engine";
 import { createProjectEngineStore } from "../projects/owned-project-engine-store";
+import { checkDomain } from "./domain";
+import type { DomainProof } from "./policy";
 import { administration } from "./policy";
 import { administer } from "./store";
 
@@ -111,6 +113,7 @@ describe.skipIf(!connection)(
 						"005-free-plugins",
 						"026-managed-organizations",
 						"036-organization-enrollment",
+						"051-enrollment-proofs",
 					]) {
 						await db.query(
 							readFileSync(
@@ -146,6 +149,63 @@ describe.skipIf(!connection)(
 			for (const selected of [schema, other])
 				await pool.query(`DROP SCHEMA IF EXISTS "${selected}" CASCADE`);
 			await pool.end();
+		});
+
+		it("requires a current exact DNS challenge, reviewer and separate opt-in without SSO", async () => {
+			await execute(
+				`DELETE FROM "ssoProvider"; UPDATE "user" SET email='owner@corp.example' WHERE id='owner'`,
+			);
+			const create = { action: "requestDomain", organizationId };
+			expect((await invoke(create, "viewer")).status).toBe(403);
+			expect(
+				(await invoke({ ...create, domain: "other.example" }, "owner")).status,
+			).toBe(400);
+			const proof = (await (
+				await invoke(create, "owner")
+			).json()) as DomainProof;
+			expect(proof).toMatchObject({
+				verified: false,
+				domain,
+				hostname: "_allauth-organization.corp.example",
+			});
+			expect(await (await invoke(create, "owner")).json()).toEqual(proof);
+			const decision = { action: "checkDomain", organizationId, id: proof.id };
+			await expect(admin(decision)).rejects.toMatchObject({ statusCode: 409 });
+			await expect(
+				checkDomain(proof, async () => [["wrong"]]),
+			).rejects.toMatchObject({ statusCode: 409 });
+			await checkDomain(proof, async (name) => {
+				expect(name).toBe(proof.hostname + ".");
+				return [[proof.challenge.slice(0, 12), proof.challenge.slice(12)]];
+			});
+			const check = (challenge: string) =>
+				store().transaction((db) =>
+					administer(db, administration.parse(decision), challenge),
+				);
+			await expect(check("stale")).rejects.toMatchObject({ statusCode: 409 });
+			await check(proof.challenge);
+			await expect(check(proof.challenge)).rejects.toMatchObject({
+				statusCode: 409,
+			});
+			expect(await (await invoke(discover)).json()).toEqual(noOffers);
+			await enable("suggestion");
+			expect((await invoke(request)).status).toBe(200);
+			expect(await queue()).toHaveLength(1);
+			await execute('UPDATE "allauthEnrollmentProof" SET "expiresAt"=now()');
+			expect(await queue()).toHaveLength(0);
+			expect(await (await invoke(discover)).json()).toEqual(noOffers);
+			const replacement = (await (
+				await invoke(create, "owner")
+			).json()) as DomainProof;
+			expect(replacement.challenge).not.toBe(proof.challenge);
+			await admin({
+				action: "removeDomain",
+				organizationId,
+				id: replacement.id,
+			});
+			await expect(check(proof.challenge)).rejects.toMatchObject({
+				statusCode: 409,
+			});
 		});
 
 		it("needs explicit opt-in and a current exact organization proof, isolated per realm", async () => {

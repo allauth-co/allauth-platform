@@ -6,6 +6,7 @@ import {
 } from "../projects/owned-project-organization-access";
 import { projectOrganizations } from "../projects/owned-project-organization-store";
 import { projectSsoDomainNames } from "../projects/owned-project-sso-domain";
+import { domainChallenges } from "./domain";
 import type {
 	Administration,
 	DomainChoice,
@@ -34,10 +35,17 @@ async function verifiedDomains(db: PoolClient, organizationId: string) {
     WHERE "organizationId"=$1 AND "domainVerified" IS TRUE ORDER BY id FOR SHARE`,
 		[organizationId],
 	);
-	const domains = new Map<string, string>();
+	const domains = new Map<
+		string,
+		{ provider: string | null; proof: string | null }
+	>();
+	for (const record of await domainChallenges(db, organizationId)) {
+		if (record.verified)
+			domains.set(record.domain, { provider: null, proof: record.id });
+	}
 	for (const row of rows.rows) {
 		for (const domain of projectSsoDomainNames(row.domain) ?? [])
-			domains.set(domain, row.id);
+			domains.set(domain, { provider: row.id, proof: null });
 	}
 	return domains;
 }
@@ -66,6 +74,7 @@ async function settings(
 	).rows)
 		domains.set(domain, mode);
 	return {
+		proofs: await domainChallenges(db, organizationId),
 		grants: (
 			await db.query<OrganizationSettings["grants"][number]>(
 				`SELECT g."memberId",g.role FROM "allauthOrganizationRoleGrant" g JOIN "member" m ON m.id=g."memberId" WHERE m."organizationId"=$1 AND m.id=ANY($2::text[])`,
@@ -91,7 +100,11 @@ function conflict(message: string): never {
 }
 
 /** The caller locks the workspace administrator and selects the immutable project schema first. */
-export async function administer(db: PoolClient, input: Administration) {
+export async function administer(
+	db: PoolClient,
+	input: Administration,
+	verifiedChallenge?: string,
+) {
 	if (input.action === "define") {
 		await db.query(
 			`INSERT INTO "allauthOrganizationRoleSet"(name,roles) VALUES ($1,$2::jsonb)
@@ -119,6 +132,31 @@ export async function administer(db: PoolClient, input: Administration) {
 	switch (input.action) {
 		case "read":
 			return settings(db, organizationId, input.memberIds);
+		case "checkDomain":
+			if (
+				!verifiedChallenge ||
+				!(await independentOrganization(db, organizationId)) ||
+				!(
+					await db.query(
+						`UPDATE "allauthEnrollmentProof" SET verified=TRUE,"expiresAt"=clock_timestamp()+interval '30 days'
+				 WHERE "organizationId"=$1 AND id=$2 AND challenge=$3 AND NOT verified AND "expiresAt">clock_timestamp()`,
+						[organizationId, input.id, verifiedChallenge],
+					)
+				).rowCount
+			)
+				conflict("Refresh the domain request and check its verification.");
+			break;
+		case "removeDomain":
+			if (
+				!(
+					await db.query(
+						'DELETE FROM "allauthEnrollmentProof" WHERE "organizationId"=$1 AND id=$2',
+						[organizationId, input.id],
+					)
+				).rowCount
+			)
+				conflict("Refresh the domain request.");
+			break;
 		case "domain": {
 			const provider =
 				input.mode === "off"
@@ -143,11 +181,22 @@ export async function administer(db: PoolClient, input: Administration) {
 				`DELETE FROM "allauthOrganizationDomain" WHERE "organizationId"=$1 AND domain=$2`,
 				[organizationId, input.domain],
 			);
-			if (input.mode !== "off")
+			if (input.mode !== "off" && provider) {
 				await db.query(
-					`INSERT INTO "allauthOrganizationDomain" ("organizationId",domain,mode,"providerRow") VALUES ($1,$2,$3,$4)`,
-					[organizationId, input.domain, input.mode, provider],
+					'DELETE FROM "allauthEnrollmentProof" WHERE domain=$1 AND "expiresAt"<=clock_timestamp() AND verified',
+					[input.domain],
 				);
+				await db.query(
+					`INSERT INTO "allauthOrganizationDomain" ("organizationId",domain,mode,"providerRow",proof) VALUES ($1,$2,$3,$4,$5)`,
+					[
+						organizationId,
+						input.domain,
+						input.mode,
+						provider.provider,
+						provider.proof,
+					],
+				);
+			}
 			break;
 		}
 		case "metadata": {

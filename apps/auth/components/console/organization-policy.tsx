@@ -134,10 +134,59 @@ function PolicyEditor({ project, organizationId }: Selected) {
 					Invitations let verified users join as members. Suggestions require
 					approval. Changing modes clears pending requests.
 				</p>
+				{data.proofs?.map((proof) => (
+					<div
+						className="grid gap-2 break-all rounded-md border p-3"
+						key={proof.id}
+					>
+						<strong>{proof.domain}</strong>
+						<span>
+							{proof.verified ? "Verified until" : "Check before"}{" "}
+							{new Date(proof.expiresAt).toLocaleString()}
+						</span>
+						<span>
+							TXT name <code>{proof.hostname}</code>
+						</span>
+						<span>
+							TXT value <code>{proof.challenge}</code>
+						</span>
+						<div className="flex flex-wrap gap-2">
+							{!proof.verified && (
+								<Button
+									type="button"
+									size="sm"
+									onClick={() =>
+										void save({
+											action: "checkDomain",
+											organizationId,
+											id: proof.id,
+										})
+									}
+								>
+									Check DNS
+								</Button>
+							)}
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								onClick={() =>
+									void save(
+										{ action: "removeDomain", organizationId, id: proof.id },
+										"Remove this proof and clear enrollment requests based on it?",
+									)
+								}
+							>
+								Remove proof
+							</Button>
+						</div>
+					</div>
+				))}
 				{data.domains.length === 0 && (
 					<p>
-						Verify an organization domain in SSO settings first.
-						Directory-managed organizations cannot use domain enrollment.
+						Verify an SSO domain or ask an organization owner to request DNS
+						instructions under People. Directory-managed organizations cannot
+						use domain enrollment.
 					</p>
 				)}
 				{data.domains.map(({ domain, mode }) => (
