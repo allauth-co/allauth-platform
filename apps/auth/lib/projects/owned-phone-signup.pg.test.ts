@@ -119,9 +119,13 @@ describe.skipIf(!existsSync(fixture))(
 				"002-control-plane",
 				"005-free-plugins",
 				"030-auth-methods",
+				"033-registration",
 				"038-project-session-security",
 				"040-session-tasks",
+				"042-profile-emails",
 				"046-phone-proof",
+				"047-registration-delivery",
+				"049-authentication-attempts",
 			])
 				await db.query(migration(id));
 			await db.query(
@@ -358,6 +362,89 @@ describe.skipIf(!existsSync(fixture))(
 				(await db.query('SELECT id FROM "user" WHERE email=$1', [fresh]))
 					.rowCount,
 			).toBe(0);
+		});
+		/** @see ../../../../docs/content/docs/integrations/allauth-phone-verification.mdx */
+		it("rechecks normalized reservations after OTP issue without using the invitation or linking an existing phone", async () => {
+			const email = "legacy-owner@example.test";
+			const registration = {
+				mode: "invite-only" as const,
+				allow: [],
+				deny: [],
+				blockAliases: false,
+				blockDisposable: false,
+			};
+			await db.query('UPDATE public."allauthAuthConfiguration" SET policy=$1', [
+				{ ...defaultAuthPolicy, phoneAuthentication: settings, registration },
+			]);
+			const call = project({ registration });
+			const { pending, proof } = await start("+61400101020", call);
+			expect((await call(confirmPath, proof, pending)).status).toBe(200);
+			await db.query(
+				`INSERT INTO "allauthRegistration" (id,email,status,"expiresAt") VALUES ($1,$2,'invited',now()+interval '1 day')`,
+				[randomUUID(), email],
+			);
+			const code = await otp(email);
+			expect(code).toMatch(/^\d{6}$/);
+			await db.query(
+				'INSERT INTO "user"(id,name,email,"emailVerified") VALUES ($1,$1,$2,true)',
+				[randomUUID(), email.toUpperCase()],
+			);
+			const response = await call(
+				signupPath,
+				{ id: proof.id, email, name: "New", otp: code },
+				pending,
+			);
+			expect(response.status).toBe(400);
+			expect(cookie(response)).not.toContain(".session_token=");
+			expect(
+				(
+					await db.query('SELECT email FROM "user" WHERE lower(email)=$1', [
+						email,
+					])
+				).rows,
+			).toEqual([{ email: email.toUpperCase() }]);
+			expect(
+				(
+					await db.query(
+						'SELECT status FROM "allauthRegistration" WHERE email=$1',
+						[email],
+					)
+				).rows,
+			).toEqual([{ status: "invited" }]);
+			expect(
+				(
+					await db.query("SELECT 1 FROM verification WHERE identifier=$1", [
+						"sign-in-otp-" + email,
+					])
+				).rowCount,
+			).toBe(0);
+			expect(
+				(
+					await db.query(
+						'SELECT 1 FROM "allauthPhone" p JOIN "user" u ON p."userId"=u.id WHERE lower(u.email)=$1',
+						[email],
+					)
+				).rowCount,
+			).toBe(0);
+			expect(await otp(email)).toBeNull();
+			await db.query('DELETE FROM "user" WHERE email=$1', [
+				email.toUpperCase(),
+			]);
+			const fresh = await call(
+				signupPath,
+				{ id: proof.id, email, name: "New", otp: await otp(email) },
+				pending,
+			);
+			expect(fresh.status).toBe(200);
+			expect(cookie(fresh)).toContain(".session_token=");
+			expect(
+				(
+					await db.query(
+						'SELECT status FROM "allauthRegistration" WHERE email=$1',
+						[email],
+					)
+				).rows,
+			).toEqual([{ status: "used" }]);
 		});
 		it("requires an SMS factor before listing memberships, never accepts SMS as both steps", async () => {
 			const call = project({ sessionTasks: { selectOrganization: true } });

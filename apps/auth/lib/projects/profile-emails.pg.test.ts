@@ -116,6 +116,7 @@ describe.skipIf(!existsSync(marker))("verified profile email addresses", () => {
 					),
 				);
 			await migrate("007-auth-configuration");
+			await migrate("029-managed-services");
 			await client.query("CREATE SCHEMA " + schema);
 			await client.query("SET search_path TO " + schema);
 			for (const file of [
@@ -158,6 +159,17 @@ describe.skipIf(!existsSync(marker))("verified profile email addresses", () => {
 			trustedIP: () => "192.0.2." + ip,
 			trustedOrigins: [],
 			emailAliases: { "alias@example.com": "fixture" },
+			signUp: {
+				admit: async () => ({ allowed: true, retryAfter: 0 }),
+				checkPasswordSafety: async () => "allowed",
+				verification: {
+					callbackURLs: [origin + "/account"],
+					defer: (job) => void job(),
+					send: async (user) => {
+						mail.push({ to: user.email, purpose: "confirm", code: "" });
+					},
+				},
+			},
 			managedServices: {
 				env: {},
 				scope: { realmId: project.id, workspaceId: project.workspaceId },
@@ -194,6 +206,57 @@ describe.skipIf(!existsSync(marker))("verified profile email addresses", () => {
 				await admin.end();
 			}
 		}
+	});
+
+	/** @see ../../../../docs/content/docs/integrations/allauth-profile-emails.mdx */
+	it("keeps secondary reservations indistinguishable from primary duplicates at password sign-up", async () => {
+		await add();
+		mail.length = 0;
+		for (const email of [primary, other, "alias@example.com"]) {
+			const response = await engine.dispatch(
+				new Request(origin + "/api/auth/sign-up/email", {
+					method: "POST",
+					headers: { origin, "content-type": "application/json" },
+					body: JSON.stringify({
+						name: "New",
+						email,
+						password: "Fixture#2026!",
+					}),
+				}),
+			);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("set-cookie")).toBeNull();
+			expect(await response.json()).toMatchObject({
+				token: null,
+				user: { email, emailVerified: false, name: "New" },
+			});
+		}
+		expect(mail).toHaveLength(0);
+		expect(
+			(await database.query(`SELECT email FROM ${schema}."user"`)).rows,
+		).toEqual([{ email: primary }]);
+	});
+
+	/** @see ../../../../docs/content/docs/integrations/allauth-profile-emails.mdx */
+	it("keeps verified secondaries out of email sign-in after profile management is disabled", async () => {
+		await add();
+		const signin = createProjectEmailSignInStore({
+			database,
+			schemaName: project.schemaName,
+			policy: defaultAuthPolicy,
+			completeSignIn: async () => {
+				throw new Error("Secondary must never authenticate.");
+			},
+		});
+		expect(
+			await signin.issueOtp({ email: other }, new Request(origin)),
+		).toBeNull();
+		expect(
+			await signin.issueMagic({ email: other }, new Request(origin)),
+		).toBeNull();
+		expect(
+			await signin.issueOtp({ email: primary }, new Request(origin)),
+		).toMatch(/^\d{6}$/);
 	});
 
 	it("requires a fresh ordinary session, verifies once in that session and blocks other primary writers", async () => {

@@ -10,6 +10,10 @@ import type { CredentialRealm } from "./credential-realm";
 import { credentialRoute } from "./credential-realm";
 import type { OwnedProjectEmailAliases } from "./owned-project-email-aliases";
 import type { OwnedEmailCallbackPolicy } from "./owned-project-email-callback";
+import {
+	assertNewSignupMailbox,
+	isSignupMailboxConflict,
+} from "./owned-project-email-sign-in-store";
 import { createProjectEngineStore } from "./owned-project-engine-store";
 import type { ProjectRegistration } from "./registration";
 import type { SessionCheckAdmission } from "./session-introspection-admission";
@@ -348,7 +352,7 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 		// Hash before the uniqueness gate so the duplicate email takes the same password work.
 		const hashed = await clerkCompatiblePasswords.hash(input.password);
 		if (reserved) return json({ token: null, user });
-		const outcome = await store.transaction(async (client) => {
+		const registration = store.transaction(async (client) => {
 			const complete = await options.registration?.reserve(
 				client,
 				request,
@@ -380,6 +384,7 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 				}
 				return "duplicate";
 			}
+			await assertNewSignupMailbox(client, user.email);
 			await complete?.(user.id);
 			const accountId = randomId();
 			await client.query(
@@ -403,6 +408,12 @@ export function createOwnedSignUpHttp(options: OwnedSignUpOptions) {
 				metadata: { path: "/sign-up/email", provider: "credential" },
 			});
 			return "created";
+		});
+		// An AFTER trigger can reject a reservation even with ON CONFLICT.
+		// Mask the duplicate only after all registration writes roll back.
+		const outcome = await registration.catch((error: unknown) => {
+			if (isSignupMailboxConflict(error)) return "duplicate";
+			throw error;
 		});
 		if (outcome === "restricted")
 			return failure(
