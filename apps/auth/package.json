@@ -87,7 +87,7 @@
     "cn": "0.5.2",
     "date-fns": "^4.4.0",
     "embla-carousel-react": "^8.6.0",
-    "framer-motion": "^12.34.3",
+    "framer-motion": "^15.0.1",
     "geist": "^1.9.2",
     "input-otp": "^1.5.0",
     "jose": "^6.3.0",
