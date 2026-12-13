@@ -34,7 +34,7 @@
   "dependencies": {
     "@allauth/stripe-client": "npm:stripe@23.1.0",
     "@base-ui/react": "1.9.0",
-    "@hookform/resolvers": "^5.2.2",
+    "@hookform/resolvers": "^7.0.12",
     "@noble/ciphers": "2.4.0",
     "@noble/hashes": "2.4.0",
     "@number-flow/react": "^0.6.2",
